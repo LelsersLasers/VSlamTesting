@@ -16,8 +16,8 @@
 	- Ideally the "SLAM" runs in real time so the UI is rendered on a different thread
 	- [x] Show original frame
 - [ ] ROI masking
-	- [ ] ROI mask for ignoring skybox, front wing, etc
 	- [ ] Show masked frame as well in UI (side by side)
+	- [x] ROI mask for ignoring skybox, front wing, etc
 - [ ] Cone detection
 	- [ ] Find and evaluate cone detection methods
 	- [ ] Show detected cones in UI (bounding boxes or keypoints)
