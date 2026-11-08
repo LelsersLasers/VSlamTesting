@@ -27,12 +27,12 @@ public:
 private:
     void render_loop(std::stop_token stop_token);
 
-    std::atomic<bool> running_{true};
-    mutable std::mutex frame_mutex_;
-    cv::Mat latest_rgba_frame_;
-    std::uint64_t frame_sequence_{0};
+    std::atomic<bool> running{true};
+    std::mutex frame_mutex;
+    cv::Mat latest_rgba_frame;
+    std::uint64_t frame_sequence{0};
 
-    std::jthread render_thread_;
+    std::jthread render_thread;
 };
 
 } // namespace ui

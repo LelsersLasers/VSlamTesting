@@ -23,18 +23,13 @@ int main(int argc, char** argv) {
     }
     const auto frame_period = std::chrono::duration<double>(1.0 / fps);
 
-std::println("Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS)",
-                video_path,
-                cap.get(cv::CAP_PROP_FRAME_WIDTH),
-                cap.get(cv::CAP_PROP_FRAME_HEIGHT),
-                fps);
-std::println(
-    "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS)",
-    video_path,
-    cap.get(cv::CAP_PROP_FRAME_WIDTH),
-    cap.get(cv::CAP_PROP_FRAME_HEIGHT),
-    fps
-);
+    std::println(
+        "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS)",
+        video_path,
+        cap.get(cv::CAP_PROP_FRAME_WIDTH),
+        cap.get(cv::CAP_PROP_FRAME_HEIGHT),
+        fps
+    );
 
     ui::Viewer viewer;
 
@@ -44,8 +39,9 @@ std::println(
     while (viewer.is_running() && cap.read(frame)) {
         viewer.update_frame(frame);
 
-        next_frame_time +=
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
+        next_frame_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            frame_period
+        );
         std::this_thread::sleep_until(next_frame_time);
     }
 

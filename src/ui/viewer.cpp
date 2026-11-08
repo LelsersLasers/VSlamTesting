@@ -28,10 +28,10 @@ ImVec2 compute_aspect_fit_size(float tex_w, float tex_h, ImVec2 avail) {
 } // namespace
 
 Viewer::Viewer()
-    : render_thread_([this](std::stop_token stop_token) { render_loop(stop_token); }) {}
+    : render_thread([this](std::stop_token stop_token) { this->render_loop(stop_token); }) {}
 
 Viewer::~Viewer() {
-    stop();
+    this->stop();
 }
 
 void Viewer::update_frame(const cv::Mat& bgr_frame) {
@@ -42,20 +42,20 @@ void Viewer::update_frame(const cv::Mat& bgr_frame) {
     cv::Mat rgba;
     cv::cvtColor(bgr_frame, rgba, cv::COLOR_BGR2RGBA);
 
-    std::scoped_lock lock(frame_mutex_);
-    latest_rgba_frame_ = std::move(rgba);
-    ++frame_sequence_;
+    std::scoped_lock lock(this->frame_mutex);
+    this->latest_rgba_frame = std::move(rgba);
+    ++this->frame_sequence;
 }
 
 bool Viewer::is_running() const noexcept {
-    return running_.load(std::memory_order_relaxed);
+    return this->running.load(std::memory_order_relaxed);
 }
 
 void Viewer::stop() {
-    running_.store(false, std::memory_order_relaxed);
-    if (render_thread_.joinable()) {
-        render_thread_.request_stop();
-        render_thread_.join();
+    this->running.store(false, std::memory_order_relaxed);
+    if (this->render_thread.joinable()) {
+        this->render_thread.request_stop();
+        this->render_thread.join();
     }
 }
 
@@ -64,7 +64,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
     if (!glfwInit()) {
         std::println(stderr, "[ui::Viewer] Failed to initialize GLFW");
-        running_.store(false, std::memory_order_relaxed);
+        this->running.store(false, std::memory_order_relaxed);
         return;
     }
 
@@ -76,7 +76,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     if (window == nullptr) {
         std::println(stderr, "[ui::Viewer] Failed to create GLFW window");
         glfwTerminate();
-        running_.store(false, std::memory_order_relaxed);
+        this->running.store(false, std::memory_order_relaxed);
         return;
     }
 
@@ -111,10 +111,10 @@ void Viewer::render_loop(std::stop_token stop_token) {
 
         bool has_new_frame = false;
         {
-            std::scoped_lock lock(frame_mutex_);
-            if (frame_sequence_ != uploaded_sequence && !latest_rgba_frame_.empty()) {
-                local_rgba = latest_rgba_frame_;
-                uploaded_sequence = frame_sequence_;
+            std::scoped_lock lock(this->frame_mutex);
+            if (this->frame_sequence != uploaded_sequence && !this->latest_rgba_frame.empty()) {
+                local_rgba = this->latest_rgba_frame;
+                uploaded_sequence = this->frame_sequence;
                 has_new_frame = true;
             }
         }
@@ -125,25 +125,29 @@ void Viewer::render_loop(std::stop_token stop_token) {
             if (local_rgba.cols != tex_width || local_rgba.rows != tex_height) {
                 tex_width = local_rgba.cols;
                 tex_height = local_rgba.rows;
-                glTexImage2D(GL_TEXTURE_2D,
-                             0,
-                             GL_RGBA,
-                             tex_width,
-                             tex_height,
-                             0,
-                             GL_RGBA,
-                             GL_UNSIGNED_BYTE,
-                             local_rgba.data);
+                glTexImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA,
+                    tex_width,
+                    tex_height,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    local_rgba.data
+                );
             } else {
-                glTexSubImage2D(GL_TEXTURE_2D,
-                                0,
-                                0,
-                                0,
-                                tex_width,
-                                tex_height,
-                                GL_RGBA,
-                                GL_UNSIGNED_BYTE,
-                                local_rgba.data);
+                glTexSubImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    tex_width,
+                    tex_height,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    local_rgba.data
+                );
             }
             glBindTexture(GL_TEXTURE_2D, 0);
         }
@@ -166,7 +170,10 @@ void Viewer::render_loop(std::stop_token stop_token) {
             if (tex_width > 0 && tex_height > 0) {
                 const ImVec2 avail = ImGui::GetContentRegionAvail();
                 const ImVec2 img_size = compute_aspect_fit_size(
-                    static_cast<float>(tex_width), static_cast<float>(tex_height), avail);
+                    static_cast<float>(tex_width),
+                    static_cast<float>(tex_height),
+                    avail
+                );
                 ImGui::Image(static_cast<ImTextureID>(frame_texture), img_size);
             } else {
                 ImGui::TextDisabled("Waiting for video frame...");
@@ -185,7 +192,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
         glfwSwapBuffers(window);
     }
 
-    running_.store(false, std::memory_order_relaxed);
+    this->running.store(false, std::memory_order_relaxed);
 
     if (frame_texture != 0) {
         glDeleteTextures(1, &frame_texture);
