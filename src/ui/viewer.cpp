@@ -1,6 +1,7 @@
 #include "ui/viewer.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <print>
 
@@ -37,8 +38,8 @@ static GLFWwindow* init_window() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
     GLFWwindow* window = glfwCreateWindow(
-        1280,
-        900,
+        1440,
+        960,
         "VSLAM Testing",
         nullptr,
         nullptr
@@ -125,9 +126,9 @@ static void draw_frame_panel(
     const char* panel_id,
     const char* title,
     const FrameTexture& tex,
-    float height
+    ImVec2 panel_size
 ) {
-    if (ImGui::BeginChild(panel_id, ImVec2(0.0f, height), ImGuiChildFlags_Borders)) {
+    if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
         ImGui::Separator();
 
@@ -148,7 +149,9 @@ static void draw_frame_panel(
 
 static void draw_workspace(
     const FrameTexture& original_tex,
-    const FrameTexture& masked_tex
+    const FrameTexture& masked_tex,
+    const FrameTexture& detections_tex,
+    std::atomic<size_t>& detector_index
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -162,21 +165,43 @@ static void draw_workspace(
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     if (ImGui::Begin("VSLAM Workspace", nullptr, host_flags)) {
+        ImGui::TextUnformatted("Cone Detector:");
+        ImGui::SameLine();
+        size_t active_idx = detector_index.load(std::memory_order_relaxed);
+        if (ImGui::RadioButton("YOLOv9t (FSOCO ONNX Runtime)", active_idx == 0)) {
+            detector_index.store(0, std::memory_order_relaxed);
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Classic CV (HSV + Stripe Pairing)", active_idx == 1)) {
+            detector_index.store(1, std::memory_order_relaxed);
+        }
+        ImGui::Separator();
+
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const float spacing = ImGui::GetStyle().ItemSpacing.y;
-        const float panel_height = std::max(0.0f, (avail.y - spacing) * 0.5f);
+        const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
+        const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
+        const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
+        const float col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
         draw_frame_panel(
             "OriginalFramePanel",
             "1. Original Frame (Raw Video)",
             original_tex,
-            panel_height
+            ImVec2(col_width, row_height)
         );
+        ImGui::SameLine();
         draw_frame_panel(
             "MaskedFramePanel",
             "2. ROI Masked Frame",
             masked_tex,
-            0.0f
+            ImVec2(0.0f, row_height)
+        );
+
+        draw_frame_panel(
+            "DetectionsFramePanel",
+            "3. Cone Detections (Bounding Boxes + Ground Base Keypoints)",
+            detections_tex,
+            ImVec2(0.0f, 0.0f)
         );
     }
     ImGui::End();
@@ -197,10 +222,12 @@ static void present_frame(GLFWwindow* window) {
 static void shutdown_ui(
     GLFWwindow* window,
     FrameTexture& original_tex,
-    FrameTexture& masked_tex
+    FrameTexture& masked_tex,
+    FrameTexture& detections_tex
 ) {
     destroy_frame_texture(original_tex);
     destroy_frame_texture(masked_tex);
+    destroy_frame_texture(detections_tex);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
@@ -217,20 +244,31 @@ Viewer::~Viewer() {
     this->stop();
 }
 
-void Viewer::update_frames(const cv::Mat& original_bgr, const cv::Mat& masked_bgr) {
-    if (original_bgr.empty() || masked_bgr.empty()) {
+void Viewer::update_frames(
+    const cv::Mat& original_bgr,
+    const cv::Mat& masked_bgr,
+    const cv::Mat& detections_bgr
+) {
+    if (original_bgr.empty() || masked_bgr.empty() || detections_bgr.empty()) {
         return;
     }
 
     cv::Mat original_rgba;
     cv::Mat masked_rgba;
+    cv::Mat detections_rgba;
     cv::cvtColor(original_bgr, original_rgba, cv::COLOR_BGR2RGBA);
     cv::cvtColor(masked_bgr, masked_rgba, cv::COLOR_BGR2RGBA);
+    cv::cvtColor(detections_bgr, detections_rgba, cv::COLOR_BGR2RGBA);
 
     std::scoped_lock lock(this->frame_mutex);
     this->latest_original_rgba = std::move(original_rgba);
     this->latest_masked_rgba = std::move(masked_rgba);
+    this->latest_detections_rgba = std::move(detections_rgba);
     ++this->frame_sequence;
+}
+
+size_t Viewer::active_detector_index() const noexcept {
+    return this->detector_index.load(std::memory_order_relaxed);
 }
 
 bool Viewer::is_running() const noexcept {
@@ -245,9 +283,14 @@ void Viewer::stop() {
     }
 }
 
-void Viewer::sync_frame_textures(FrameTexture& original_tex, FrameTexture& masked_tex) {
+void Viewer::sync_frame_textures(
+    FrameTexture& original_tex,
+    FrameTexture& masked_tex,
+    FrameTexture& detections_tex
+) {
     cv::Mat local_original_rgba;
     cv::Mat local_masked_rgba;
+    cv::Mat local_detections_rgba;
     {
         std::scoped_lock lock(this->frame_mutex);
         if (this->frame_sequence == original_tex.sequence || this->latest_original_rgba.empty()) {
@@ -255,11 +298,14 @@ void Viewer::sync_frame_textures(FrameTexture& original_tex, FrameTexture& maske
         }
         local_original_rgba = this->latest_original_rgba;
         local_masked_rgba = this->latest_masked_rgba;
+        local_detections_rgba = this->latest_detections_rgba;
         original_tex.sequence = this->frame_sequence;
         masked_tex.sequence = this->frame_sequence;
+        detections_tex.sequence = this->frame_sequence;
     }
     upload_rgba_to_texture(original_tex, local_original_rgba);
     upload_rgba_to_texture(masked_tex, local_masked_rgba);
+    upload_rgba_to_texture(detections_tex, local_detections_rgba);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
@@ -272,16 +318,31 @@ void Viewer::render_loop(std::stop_token stop_token) {
     init_imgui(window);
     FrameTexture original_tex = create_frame_texture();
     FrameTexture masked_tex = create_frame_texture();
+    FrameTexture detections_tex = create_frame_texture();
 
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        this->sync_frame_textures(original_tex, masked_tex);
-        draw_workspace(original_tex, masked_tex);
+        this->sync_frame_textures(
+            original_tex,
+            masked_tex,
+            detections_tex
+        );
+        draw_workspace(
+            original_tex,
+            masked_tex,
+            detections_tex,
+            this->detector_index
+        );
         present_frame(window);
     }
 
     this->running.store(false, std::memory_order_relaxed);
-    shutdown_ui(window, original_tex, masked_tex);
+    shutdown_ui(
+        window,
+        original_tex,
+        masked_tex,
+        detections_tex
+    );
 }
 
 } // namespace ui

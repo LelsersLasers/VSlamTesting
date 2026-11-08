@@ -1,11 +1,19 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <memory>
 #include <print>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <opencv2/videoio.hpp>
 
+#include "perception/classic_cone_detector.hpp"
+#include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
 #include "ui/viewer.hpp"
 
 int main(int argc, char** argv) {
@@ -16,6 +24,15 @@ int main(int argc, char** argv) {
 
     const perception::RoiConfig roi_config = perception::load_roi_config(config_path);
     const perception::RoiMask roi_mask(roi_config);
+
+    std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
+        std::make_unique<perception::YoloConeDetector>(),
+        std::make_unique<perception::ClassicConeDetector>(
+            perception::ClassicConeDetectorConfig{
+                .horizon_y = roi_config.horizon_y
+            }
+        )
+    };
 
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
@@ -44,7 +61,22 @@ int main(int argc, char** argv) {
 
     while (viewer.is_running() && cap.read(frame)) {
         const cv::Mat masked_frame = roi_mask.apply(frame);
-        viewer.update_frames(frame, masked_frame);
+        const size_t det_idx = std::min(
+            viewer.active_detector_index(),
+            detectors.size() - 1
+        );
+        const std::vector<perception::ConeDetection> cones =
+            detectors[det_idx]->detect(masked_frame);
+        const cv::Mat detections_frame = perception::draw_cone_detections(
+            masked_frame,
+            cones
+        );
+
+        viewer.update_frames(
+            frame,
+            masked_frame,
+            detections_frame
+        );
 
         next_frame_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             frame_period

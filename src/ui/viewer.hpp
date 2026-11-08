@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <stop_token>
@@ -27,18 +28,29 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    void update_frames(const cv::Mat& original_bgr, const cv::Mat& masked_bgr);
+    void update_frames(
+        const cv::Mat& original_bgr,
+        const cv::Mat& masked_bgr,
+        const cv::Mat& detections_bgr
+    );
+    [[nodiscard]] size_t active_detector_index() const noexcept;
     [[nodiscard]] bool is_running() const noexcept;
     void stop();
 
 private:
     void render_loop(std::stop_token stop_token);
-    void sync_frame_textures(FrameTexture& original_tex, FrameTexture& masked_tex);
+    void sync_frame_textures(
+        FrameTexture& original_tex,
+        FrameTexture& masked_tex,
+        FrameTexture& detections_tex
+    );
 
     std::atomic<bool> running{true};
+    std::atomic<size_t> detector_index{0};
     std::mutex frame_mutex;
     cv::Mat latest_original_rgba;
     cv::Mat latest_masked_rgba;
+    cv::Mat latest_detections_rgba;
     uint64_t frame_sequence{0};
 
     std::jthread render_thread;
