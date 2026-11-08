@@ -10,6 +10,13 @@
 
 namespace ui {
 
+struct FrameTexture {
+    unsigned int id{0};
+    int width{0};
+    int height{0};
+    std::uint64_t sequence{0};
+};
+
 class Viewer {
 public:
     Viewer();
@@ -26,6 +33,7 @@ public:
 
 private:
     void render_loop(std::stop_token stop_token);
+    void sync_frame_texture(FrameTexture& tex);
 
     std::atomic<bool> running{true};
     std::mutex frame_mutex;
