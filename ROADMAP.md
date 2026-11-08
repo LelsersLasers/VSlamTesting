@@ -19,7 +19,7 @@
 	- [x] ROI mask for ignoring skybox, front wing, etc
 	- [x] Show masked frame as well in UI (top/bottom stacked view)
 - [ ] Cone detection
-	- [ ] Find and evaluate cone detection methods
+	- [x] Find and evaluate cone detection methods
 	- [ ] Show detected cones in UI (bounding boxes or keypoints)
 - [ ] Local frame cone mapping
 	- [ ] Track uncertainty of detected cones
