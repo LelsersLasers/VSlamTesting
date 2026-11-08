@@ -11,6 +11,7 @@
 namespace perception {
 
 cv::Scalar cone_color_to_bgr(ConeColor color) noexcept {
+    // Return distinct BGR colors matching each cone class.
     switch (color) {
         case ConeColor::Blue:
             return cv::Scalar(255, 110, 20);
@@ -27,6 +28,7 @@ cv::Scalar cone_color_to_bgr(ConeColor color) noexcept {
 }
 
 const char* cone_color_to_label(ConeColor color) noexcept {
+    // Convert cone color enum to display text.
     switch (color) {
         case ConeColor::Blue:
             return "Blue";
@@ -46,15 +48,18 @@ cv::Mat draw_cone_detections(
     const cv::Mat& frame_bgr,
     const std::vector<ConeDetection>& detections
 ) {
+    // Clone input frame so drawing does not mutate the caller's buffer.
     cv::Mat annotated = frame_bgr.clone();
     if (annotated.empty()) {
         return annotated;
     }
 
     for (const ConeDetection& det : detections) {
+        // Draw class-colored 2D bounding box around the cone.
         const cv::Scalar color = cone_color_to_bgr(det.color);
         cv::rectangle(annotated, det.bbox, color, 2, cv::LINE_AA);
 
+        // Draw green dot at the bottom-center ground contact keypoint.
         const cv::Point2f base_pt = det.base_center();
         const cv::Point base_px(
             static_cast<int32_t>(std::lround(base_pt.x)),
@@ -62,6 +67,7 @@ cv::Mat draw_cone_detections(
         );
         cv::circle(annotated, base_px, 4, cv::Scalar(0, 255, 0), -1, cv::LINE_AA);
 
+        // Render cone class and confidence score above the top-left corner.
         const std::string label = std::format(
             "{} {:.2f}",
             cone_color_to_label(det.color),

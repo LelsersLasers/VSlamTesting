@@ -16,15 +16,19 @@
 #include "perception/yolo_cone_detector.hpp"
 #include "ui/viewer.hpp"
 
+// Entrypoint running the video perception pipeline and feeding the background UI thread.
 int main(int argc, char** argv) {
+    // Parse optional CLI overrides for video and camera YAML paths.
     const std::string video_path =
         (argc > 1) ? argv[1] : "input/bcn_trackdrive/video.mp4";
     const std::string config_path =
         (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
 
+    // Load ROI mask parameters from the camera YAML configuration.
     const perception::RoiConfig roi_config = perception::load_roi_config(config_path);
     const perception::RoiMask roi_mask(roi_config);
 
+    // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
         std::make_unique<perception::YoloConeDetector>(),
         std::make_unique<perception::ClassicConeDetector>(
@@ -34,12 +38,14 @@ int main(int argc, char** argv) {
         )
     };
 
+    // Open input video stream.
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
         std::println(stderr, "Failed to open video: {}", video_path);
         return 1;
     }
 
+    // Compute target frame period from video FPS for real-time playback pacing.
     double fps = cap.get(cv::CAP_PROP_FPS);
     if (fps <= 0.0) {
         fps = 24.0;
@@ -54,30 +60,39 @@ int main(int argc, char** argv) {
         fps
     );
 
+    // Start the dedicated UI viewer thread.
     ui::Viewer viewer;
 
     cv::Mat frame;
     auto next_frame_time = std::chrono::steady_clock::now();
 
+    // Process video frames in real time until EOF or the user closes the UI window.
     while (viewer.is_running() && cap.read(frame)) {
+        // Mask out skybox above horizon_y and the ego-vehicle polygon.
         const cv::Mat masked_frame = roi_mask.apply(frame);
+
+        // Run the currently selected cone detector on the ROI-masked frame.
         const size_t det_idx = std::min(
             viewer.active_detector_index(),
             detectors.size() - 1
         );
         const std::vector<perception::ConeDetection> cones =
             detectors[det_idx]->detect(masked_frame);
+
+        // Draw detected cone bounding boxes, ground contact keypoints, and labels.
         const cv::Mat detections_frame = perception::draw_cone_detections(
             masked_frame,
             cones
         );
 
+        // Publish raw, masked, and annotated frames to the UI thread.
         viewer.update_frames(
             frame,
             masked_frame,
             detections_frame
         );
 
+        // Sleep until the next scheduled frame timestamp to maintain real-time cadence.
         next_frame_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             frame_period
         );

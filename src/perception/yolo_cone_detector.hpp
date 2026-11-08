@@ -11,6 +11,7 @@
 
 namespace perception {
 
+// Configuration parameters for the ONNX Runtime YOLO cone detector.
 struct YoloConeDetectorConfig {
     std::string model_path{"models/yolov9t_fsoco.onnx"};
     int32_t input_size{640};
@@ -19,14 +20,20 @@ struct YoloConeDetectorConfig {
     float nms_iou_threshold{0.45f};
 };
 
+// Deep-learning cone detector running an Ultralytics YOLO ONNX model via ONNX Runtime.
 class YoloConeDetector final : public IConeDetector {
 public:
+    // Loads the ONNX model into an Ort::Session and pre-allocates input buffers.
     explicit YoloConeDetector(const YoloConeDetectorConfig& config = {});
 
+    // Runs YOLO inference + Non-Maximum Suppression on a BGR frame.
     [[nodiscard]] std::vector<ConeDetection> detect(const cv::Mat& frame_bgr) override;
+
+    // Returns the display name of the YOLO ONNX detector.
     [[nodiscard]] const char* name() const noexcept override;
 
 private:
+    // Resizes frame_bgr into a padded square letterbox and fills the NCHW float tensor.
     void preprocess_letterbox(
         const cv::Mat& frame_bgr,
         float& out_scale,

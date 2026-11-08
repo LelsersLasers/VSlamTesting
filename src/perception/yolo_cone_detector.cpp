@@ -12,6 +12,7 @@
 
 namespace perception {
 
+// Maps FSOCO ONNX model class indices to ConeColor enum values.
 static ConeColor map_fsoco_class_id(int32_t class_id) noexcept {
     switch (class_id) {
         case 0:
@@ -27,12 +28,15 @@ static ConeColor map_fsoco_class_id(int32_t class_id) noexcept {
     }
 }
 
+// Computes the Intersection-over-Union (IoU) ratio between two 2D rectangles.
 static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
+    // Compute overlap rectangle coordinates.
     const int32_t x1 = std::max(a.x, b.x);
     const int32_t y1 = std::max(a.y, b.y);
     const int32_t x2 = std::min(a.x + a.width, b.x + b.width);
     const int32_t y2 = std::min(a.y + a.height, b.y + b.height);
 
+    // Return 0 when boxes do not overlap.
     const int32_t inter_w = std::max(0, x2 - x1);
     const int32_t inter_h = std::max(0, y2 - y1);
     const int32_t inter_area = inter_w * inter_h;
@@ -40,6 +44,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
         return 0.0f;
     }
 
+    // Divide intersection area by union area.
     const int32_t union_area = a.area() + b.area() - inter_area;
     if (union_area <= 0) {
         return 0.0f;
@@ -48,10 +53,12 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
     return static_cast<float>(inter_area) / static_cast<float>(union_area);
 }
 
+// Performs greedy Non-Maximum Suppression (NMS) sorted by descending confidence.
 static std::vector<size_t> nms_candidates(
     const std::vector<ConeDetection>& candidates,
     float iou_threshold
 ) {
+    // Sort candidate indices from highest to lowest confidence score.
     std::vector<size_t> order(candidates.size());
     std::iota(order.begin(), order.end(), size_t{0});
     std::ranges::sort(order, [&candidates](size_t lhs, size_t rhs) {
@@ -62,6 +69,7 @@ static std::vector<size_t> nms_candidates(
     kept.reserve(candidates.size());
     std::vector<uint8_t> suppressed(candidates.size(), 0);
 
+    // Greedily keep the highest-scoring box and suppress overlapping lower-scoring boxes.
     for (size_t i = 0; i < order.size(); ++i) {
         const size_t idx = order[i];
         if (suppressed[idx] != 0) {
@@ -87,6 +95,7 @@ static std::vector<size_t> nms_candidates(
     return kept;
 }
 
+// Creates ONNX Runtime session options with thread count and full graph optimizations.
 static Ort::SessionOptions make_session_options(int32_t num_threads) {
     Ort::SessionOptions opts;
     opts.SetIntraOpNumThreads(num_threads);
@@ -126,6 +135,7 @@ void YoloConeDetector::preprocess_letterbox(
     int32_t& out_pad_x,
     int32_t& out_pad_y
 ) {
+    // Compute uniform scale factor and symmetric gray border padding for letterboxing.
     const int32_t target_size = this->config.input_size;
     out_scale = std::min(
         static_cast<float>(target_size) / static_cast<float>(frame_bgr.cols),
@@ -141,6 +151,7 @@ void YoloConeDetector::preprocess_letterbox(
     out_pad_x = (target_size - new_w) / 2;
     out_pad_y = (target_size - new_h) / 2;
 
+    // Reset letterbox canvas to neutral gray (114) and resize input into centered ROI.
     this->letterboxed_bgr.setTo(cv::Scalar(114, 114, 114));
     cv::Mat roi = this->letterboxed_bgr(
         cv::Rect(out_pad_x, out_pad_y, new_w, new_h)
@@ -154,7 +165,7 @@ void YoloConeDetector::preprocess_letterbox(
         cv::INTER_LINEAR
     );
 
-    // Convert BGR [0..255] -> planar NCHW RGB [0.0..1.0]
+    // Convert packed BGR [0..255] pixels into planar NCHW RGB [0.0..1.0] floats.
     const size_t plane_size =
         static_cast<size_t>(target_size) * static_cast<size_t>(target_size);
     float* r_plane = this->input_tensor_values.data();
@@ -181,11 +192,13 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         return {};
     }
 
+    // Letterbox the input image and populate the normalized NCHW tensor buffer.
     float scale = 1.0f;
     int32_t pad_x = 0;
     int32_t pad_y = 0;
     this->preprocess_letterbox(frame_bgr, scale, pad_x, pad_y);
 
+    // Wrap the pre-allocated float buffer into an Ort::Value tensor of shape [1, 3, H, W].
     const std::array<int64_t, 4> input_shape = {
         1,
         3,
@@ -201,6 +214,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         input_shape.size()
     );
 
+    // Execute ONNX Runtime forward pass.
     constexpr std::array<const char*, 1> input_names = {"images"};
     constexpr std::array<const char*, 1> output_names = {"output0"};
 
@@ -217,6 +231,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         return {};
     }
 
+    // Validate output tensor dimensions [1, 4 + num_classes, num_anchors].
     const Ort::TensorTypeAndShapeInfo shape_info =
         output_tensors[0].GetTensorTypeAndShapeInfo();
     const std::vector<int64_t> out_shape = shape_info.GetShape();
@@ -232,6 +247,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     std::vector<ConeDetection> candidates;
     candidates.reserve(64);
 
+    // Decode anchor predictions whose max class score exceeds the confidence threshold.
     for (size_t i = 0; i < num_anchors; ++i) {
         int32_t best_class = 0;
         float best_score = out_data[4 * num_anchors + i];
@@ -247,6 +263,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
             continue;
         }
 
+        // Unpad and unscale box center/size back to original frame coordinates.
         const float cx =
             (out_data[0 * num_anchors + i] - static_cast<float>(pad_x)) / scale;
         const float cy =
@@ -259,6 +276,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         const int32_t width = std::max(1, static_cast<int32_t>(std::lround(w)));
         const int32_t height = std::max(1, static_cast<int32_t>(std::lround(h)));
 
+        // Clamp bounding box to the valid image bounds.
         const cv::Rect clamped_box =
             cv::Rect(x, y, width, height) &
             cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
@@ -273,6 +291,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         });
     }
 
+    // Apply Non-Maximum Suppression to remove duplicate overlapping detections.
     const std::vector<size_t> kept_indices = nms_candidates(
         candidates,
         this->config.nms_iou_threshold

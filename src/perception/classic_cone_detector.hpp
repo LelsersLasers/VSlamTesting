@@ -9,6 +9,7 @@
 
 namespace perception {
 
+// Tunable thresholds for the classical HSV + contour shape cone detector.
 struct ClassicConeDetectorConfig {
     int32_t horizon_y{250};
     double min_blob_area{18.0};
@@ -21,11 +22,16 @@ struct ClassicConeDetectorConfig {
     float max_fill_ratio{0.85f};
 };
 
+// Classical computer-vision cone detector using HSV segmentation and stripe-bridging geometry.
 class ClassicConeDetector final : public IConeDetector {
 public:
+    // Initializes morphological kernels and stores detector thresholds.
     explicit ClassicConeDetector(const ClassicConeDetectorConfig& config = {});
 
+    // Detects cones via HSV thresholding, vertical tip/base pairing, and shape filtering.
     [[nodiscard]] std::vector<ConeDetection> detect(const cv::Mat& frame_bgr) override;
+
+    // Returns the display name of the classical CV cone detector.
     [[nodiscard]] const char* name() const noexcept override;
 
 private:

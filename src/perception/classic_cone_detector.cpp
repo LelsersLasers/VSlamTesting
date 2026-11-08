@@ -10,17 +10,20 @@
 
 namespace perception {
 
+// Represents a contiguous same-color contour region before or after stripe pairing.
 struct ColorBlob {
     cv::Rect rect;
     double area{0.0};
     bool merged{false};
 };
 
+// Extracts contours from a color mask and merges vertically split top/bottom cone halves.
 static std::vector<ColorBlob> extract_and_pair_blobs(
     const cv::Mat& binary_mask,
     int32_t horizon_y,
     double min_blob_area
 ) {
+    // Find external contours in the binary color mask.
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(
         binary_mask,
@@ -29,6 +32,7 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
         cv::CHAIN_APPROX_SIMPLE
     );
 
+    // Filter out tiny noise contours and regions above the horizon cutoff.
     std::vector<ColorBlob> raw_blobs;
     for (const auto& contour : contours) {
         const double area = cv::contourArea(contour);
@@ -46,11 +50,12 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
         });
     }
 
+    // Sort blobs from top to bottom so tips are processed before bases.
     std::ranges::sort(raw_blobs, [](const ColorBlob& a, const ColorBlob& b) {
         return a.rect.y < b.rect.y;
     });
 
-    // Pair vertically aligned top-tip and bottom-base blobs separated by a cone's middle stripe
+    // Pair vertically aligned top-tip and bottom-base blobs split by the middle stripe.
     std::vector<ColorBlob> paired_blobs;
     paired_blobs.reserve(raw_blobs.size());
 
@@ -61,6 +66,7 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
         cv::Rect combined_rect = raw_blobs[i].rect;
         double combined_area = raw_blobs[i].area;
 
+        // Search for a wider base blob directly beneath the current tip blob.
         for (size_t j = i + 1; j < raw_blobs.size(); ++j) {
             if (raw_blobs[j].merged) {
                 continue;
@@ -75,6 +81,7 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
             );
             const int32_t max_dx = std::max(combined_rect.width, cand.width) / 2 + 4;
 
+            // Merge the two blobs if they align horizontally and the bottom half is wider.
             if (vertical_gap >= -4 &&
                 vertical_gap <= max_gap &&
                 std::abs(top_cx - bot_cx) <= max_dx &&
@@ -116,9 +123,11 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
         return {};
     }
 
+    // Convert BGR frame to HSV color space for illumination-tolerant segmentation.
     cv::Mat hsv;
     cv::cvtColor(frame_bgr, hsv, cv::COLOR_BGR2HSV);
 
+    // Threshold blue cone hue/saturation/value range.
     cv::Mat mask_blue;
     cv::inRange(
         hsv,
@@ -127,6 +136,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
         mask_blue
     );
 
+    // Threshold yellow cone hue/saturation/value range.
     cv::Mat mask_yellow;
     cv::inRange(
         hsv,
@@ -135,6 +145,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
         mask_yellow
     );
 
+    // Threshold orange/red-orange hue wraps around 0 and 180 in OpenCV HSV.
     cv::Mat mask_orange_low;
     cv::Mat mask_orange_high;
     cv::inRange(
@@ -165,6 +176,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
     const int32_t active_h = std::max(1, frame_bgr.rows - this->config.horizon_y);
 
     for (auto& channel : channels) {
+        // Suppress speckle noise with morphological opening, then bridge small vertical gaps.
         cv::morphologyEx(
             channel.mask,
             channel.mask,
@@ -178,6 +190,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
             this->kernel_close
         );
 
+        // Extract contours and merge vertically split cone halves across the stripe.
         const std::vector<ColorBlob> blobs = extract_and_pair_blobs(
             channel.mask,
             this->config.horizon_y,
@@ -186,12 +199,14 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
 
         for (const ColorBlob& blob : blobs) {
             const cv::Rect& rect = blob.rect;
+            // Reject blobs smaller than the minimum cone dimensions or area.
             if (rect.width < this->config.min_width ||
                 rect.height < this->config.min_height ||
                 blob.area < this->config.min_cone_area) {
                 continue;
             }
 
+            // Enforce upright cone height-to-width aspect ratio bounds.
             const float aspect =
                 static_cast<float>(rect.height) / static_cast<float>(rect.width);
             if (aspect < this->config.min_aspect_ratio ||
@@ -199,6 +214,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
                 continue;
             }
 
+            // Enforce triangular fill ratio within the bounding rectangle.
             const float box_area = static_cast<float>(rect.width * rect.height);
             const float fill_ratio = static_cast<float>(blob.area) / box_area;
             if (fill_ratio < this->config.min_fill_ratio ||
@@ -206,7 +222,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
                 continue;
             }
 
-            // Perspective scale sanity filter based on vertical image position
+            // Reject boxes whose pixel height is inconsistent with their vertical perspective position.
             const float norm_y = static_cast<float>(
                 rect.y + rect.height - this->config.horizon_y
             ) / static_cast<float>(active_h);

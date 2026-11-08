@@ -13,10 +13,12 @@
 
 namespace ui {
 
+// Logs GLFW error codes and descriptions to stderr.
 static void glfw_error_callback(int32_t error, const char* description) {
     std::println(stderr, "[GLFW Error {}]: {}", error, description);
 }
 
+// Computes the largest 2D size that fits inside avail while preserving aspect ratio.
 static ImVec2 compute_aspect_fit_size(float tex_w, float tex_h, ImVec2 avail) {
     if (tex_w <= 0.0f || tex_h <= 0.0f || avail.x <= 0.0f || avail.y <= 0.0f) {
         return ImVec2(0.0f, 0.0f);
@@ -25,7 +27,9 @@ static ImVec2 compute_aspect_fit_size(float tex_w, float tex_h, ImVec2 avail) {
     return ImVec2(tex_w * scale, tex_h * scale);
 }
 
+// Initializes GLFW and creates the OpenGL 3.3 window context.
 static GLFWwindow* init_window() {
+    // Configure GLFW error reporting and disable Wayland libdecor plugin warnings.
     glfwSetErrorCallback(glfw_error_callback);
     glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
     if (!glfwInit()) {
@@ -33,6 +37,7 @@ static GLFWwindow* init_window() {
         return nullptr;
     }
 
+    // Request an OpenGL 3.3 Core Profile context.
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -50,15 +55,18 @@ static GLFWwindow* init_window() {
         return nullptr;
     }
 
+    // Bind OpenGL context to this render thread and enable vsync.
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
     return window;
 }
 
+// Initializes Dear ImGui context and binds GLFW + OpenGL3 backends.
 static void init_imgui(GLFWwindow* window) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
+    // Disable imgui.ini file generation on disk.
     io.IniFilename = nullptr;
     ImGui::StyleColorsDark();
 
@@ -66,6 +74,7 @@ static void init_imgui(GLFWwindow* window) {
     ImGui_ImplOpenGL3_Init("#version 330");
 }
 
+// Allocates and configures a 2D OpenGL texture for video frame display.
 static FrameTexture create_frame_texture() {
     FrameTexture tex;
     glGenTextures(1, &tex.id);
@@ -78,6 +87,7 @@ static FrameTexture create_frame_texture() {
     return tex;
 }
 
+// Releases an OpenGL texture handle if allocated.
 static void destroy_frame_texture(FrameTexture& tex) {
     if (tex.id != 0) {
         glDeleteTextures(1, &tex.id);
@@ -85,6 +95,7 @@ static void destroy_frame_texture(FrameTexture& tex) {
     }
 }
 
+// Uploads an RGBA cv::Mat buffer into an OpenGL texture.
 static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
     if (rgba.empty()) {
         return;
@@ -92,6 +103,7 @@ static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
 
     glBindTexture(GL_TEXTURE_2D, tex.id);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    // Reallocate texture storage if dimensions changed, otherwise update in place.
     if (rgba.cols != tex.width || rgba.rows != tex.height) {
         tex.width = rgba.cols;
         tex.height = rgba.rows;
@@ -122,6 +134,7 @@ static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+// Draws a bordered ImGui child panel containing a titled, aspect-fitted video texture.
 static void draw_frame_panel(
     const char* panel_id,
     const char* title,
@@ -132,6 +145,7 @@ static void draw_frame_panel(
         ImGui::TextUnformatted(title);
         ImGui::Separator();
 
+        // Render aspect-fitted image when valid texture data is present.
         if (tex.width > 0 && tex.height > 0) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const ImVec2 img_size = compute_aspect_fit_size(
@@ -147,6 +161,7 @@ static void draw_frame_panel(
     ImGui::EndChild();
 }
 
+// Builds the full-window ImGui workspace with detector selector and three video panels.
 static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
@@ -157,6 +172,7 @@ static void draw_workspace(
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    // Pin the host ImGui window to cover the entire GLFW viewport.
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -165,6 +181,7 @@ static void draw_workspace(
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     if (ImGui::Begin("VSLAM Workspace", nullptr, host_flags)) {
+        // Render radio buttons allowing live switching between cone detectors.
         ImGui::TextUnformatted("Cone Detector:");
         ImGui::SameLine();
         size_t active_idx = detector_index.load(std::memory_order_relaxed);
@@ -177,6 +194,7 @@ static void draw_workspace(
         }
         ImGui::Separator();
 
+        // Split workspace into a top two-column row and a bottom detections panel.
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
@@ -207,6 +225,7 @@ static void draw_workspace(
     ImGui::End();
 }
 
+// Clears the OpenGL framebuffer, renders ImGui draw data, and swaps window buffers.
 static void present_frame(GLFWwindow* window) {
     ImGui::Render();
     int32_t display_w = 0;
@@ -219,6 +238,7 @@ static void present_frame(GLFWwindow* window) {
     glfwSwapBuffers(window);
 }
 
+// Destroys OpenGL textures, shuts down ImGui backends, and terminates GLFW.
 static void shutdown_ui(
     GLFWwindow* window,
     FrameTexture& original_tex,
@@ -253,6 +273,7 @@ void Viewer::update_frames(
         return;
     }
 
+    // Convert BGR frames to RGBA outside the mutex lock.
     cv::Mat original_rgba;
     cv::Mat masked_rgba;
     cv::Mat detections_rgba;
@@ -260,6 +281,7 @@ void Viewer::update_frames(
     cv::cvtColor(masked_bgr, masked_rgba, cv::COLOR_BGR2RGBA);
     cv::cvtColor(detections_bgr, detections_rgba, cv::COLOR_BGR2RGBA);
 
+    // Swap latest frame buffers under lock and increment the frame sequence counter.
     std::scoped_lock lock(this->frame_mutex);
     this->latest_original_rgba = std::move(original_rgba);
     this->latest_masked_rgba = std::move(masked_rgba);
@@ -292,6 +314,7 @@ void Viewer::sync_frame_textures(
     cv::Mat local_masked_rgba;
     cv::Mat local_detections_rgba;
     {
+        // Copy shallow cv::Mat headers under lock only when a new frame has arrived.
         std::scoped_lock lock(this->frame_mutex);
         if (this->frame_sequence == original_tex.sequence || this->latest_original_rgba.empty()) {
             return;
@@ -303,12 +326,14 @@ void Viewer::sync_frame_textures(
         masked_tex.sequence = this->frame_sequence;
         detections_tex.sequence = this->frame_sequence;
     }
+    // Upload pixel data to GPU textures after releasing the mutex.
     upload_rgba_to_texture(original_tex, local_original_rgba);
     upload_rgba_to_texture(masked_tex, local_masked_rgba);
     upload_rgba_to_texture(detections_tex, local_detections_rgba);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
+    // Initialize window, OpenGL context, and ImGui on the render thread.
     GLFWwindow* window = init_window();
     if (window == nullptr) {
         this->running.store(false, std::memory_order_relaxed);
@@ -320,6 +345,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
 
+    // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
         this->sync_frame_textures(
