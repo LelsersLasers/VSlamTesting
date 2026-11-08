@@ -1,0 +1,38 @@
+# BCN eMotorsport (#E54) Driverless Trackdrive - Formula Student Spain
+# Source: https://raw.githubusercontent.com/DkPanseriya/Cone-Detection/main/Test_Vid.mp4
+
+video:
+  file: "video.mp4"
+  width: 1920
+  height: 1080
+  fps: 23.976
+
+intrinsics:
+  fx: 960.0
+  fy: 960.0
+  cx: 960.0
+  cy: 540.0
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.45
+  y_m: -0.04
+  z_m: 1.12
+  roll_deg: 0.0
+  pitch_deg: 14.5
+  yaw_deg: -3.5
+
+# Notes / manual pipeline parameters:
+# - Cone dimensions (FSG/FSS standard):
+#     small_cone (blue/yellow): height = 0.325 m, width = 0.228 m
+#     big_cone (orange gate):   height = 0.505 m, width = 0.285 m
+# - Skybox / horizon cutoff:
+#     y < 235 px
+# - Ego-vehicle mask polygon (nosecone, front wing, tires, cockpit) [x, y] in pixels:
+#     [[150, 1080], [150, 710], [260, 515], [500, 515], [650, 590],
+#      [880, 590], [1050, 550], [1265, 550], [1310, 760], [1310, 1080]]
+# - Loop closure timing:
+#     Lap 1 start/finish gate: t = 0.0 s -> t = 25.0 s (~1.6 laps total, 40.33 s / 967 frames)
