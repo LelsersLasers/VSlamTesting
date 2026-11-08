@@ -17,6 +17,7 @@ find_package(Eigen3 REQUIRED)
 find_package(imgui REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(mp-units REQUIRED)
 
 add_executable(${PROJECT_NAME} ${SOURCES})
@@ -27,5 +28,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     imgui::imgui
     glfw
     OpenGL::GL
+    yaml-cpp::yaml-cpp
     mp-units::mp-units
 )

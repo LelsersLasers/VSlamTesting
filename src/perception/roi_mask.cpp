@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <opencv2/imgproc.hpp>
+#include <yaml-cpp/yaml.h>
 
 namespace perception {
 
@@ -29,6 +30,26 @@ static cv::Mat build_binary_mask(const RoiConfig& config) {
     }
 
     return mask;
+}
+
+RoiConfig load_roi_config(const std::string& yaml_path) {
+    const YAML::Node root = YAML::LoadFile(yaml_path);
+    const YAML::Node video_node = root["video"];
+    const YAML::Node roi_node = root["roi"];
+
+    RoiConfig config;
+    config.width = video_node["width"].as<int>();
+    config.height = video_node["height"].as<int>();
+    config.horizon_y = roi_node["horizon_y"].as<int>();
+
+    for (const YAML::Node& pt : roi_node["ego_polygon"]) {
+        config.ego_polygon.emplace_back(
+            pt[0].as<int>(),
+            pt[1].as<int>()
+        );
+    }
+
+    return config;
 }
 
 RoiMask::RoiMask(const RoiConfig& config)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -7,26 +8,17 @@
 namespace perception {
 
 struct RoiConfig {
-    int width{1920};
-    int height{1080};
-    int horizon_y{235};
-    std::vector<cv::Point> ego_polygon{
-        {150, 1080},
-        {150, 710},
-        {260, 515},
-        {500, 515},
-        {650, 590},
-        {880, 590},
-        {1050, 550},
-        {1265, 550},
-        {1310, 760},
-        {1310, 1080},
-    };
+    int width{0};
+    int height{0};
+    int horizon_y{0};
+    std::vector<cv::Point> ego_polygon{};
 };
+
+[[nodiscard]] RoiConfig load_roi_config(const std::string& yaml_path);
 
 class RoiMask {
 public:
-    explicit RoiMask(const RoiConfig& config = RoiConfig{});
+    explicit RoiMask(const RoiConfig& config);
 
     [[nodiscard]] cv::Mat apply(const cv::Mat& frame) const;
     [[nodiscard]] const cv::Mat& mask() const noexcept;

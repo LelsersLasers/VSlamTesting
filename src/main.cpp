@@ -11,6 +11,11 @@
 int main(int argc, char** argv) {
     const std::string video_path =
         (argc > 1) ? argv[1] : "input/bcn_trackdrive/video.mp4";
+    const std::string config_path =
+        (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
+
+    const perception::RoiConfig roi_config = perception::load_roi_config(config_path);
+    const perception::RoiMask roi_mask(roi_config);
 
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
@@ -32,7 +37,6 @@ int main(int argc, char** argv) {
         fps
     );
 
-    const perception::RoiMask roi_mask;
     ui::Viewer viewer;
 
     cv::Mat frame;

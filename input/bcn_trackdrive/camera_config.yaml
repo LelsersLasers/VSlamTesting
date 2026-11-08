@@ -25,14 +25,26 @@ extrinsics:
   pitch_deg: 14.5
   yaw_deg: -3.5
 
+# Region of Interest (ROI) mask parameters in pixel coordinates:
+# - horizon_y: skybox / horizon cutoff (ignore y < horizon_y)
+# - ego_polygon: ego-vehicle mask polygon (nosecone, front wing, tires, cockpit) [x, y]
+roi:
+  horizon_y: 250
+  ego_polygon:
+    - [150, 1080]
+    - [150, 710]
+    - [260, 515]
+    - [500, 515]
+    - [650, 590]
+    - [880, 590]
+    - [1050, 550]
+    - [1265, 550]
+    - [1310, 760]
+    - [1310, 1080]
+
 # Notes / manual pipeline parameters:
 # - Cone dimensions (FSG/FSS standard):
 #     small_cone (blue/yellow): height = 0.325 m, width = 0.228 m
 #     big_cone (orange gate):   height = 0.505 m, width = 0.285 m
-# - Skybox / horizon cutoff:
-#     y < 235 px
-# - Ego-vehicle mask polygon (nosecone, front wing, tires, cockpit) [x, y] in pixels:
-#     [[150, 1080], [150, 710], [260, 515], [500, 515], [650, 590],
-#      [880, 590], [1050, 550], [1265, 550], [1310, 760], [1310, 1080]]
 # - Loop closure timing:
 #     Lap 1 start/finish gate: t = 0.0 s -> t = 25.0 s (~1.6 laps total, 40.33 s / 967 frames)

@@ -40,6 +40,7 @@
           imgui
           glfw
           libGL
+          yaml-cpp
           mp-units
         ];
       };
