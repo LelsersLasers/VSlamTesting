@@ -1,0 +1,294 @@
+#include "perception/yolo_cone_detector.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <numeric>
+#include <vector>
+
+#include <opencv2/imgproc.hpp>
+
+namespace perception {
+
+static ConeColor map_fsoco_class_id(int32_t class_id) noexcept {
+    switch (class_id) {
+        case 0:
+            return ConeColor::Blue;
+        case 1:
+            return ConeColor::BigOrange;
+        case 2:
+            return ConeColor::Orange;
+        case 4:
+            return ConeColor::Yellow;
+        default:
+            return ConeColor::Unknown;
+    }
+}
+
+static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
+    const int32_t x1 = std::max(a.x, b.x);
+    const int32_t y1 = std::max(a.y, b.y);
+    const int32_t x2 = std::min(a.x + a.width, b.x + b.width);
+    const int32_t y2 = std::min(a.y + a.height, b.y + b.height);
+
+    const int32_t inter_w = std::max(0, x2 - x1);
+    const int32_t inter_h = std::max(0, y2 - y1);
+    const int32_t inter_area = inter_w * inter_h;
+    if (inter_area <= 0) {
+        return 0.0f;
+    }
+
+    const int32_t union_area = a.area() + b.area() - inter_area;
+    if (union_area <= 0) {
+        return 0.0f;
+    }
+
+    return static_cast<float>(inter_area) / static_cast<float>(union_area);
+}
+
+static std::vector<size_t> nms_candidates(
+    const std::vector<ConeDetection>& candidates,
+    float iou_threshold
+) {
+    std::vector<size_t> order(candidates.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::ranges::sort(order, [&candidates](size_t lhs, size_t rhs) {
+        return candidates[lhs].confidence > candidates[rhs].confidence;
+    });
+
+    std::vector<size_t> kept;
+    kept.reserve(candidates.size());
+    std::vector<uint8_t> suppressed(candidates.size(), 0);
+
+    for (size_t i = 0; i < order.size(); ++i) {
+        const size_t idx = order[i];
+        if (suppressed[idx] != 0) {
+            continue;
+        }
+        kept.push_back(idx);
+
+        for (size_t j = i + 1; j < order.size(); ++j) {
+            const size_t next_idx = order[j];
+            if (suppressed[next_idx] != 0) {
+                continue;
+            }
+            const float iou = compute_iou(
+                candidates[idx].bbox,
+                candidates[next_idx].bbox
+            );
+            if (iou > iou_threshold) {
+                suppressed[next_idx] = 1;
+            }
+        }
+    }
+
+    return kept;
+}
+
+static Ort::SessionOptions make_session_options(int32_t num_threads) {
+    Ort::SessionOptions opts;
+    opts.SetIntraOpNumThreads(num_threads);
+    opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    return opts;
+}
+
+YoloConeDetector::YoloConeDetector(const YoloConeDetectorConfig& config)
+    : config(config),
+      env(ORT_LOGGING_LEVEL_WARNING, "vslam_yolo_cone_detector"),
+      session_options(make_session_options(config.num_threads)),
+      session(
+          this->env,
+          this->config.model_path.c_str(),
+          this->session_options
+      ),
+      memory_info(
+          Ort::MemoryInfo::CreateCpu(
+              OrtArenaAllocator,
+              OrtMemTypeDefault
+          )
+      ),
+      letterboxed_bgr(
+          config.input_size,
+          config.input_size,
+          CV_8UC3,
+          cv::Scalar(114, 114, 114)
+      ),
+      input_tensor_values(
+          static_cast<size_t>(3 * config.input_size * config.input_size),
+          0.0f
+      ) {}
+
+void YoloConeDetector::preprocess_letterbox(
+    const cv::Mat& frame_bgr,
+    float& out_scale,
+    int32_t& out_pad_x,
+    int32_t& out_pad_y
+) {
+    const int32_t target_size = this->config.input_size;
+    out_scale = std::min(
+        static_cast<float>(target_size) / static_cast<float>(frame_bgr.cols),
+        static_cast<float>(target_size) / static_cast<float>(frame_bgr.rows)
+    );
+
+    const int32_t new_w = static_cast<int32_t>(
+        std::lround(static_cast<float>(frame_bgr.cols) * out_scale)
+    );
+    const int32_t new_h = static_cast<int32_t>(
+        std::lround(static_cast<float>(frame_bgr.rows) * out_scale)
+    );
+    out_pad_x = (target_size - new_w) / 2;
+    out_pad_y = (target_size - new_h) / 2;
+
+    this->letterboxed_bgr.setTo(cv::Scalar(114, 114, 114));
+    cv::Mat roi = this->letterboxed_bgr(
+        cv::Rect(out_pad_x, out_pad_y, new_w, new_h)
+    );
+    cv::resize(
+        frame_bgr,
+        roi,
+        cv::Size(new_w, new_h),
+        0.0,
+        0.0,
+        cv::INTER_LINEAR
+    );
+
+    // Convert BGR [0..255] -> planar NCHW RGB [0.0..1.0]
+    const size_t plane_size =
+        static_cast<size_t>(target_size) * static_cast<size_t>(target_size);
+    float* r_plane = this->input_tensor_values.data();
+    float* g_plane = r_plane + plane_size;
+    float* b_plane = g_plane + plane_size;
+    constexpr float inv_255 = 1.0f / 255.0f;
+
+    for (int32_t y = 0; y < target_size; ++y) {
+        const uint8_t* row_ptr = this->letterboxed_bgr.ptr<uint8_t>(y);
+        const size_t row_offset =
+            static_cast<size_t>(y) * static_cast<size_t>(target_size);
+        for (int32_t x = 0; x < target_size; ++x) {
+            const size_t px_idx = row_offset + static_cast<size_t>(x);
+            const size_t bgr_idx = static_cast<size_t>(x) * 3;
+            b_plane[px_idx] = static_cast<float>(row_ptr[bgr_idx + 0]) * inv_255;
+            g_plane[px_idx] = static_cast<float>(row_ptr[bgr_idx + 1]) * inv_255;
+            r_plane[px_idx] = static_cast<float>(row_ptr[bgr_idx + 2]) * inv_255;
+        }
+    }
+}
+
+std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
+    if (frame_bgr.empty()) {
+        return {};
+    }
+
+    float scale = 1.0f;
+    int32_t pad_x = 0;
+    int32_t pad_y = 0;
+    this->preprocess_letterbox(frame_bgr, scale, pad_x, pad_y);
+
+    const std::array<int64_t, 4> input_shape = {
+        1,
+        3,
+        static_cast<int64_t>(this->config.input_size),
+        static_cast<int64_t>(this->config.input_size)
+    };
+
+    Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
+        this->memory_info,
+        this->input_tensor_values.data(),
+        this->input_tensor_values.size(),
+        input_shape.data(),
+        input_shape.size()
+    );
+
+    constexpr std::array<const char*, 1> input_names = {"images"};
+    constexpr std::array<const char*, 1> output_names = {"output0"};
+
+    std::vector<Ort::Value> output_tensors = this->session.Run(
+        Ort::RunOptions{nullptr},
+        input_names.data(),
+        &input_tensor,
+        input_names.size(),
+        output_names.data(),
+        output_names.size()
+    );
+
+    if (output_tensors.empty()) {
+        return {};
+    }
+
+    const Ort::TensorTypeAndShapeInfo shape_info =
+        output_tensors[0].GetTensorTypeAndShapeInfo();
+    const std::vector<int64_t> out_shape = shape_info.GetShape();
+    if (out_shape.size() != 3 || out_shape[1] < 5) {
+        return {};
+    }
+
+    const size_t num_channels = static_cast<size_t>(out_shape[1]);
+    const size_t num_classes = num_channels - 4;
+    const size_t num_anchors = static_cast<size_t>(out_shape[2]);
+    const float* out_data = output_tensors[0].GetTensorData<float>();
+
+    std::vector<ConeDetection> candidates;
+    candidates.reserve(64);
+
+    for (size_t i = 0; i < num_anchors; ++i) {
+        int32_t best_class = 0;
+        float best_score = out_data[4 * num_anchors + i];
+        for (size_t c = 1; c < num_classes; ++c) {
+            const float score = out_data[(4 + c) * num_anchors + i];
+            if (score > best_score) {
+                best_score = score;
+                best_class = static_cast<int32_t>(c);
+            }
+        }
+
+        if (best_score < this->config.confidence_threshold) {
+            continue;
+        }
+
+        const float cx =
+            (out_data[0 * num_anchors + i] - static_cast<float>(pad_x)) / scale;
+        const float cy =
+            (out_data[1 * num_anchors + i] - static_cast<float>(pad_y)) / scale;
+        const float w = out_data[2 * num_anchors + i] / scale;
+        const float h = out_data[3 * num_anchors + i] / scale;
+
+        const int32_t x = static_cast<int32_t>(std::lround(cx - 0.5f * w));
+        const int32_t y = static_cast<int32_t>(std::lround(cy - 0.5f * h));
+        const int32_t width = std::max(1, static_cast<int32_t>(std::lround(w)));
+        const int32_t height = std::max(1, static_cast<int32_t>(std::lround(h)));
+
+        const cv::Rect clamped_box =
+            cv::Rect(x, y, width, height) &
+            cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
+        if (clamped_box.width <= 0 || clamped_box.height <= 0) {
+            continue;
+        }
+
+        candidates.push_back(ConeDetection{
+            .bbox = clamped_box,
+            .color = map_fsoco_class_id(best_class),
+            .confidence = best_score
+        });
+    }
+
+    const std::vector<size_t> kept_indices = nms_candidates(
+        candidates,
+        this->config.nms_iou_threshold
+    );
+
+    std::vector<ConeDetection> detections;
+    detections.reserve(kept_indices.size());
+    for (size_t idx : kept_indices) {
+        detections.push_back(candidates[idx]);
+    }
+
+    return detections;
+}
+
+const char* YoloConeDetector::name() const noexcept {
+    return "YOLOv9t (FSOCO ONNX Runtime)";
+}
+
+} // namespace perception
