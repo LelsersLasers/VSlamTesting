@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -8,9 +9,9 @@
 namespace perception {
 
 struct RoiConfig {
-    int width{0};
-    int height{0};
-    int horizon_y{0};
+    int32_t width{0};
+    int32_t height{0};
+    int32_t horizon_y{0};
     std::vector<cv::Point> ego_polygon{};
 };
 

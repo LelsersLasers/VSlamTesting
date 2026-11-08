@@ -1,6 +1,7 @@
 #include "ui/viewer.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <print>
 
 #include <GLFW/glfw3.h>
@@ -11,7 +12,7 @@
 
 namespace ui {
 
-static void glfw_error_callback(int error, const char* description) {
+static void glfw_error_callback(int32_t error, const char* description) {
     std::println(stderr, "[GLFW Error {}]: {}", error, description);
 }
 
@@ -183,8 +184,8 @@ static void draw_workspace(
 
 static void present_frame(GLFWwindow* window) {
     ImGui::Render();
-    int display_w = 0;
-    int display_h = 0;
+    int32_t display_w = 0;
+    int32_t display_h = 0;
     glfwGetFramebufferSize(window, &display_w, &display_h);
     glViewport(0, 0, display_w, display_h);
     glClearColor(0.05f, 0.06f, 0.08f, 1.0f);

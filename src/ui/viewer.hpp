@@ -11,10 +11,10 @@
 namespace ui {
 
 struct FrameTexture {
-    unsigned int id{0};
-    int width{0};
-    int height{0};
-    std::uint64_t sequence{0};
+    uint32_t id{0};
+    int32_t width{0};
+    int32_t height{0};
+    uint64_t sequence{0};
 };
 
 class Viewer {
@@ -39,7 +39,7 @@ private:
     std::mutex frame_mutex;
     cv::Mat latest_original_rgba;
     cv::Mat latest_masked_rgba;
-    std::uint64_t frame_sequence{0};
+    uint64_t frame_sequence{0};
 
     std::jthread render_thread;
 };

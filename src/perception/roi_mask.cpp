@@ -1,6 +1,7 @@
 #include "perception/roi_mask.hpp"
 
 #include <algorithm>
+#include <cstdint>
 
 #include <opencv2/imgproc.hpp>
 #include <yaml-cpp/yaml.h>
@@ -15,7 +16,7 @@ static cv::Mat build_binary_mask(const RoiConfig& config) {
         cv::Scalar(255)
     );
 
-    const int horizon_cutoff = std::clamp(config.horizon_y, 0, config.height);
+    const int32_t horizon_cutoff = std::clamp(config.horizon_y, int32_t{0}, config.height);
     if (horizon_cutoff > 0) {
         mask.rowRange(0, horizon_cutoff).setTo(cv::Scalar(0));
     }
@@ -38,14 +39,14 @@ RoiConfig load_roi_config(const std::string& yaml_path) {
     const YAML::Node roi_node = root["roi"];
 
     RoiConfig config;
-    config.width = video_node["width"].as<int>();
-    config.height = video_node["height"].as<int>();
-    config.horizon_y = roi_node["horizon_y"].as<int>();
+    config.width = video_node["width"].as<int32_t>();
+    config.height = video_node["height"].as<int32_t>();
+    config.horizon_y = roi_node["horizon_y"].as<int32_t>();
 
     for (const YAML::Node& pt : roi_node["ego_polygon"]) {
         config.ego_polygon.emplace_back(
-            pt[0].as<int>(),
-            pt[1].as<int>()
+            pt[0].as<int32_t>(),
+            pt[1].as<int32_t>()
         );
     }
 
