@@ -5,6 +5,7 @@
 
 #include <opencv2/videoio.hpp>
 
+#include "perception/roi_mask.hpp"
 #include "ui/viewer.hpp"
 
 int main(int argc, char** argv) {
@@ -31,13 +32,15 @@ int main(int argc, char** argv) {
         fps
     );
 
+    const perception::RoiMask roi_mask;
     ui::Viewer viewer;
 
     cv::Mat frame;
     auto next_frame_time = std::chrono::steady_clock::now();
 
     while (viewer.is_running() && cap.read(frame)) {
-        viewer.update_frame(frame);
+        const cv::Mat masked_frame = roi_mask.apply(frame);
+        viewer.update_frames(frame, masked_frame);
 
         next_frame_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             frame_period

@@ -27,17 +27,18 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    void update_frame(const cv::Mat& bgr_frame);
+    void update_frames(const cv::Mat& original_bgr, const cv::Mat& masked_bgr);
     [[nodiscard]] bool is_running() const noexcept;
     void stop();
 
 private:
     void render_loop(std::stop_token stop_token);
-    void sync_frame_texture(FrameTexture& tex);
+    void sync_frame_textures(FrameTexture& original_tex, FrameTexture& masked_tex);
 
     std::atomic<bool> running{true};
     std::mutex frame_mutex;
-    cv::Mat latest_rgba_frame;
+    cv::Mat latest_original_rgba;
+    cv::Mat latest_masked_rgba;
     std::uint64_t frame_sequence{0};
 
     std::jthread render_thread;

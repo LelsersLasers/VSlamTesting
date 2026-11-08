@@ -35,7 +35,13 @@ static GLFWwindow* init_window() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "VSLAM Testing", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(
+        1280,
+        900,
+        "VSLAM Testing",
+        nullptr,
+        nullptr
+    );
     if (window == nullptr) {
         std::println(stderr, "[ui::Viewer] Failed to create GLFW window");
         glfwTerminate();
@@ -70,7 +76,18 @@ static FrameTexture create_frame_texture() {
     return tex;
 }
 
+static void destroy_frame_texture(FrameTexture& tex) {
+    if (tex.id != 0) {
+        glDeleteTextures(1, &tex.id);
+        tex.id = 0;
+    }
+}
+
 static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
+    if (rgba.empty()) {
+        return;
+    }
+
     glBindTexture(GL_TEXTURE_2D, tex.id);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (rgba.cols != tex.width || rgba.rows != tex.height) {
@@ -103,20 +120,14 @@ static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-static void draw_workspace(const FrameTexture& tex) {
-    ImGui_ImplOpenGL3_NewFrame();
-    ImGui_ImplGlfw_NewFrame();
-    ImGui::NewFrame();
-
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    constexpr ImGuiWindowFlags host_flags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
-
-    if (ImGui::Begin("VSLAM Workspace", nullptr, host_flags)) {
-        ImGui::Text("1. Original Frame (Raw Video)");
+static void draw_frame_panel(
+    const char* panel_id,
+    const char* title,
+    const FrameTexture& tex,
+    float height
+) {
+    if (ImGui::BeginChild(panel_id, ImVec2(0.0f, height), ImGuiChildFlags_Borders)) {
+        ImGui::TextUnformatted(title);
         ImGui::Separator();
 
         if (tex.width > 0 && tex.height > 0) {
@@ -130,6 +141,42 @@ static void draw_workspace(const FrameTexture& tex) {
         } else {
             ImGui::TextDisabled("Waiting for video frame...");
         }
+    }
+    ImGui::EndChild();
+}
+
+static void draw_workspace(
+    const FrameTexture& original_tex,
+    const FrameTexture& masked_tex
+) {
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    constexpr ImGuiWindowFlags host_flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+    if (ImGui::Begin("VSLAM Workspace", nullptr, host_flags)) {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float spacing = ImGui::GetStyle().ItemSpacing.y;
+        const float panel_height = std::max(0.0f, (avail.y - spacing) * 0.5f);
+
+        draw_frame_panel(
+            "OriginalFramePanel",
+            "1. Original Frame (Raw Video)",
+            original_tex,
+            panel_height
+        );
+        draw_frame_panel(
+            "MaskedFramePanel",
+            "2. ROI Masked Frame",
+            masked_tex,
+            0.0f
+        );
     }
     ImGui::End();
 }
@@ -146,11 +193,13 @@ static void present_frame(GLFWwindow* window) {
     glfwSwapBuffers(window);
 }
 
-static void shutdown_ui(GLFWwindow* window, FrameTexture& tex) {
-    if (tex.id != 0) {
-        glDeleteTextures(1, &tex.id);
-        tex.id = 0;
-    }
+static void shutdown_ui(
+    GLFWwindow* window,
+    FrameTexture& original_tex,
+    FrameTexture& masked_tex
+) {
+    destroy_frame_texture(original_tex);
+    destroy_frame_texture(masked_tex);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
@@ -167,16 +216,19 @@ Viewer::~Viewer() {
     this->stop();
 }
 
-void Viewer::update_frame(const cv::Mat& bgr_frame) {
-    if (bgr_frame.empty()) {
+void Viewer::update_frames(const cv::Mat& original_bgr, const cv::Mat& masked_bgr) {
+    if (original_bgr.empty() || masked_bgr.empty()) {
         return;
     }
 
-    cv::Mat rgba;
-    cv::cvtColor(bgr_frame, rgba, cv::COLOR_BGR2RGBA);
+    cv::Mat original_rgba;
+    cv::Mat masked_rgba;
+    cv::cvtColor(original_bgr, original_rgba, cv::COLOR_BGR2RGBA);
+    cv::cvtColor(masked_bgr, masked_rgba, cv::COLOR_BGR2RGBA);
 
     std::scoped_lock lock(this->frame_mutex);
-    this->latest_rgba_frame = std::move(rgba);
+    this->latest_original_rgba = std::move(original_rgba);
+    this->latest_masked_rgba = std::move(masked_rgba);
     ++this->frame_sequence;
 }
 
@@ -192,17 +244,21 @@ void Viewer::stop() {
     }
 }
 
-void Viewer::sync_frame_texture(FrameTexture& tex) {
-    cv::Mat local_rgba;
+void Viewer::sync_frame_textures(FrameTexture& original_tex, FrameTexture& masked_tex) {
+    cv::Mat local_original_rgba;
+    cv::Mat local_masked_rgba;
     {
         std::scoped_lock lock(this->frame_mutex);
-        if (this->frame_sequence == tex.sequence || this->latest_rgba_frame.empty()) {
+        if (this->frame_sequence == original_tex.sequence || this->latest_original_rgba.empty()) {
             return;
         }
-        local_rgba = this->latest_rgba_frame;
-        tex.sequence = this->frame_sequence;
+        local_original_rgba = this->latest_original_rgba;
+        local_masked_rgba = this->latest_masked_rgba;
+        original_tex.sequence = this->frame_sequence;
+        masked_tex.sequence = this->frame_sequence;
     }
-    upload_rgba_to_texture(tex, local_rgba);
+    upload_rgba_to_texture(original_tex, local_original_rgba);
+    upload_rgba_to_texture(masked_tex, local_masked_rgba);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
@@ -213,17 +269,18 @@ void Viewer::render_loop(std::stop_token stop_token) {
     }
 
     init_imgui(window);
-    FrameTexture frame_tex = create_frame_texture();
+    FrameTexture original_tex = create_frame_texture();
+    FrameTexture masked_tex = create_frame_texture();
 
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        this->sync_frame_texture(frame_tex);
-        draw_workspace(frame_tex);
+        this->sync_frame_textures(original_tex, masked_tex);
+        draw_workspace(original_tex, masked_tex);
         present_frame(window);
     }
 
     this->running.store(false, std::memory_order_relaxed);
-    shutdown_ui(window, frame_tex);
+    shutdown_ui(window, original_tex, masked_tex);
 }
 
 } // namespace ui
