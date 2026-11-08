@@ -1,7 +1,7 @@
 # ROADMAP
 
 - [ ] Repo/flake setup
-	- [ ] nix_flake subfolder (base flake from 26.05)
+	- [x] nix_flake subfolder (base flake from 26.05)
 	- [ ] extremely basic C++ 26 setup (CMake + make wrapper, compile hello world)
 - [ ] C++ basic setup
 	- mini sample program to confirm all dependencies are working
