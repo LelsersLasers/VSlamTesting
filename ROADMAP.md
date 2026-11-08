@@ -1,0 +1,27 @@
+# ROADMAP
+
+- [ ] Repo/flake setup
+	- [ ] nix_flake subfolder (base flake from 26.05)
+	- [ ] extremely basic C++ 26 setup (CMake + make wrapper, compile hello world)
+- [ ] C++ basic setup
+	- mini sample program to confirm all dependencies are working
+		- [ ] OpenCV
+		- [ ] Eigen
+		- [ ] ImGui
+		- [ ] mp-units
+- [ ] Find video(s) for testing
+	- If it is already in image form, that is okay
+		- For every video/image set we need the camera configuration
+- [ ] Setup basic UI
+	- Ideally the "SLAM" runs in real time so the UI is rendered on a different thread
+	- [ ] Show original frame
+- [ ] ROI masking
+	- [ ] ROI mask for ignoring skybox, front wing, etc
+	- [ ] Show masked frame as well in UI (side by side)
+- [ ] Cone detection
+	- [ ] Find and evaluate cone detection methods
+	- [ ] Show detected cones in UI (bounding boxes or keypoints)
+- [ ] Local frame cone mapping
+	- [ ] Track uncertainty of detected cones
+	- [ ] Show local frame cone map in UI (top down 2D view)
+	
