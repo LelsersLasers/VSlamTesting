@@ -9,6 +9,23 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+
+      mp-units = pkgs.stdenv.mkDerivation {
+        pname = "mp-units";
+        version = "2.5.0";
+        src = pkgs.fetchFromGitHub {
+          owner = "mpusz";
+          repo = "mp-units";
+          rev = "v2.5.0";
+          hash = "sha256-HP5eq5NJIAsK3HuTwIvJgt5Y3gSMpmOng+/HDXBv0ZA=";
+        };
+        sourceRoot = "source/src";
+        nativeBuildInputs = [ pkgs.cmake ];
+        cmakeFlags = [
+          "-DCMAKE_CXX_STANDARD=26"
+          "-DMP_UNITS_API_CONTRACTS=NONE"
+        ];
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
@@ -17,6 +34,13 @@
           clang-tools
           cmake
           gnumake
+          pkg-config
+          opencv
+          eigen
+          imgui
+          glfw
+          libGL
+          mp-units
         ];
       };
     };

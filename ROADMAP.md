@@ -3,12 +3,12 @@
 - [x] Repo/flake setup
 	- [x] nix_flake subfolder (base flake from 26.05)
 	- [x] extremely basic C++ 26 setup (CMake + make wrapper, compile hello world)
-- [ ] C++ basic setup
+- [x] C++ basic setup
 	- mini sample program to confirm all dependencies are working
-		- [ ] OpenCV
-		- [ ] Eigen
-		- [ ] ImGui
-		- [ ] mp-units
+		- [x] OpenCV
+		- [x] Eigen
+		- [x] ImGui
+		- [x] mp-units
 - [ ] Find video(s) for testing
 	- If it is already in image form, that is okay
 		- For every video/image set we need the camera configuration
