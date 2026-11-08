@@ -32,6 +32,7 @@ int main() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(640.0f, 480.0f);
     unsigned char* pixels = nullptr;
     int width = 0, height = 0;
