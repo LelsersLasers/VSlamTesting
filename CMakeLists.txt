@@ -15,6 +15,7 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(imgui REQUIRED)
+find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(mp-units REQUIRED)
 
@@ -24,6 +25,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${OpenCV_LIBS}
     Eigen3::Eigen
     imgui::imgui
+    glfw
     OpenGL::GL
     mp-units::mp-units
 )

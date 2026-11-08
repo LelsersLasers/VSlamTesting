@@ -12,9 +12,9 @@
 - [x] Find video(s) for testing
 	- If it is already in image form, that is okay
 		- For every video/image set we need the camera configuration
-- [ ] Setup basic UI
+- [x] Setup basic UI
 	- Ideally the "SLAM" runs in real time so the UI is rendered on a different thread
-	- [ ] Show original frame
+	- [x] Show original frame
 - [ ] ROI masking
 	- [ ] ROI mask for ignoring skybox, front wing, etc
 	- [ ] Show masked frame as well in UI (side by side)
