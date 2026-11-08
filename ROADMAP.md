@@ -9,7 +9,7 @@
 		- [x] Eigen
 		- [x] ImGui
 		- [x] mp-units
-- [ ] Find video(s) for testing
+- [x] Find video(s) for testing
 	- If it is already in image form, that is okay
 		- For every video/image set we need the camera configuration
 - [ ] Setup basic UI
