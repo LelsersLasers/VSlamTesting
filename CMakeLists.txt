@@ -18,6 +18,7 @@ find_package(imgui REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(OpenGL REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(onnxruntime REQUIRED)
 find_package(mp-units REQUIRED)
 
 add_executable(${PROJECT_NAME} ${SOURCES})
@@ -29,5 +30,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     glfw
     OpenGL::GL
     yaml-cpp::yaml-cpp
+    onnxruntime::onnxruntime
     mp-units::mp-units
 )

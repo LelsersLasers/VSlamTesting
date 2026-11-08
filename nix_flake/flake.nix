@@ -41,6 +41,7 @@
           glfw
           libGL
           yaml-cpp
+          onnxruntime
           mp-units
         ];
       };
