@@ -48,6 +48,9 @@ public:
     // Returns the index of the currently selected cone detector from the UI radio buttons.
     [[nodiscard]] size_t active_detector_index() const noexcept;
 
+    // Returns true when video playback is paused from the UI.
+    [[nodiscard]] bool is_paused() const noexcept;
+
     // Returns true while the UI window remains open and active.
     [[nodiscard]] bool is_running() const noexcept;
 
@@ -67,6 +70,7 @@ private:
     );
 
     std::atomic<bool> running{true};
+    std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};
     std::atomic<double> latest_compute_ms{0.0};
     std::mutex frame_mutex;

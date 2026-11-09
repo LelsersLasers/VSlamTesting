@@ -68,51 +68,72 @@ int main(int argc, char** argv) {
     ui::Viewer viewer;
 
     cv::Mat frame;
+    size_t last_det_idx = detectors.size();
     auto next_frame_time = std::chrono::steady_clock::now();
 
     // Process video frames in real time until EOF or the user closes the UI window.
-    while (viewer.is_running() && cap.read(frame)) {
-        // Measure perception + local mapping compute time.
-        const auto compute_start = std::chrono::steady_clock::now();
-
-        // Mask out skybox above horizon_y and the ego-vehicle polygon.
-        const cv::Mat masked_frame = roi_mask.apply(frame);
-
-        // Run the currently selected cone detector on the ROI-masked frame.
+    while (viewer.is_running()) {
+        const bool paused = viewer.is_paused();
         const size_t det_idx = std::min(
             viewer.active_detector_index(),
             detectors.size() - 1
         );
-        const std::vector<perception::ConeDetection> cones =
-            detectors[det_idx]->detect(masked_frame);
 
-        // Project detected 2D cones into the local vehicle ground frame with 2x2 covariance.
-        const std::vector<mapping::LocalConeObservation> local_cones =
-            local_mapper.project(cones);
+        bool should_process = false;
+        if (!paused || frame.empty()) {
+            if (!cap.read(frame)) {
+                break;
+            }
+            should_process = true;
+        } else if (det_idx != last_det_idx) {
+            // Re-evaluate the current paused frame when the user switches cone detectors.
+            should_process = true;
+        }
 
-        const auto compute_end = std::chrono::steady_clock::now();
-        const double compute_ms =
-            std::chrono::duration<double, std::milli>(compute_end - compute_start).count();
+        if (should_process) {
+            // Measure perception + local mapping compute time.
+            const auto compute_start = std::chrono::steady_clock::now();
 
-        // Draw detected cone bounding boxes, ground contact keypoints, and labels.
-        const cv::Mat detections_frame = perception::draw_cone_detections(
-            masked_frame,
-            cones
-        );
+            // Mask out skybox above horizon_y and the ego-vehicle polygon.
+            const cv::Mat masked_frame = roi_mask.apply(frame);
 
-        // Publish raw, masked, annotated frames, local cone map, and compute time to the UI.
-        viewer.update_frames(
-            frame,
-            masked_frame,
-            detections_frame,
-            local_cones,
-            compute_ms
-        );
+            // Run the currently selected cone detector on the ROI-masked frame.
+            const std::vector<perception::ConeDetection> cones =
+                detectors[det_idx]->detect(masked_frame);
+
+            // Project detected 2D cones into the local vehicle ground frame with 2x2 covariance.
+            const std::vector<mapping::LocalConeObservation> local_cones =
+                local_mapper.project(cones);
+
+            const auto compute_end = std::chrono::steady_clock::now();
+            const double compute_ms =
+                std::chrono::duration<double, std::milli>(compute_end - compute_start).count();
+
+            // Draw detected cone bounding boxes, ground contact keypoints, and labels.
+            const cv::Mat detections_frame = perception::draw_cone_detections(
+                masked_frame,
+                cones
+            );
+
+            // Publish raw, masked, annotated frames, local cone map, and compute time to the UI.
+            viewer.update_frames(
+                frame,
+                masked_frame,
+                detections_frame,
+                local_cones,
+                compute_ms
+            );
+            last_det_idx = det_idx;
+        }
 
         // Sleep until the next scheduled frame timestamp to maintain real-time cadence.
-        next_frame_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            frame_period
-        );
+        const auto frame_duration =
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
+        if (paused) {
+            next_frame_time = std::chrono::steady_clock::now() + frame_duration;
+        } else {
+            next_frame_time += frame_duration;
+        }
         std::this_thread::sleep_until(next_frame_time);
     }
 

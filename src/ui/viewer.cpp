@@ -164,12 +164,13 @@ static void draw_frame_panel(
     ImGui::EndChild();
 }
 
-// Builds the full-window 2x2 ImGui workspace with detector selector and four panels.
+// Builds the full-window 2x2 ImGui workspace with playback controls, detector selector, and four panels.
 static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
     const std::vector<mapping::LocalConeObservation>& local_cones,
+    std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
     double compute_ms
 ) {
@@ -186,6 +187,16 @@ static void draw_workspace(
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     if (ImGui::Begin("VSLAM Workspace", nullptr, host_flags)) {
+        // Render pause/resume button and handle Spacebar shortcut.
+        bool is_paused = paused.load(std::memory_order_relaxed);
+        const char* pause_label = is_paused ? "Resume (Space)" : "Pause (Space)";
+        if (ImGui::Button(pause_label, ImVec2(130.0f, 0.0f)) ||
+            ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+            is_paused = !is_paused;
+            paused.store(is_paused, std::memory_order_relaxed);
+        }
+        ImGui::SameLine(0.0f, 16.0f);
+
         // Render radio buttons allowing live switching between cone detectors.
         ImGui::TextUnformatted("Cone Detector:");
         ImGui::SameLine();
@@ -315,6 +326,10 @@ size_t Viewer::active_detector_index() const noexcept {
     return this->detector_index.load(std::memory_order_relaxed);
 }
 
+bool Viewer::is_paused() const noexcept {
+    return this->paused.load(std::memory_order_relaxed);
+}
+
 bool Viewer::is_running() const noexcept {
     return this->running.load(std::memory_order_relaxed);
 }
@@ -384,6 +399,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             masked_tex,
             detections_tex,
             local_cones,
+            this->paused,
             this->detector_index,
             this->latest_compute_ms.load(std::memory_order_relaxed)
         );
