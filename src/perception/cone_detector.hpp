@@ -16,14 +16,26 @@ enum class ConeColor : uint8_t {
     Unknown = 4
 };
 
+// 8-bit RGB color triplet shared by OpenCV and ImGui rendering.
+struct RgbColor {
+    uint8_t r{200};
+    uint8_t g{200};
+    uint8_t b{200};
+};
+
 // Single 2D cone bounding-box detection in image coordinates.
 struct ConeDetection {
     cv::Rect bbox;
+    cv::Point2f base_uv{0.0f, 0.0f};
     ConeColor color{ConeColor::Unknown};
     float confidence{0.0f};
 
-    // Returns the bottom-center pixel of the bounding box for ground-plane projection.
+    // Returns the bottom-center pixel $\mathbf{p}_b = (u_b, v_b)$ for ground-plane projection.
     [[nodiscard]] cv::Point2f base_center() const noexcept {
+        if (this->base_uv.x != 0.0f || this->base_uv.y != 0.0f) {
+            return this->base_uv;
+        }
+        // $$ u_b = x + \frac{w}{2}, \quad v_b = y + h $$
         return cv::Point2f(
             static_cast<float>(this->bbox.x) + 0.5f * static_cast<float>(this->bbox.width),
             static_cast<float>(this->bbox.y + this->bbox.height)
@@ -43,7 +55,24 @@ public:
     [[nodiscard]] virtual const char* name() const noexcept = 0;
 };
 
-// Maps a ConeColor enum value to its corresponding BGR visualization color.
+// Maps a ConeColor enum value to its canonical RGB visualization color.
+[[nodiscard]] constexpr RgbColor cone_color_to_rgb(ConeColor color) noexcept {
+    switch (color) {
+        case ConeColor::Blue:
+            return RgbColor{20, 110, 255};
+        case ConeColor::Yellow:
+            return RgbColor{255, 230, 0};
+        case ConeColor::Orange:
+            return RgbColor{255, 140, 0};
+        case ConeColor::BigOrange:
+            return RgbColor{255, 65, 0};
+        case ConeColor::Unknown:
+            return RgbColor{200, 200, 200};
+    }
+    return RgbColor{200, 200, 200};
+}
+
+// Maps a ConeColor enum value to its corresponding OpenCV BGR scalar.
 [[nodiscard]] cv::Scalar cone_color_to_bgr(ConeColor color) noexcept;
 
 // Maps a ConeColor enum value to a short human-readable string label.

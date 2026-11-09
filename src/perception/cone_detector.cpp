@@ -11,24 +11,11 @@
 namespace perception {
 
 cv::Scalar cone_color_to_bgr(ConeColor color) noexcept {
-    // Return distinct BGR colors matching each cone class.
-    switch (color) {
-        case ConeColor::Blue:
-            return cv::Scalar(255, 110, 20);
-        case ConeColor::Yellow:
-            return cv::Scalar(0, 230, 255);
-        case ConeColor::Orange:
-            return cv::Scalar(0, 140, 255);
-        case ConeColor::BigOrange:
-            return cv::Scalar(0, 65, 255);
-        case ConeColor::Unknown:
-            return cv::Scalar(200, 200, 200);
-    }
-    return cv::Scalar(200, 200, 200);
+    const RgbColor rgb = cone_color_to_rgb(color);
+    return cv::Scalar(rgb.b, rgb.g, rgb.r);
 }
 
 const char* cone_color_to_label(ConeColor color) noexcept {
-    // Convert cone color enum to display text.
     switch (color) {
         case ConeColor::Blue:
             return "Blue";
@@ -59,11 +46,11 @@ cv::Mat draw_cone_detections(
         const cv::Scalar color = cone_color_to_bgr(det.color);
         cv::rectangle(annotated, det.bbox, color, 2, cv::LINE_AA);
 
-        // Draw green dot at the bottom-center ground contact keypoint.
+        // Draw green dot at the ground-contact base keypoint.
         const cv::Point2f base_pt = det.base_center();
         const cv::Point base_px(
-            static_cast<int32_t>(std::lround(base_pt.x)),
-            static_cast<int32_t>(std::lround(base_pt.y))
+            std::clamp(static_cast<int32_t>(std::lround(base_pt.x)), 0, annotated.cols - 1),
+            std::clamp(static_cast<int32_t>(std::lround(base_pt.y)), 0, annotated.rows - 1)
         );
         cv::circle(annotated, base_px, 4, cv::Scalar(0, 255, 0), -1, cv::LINE_AA);
 

@@ -4,10 +4,10 @@
 #include <cstdint>
 
 #include <opencv2/imgproc.hpp>
-#include <yaml-cpp/yaml.h>
 
 namespace perception {
 
+// Builds an 8-bit single-channel mask where $M(u, v) = 0$ in the skybox and ego polygon.
 static cv::Mat build_binary_mask(const RoiConfig& config) {
     cv::Mat mask(
         config.height,
@@ -33,8 +33,7 @@ static cv::Mat build_binary_mask(const RoiConfig& config) {
     return mask;
 }
 
-RoiConfig load_roi_config(const std::string& yaml_path) {
-    const YAML::Node root = YAML::LoadFile(yaml_path);
+RoiConfig load_roi_config(const YAML::Node& root) {
     const YAML::Node video_node = root["video"];
     const YAML::Node roi_node = root["roi"];
 
@@ -53,16 +52,34 @@ RoiConfig load_roi_config(const std::string& yaml_path) {
     return config;
 }
 
+RoiConfig load_roi_config(const std::string& yaml_path) {
+    return load_roi_config(YAML::LoadFile(yaml_path));
+}
+
 RoiMask::RoiMask(const RoiConfig& config)
     : binary_mask(build_binary_mask(config)) {}
 
 cv::Mat RoiMask::apply(const cv::Mat& frame) const {
-    if (frame.empty()) {
+    if (this->binary_mask.empty() || frame.empty()) {
         return {};
     }
 
     cv::Mat masked = cv::Mat::zeros(frame.size(), frame.type());
-    frame.copyTo(masked, this->binary_mask);
+    if (frame.size() == this->binary_mask.size()) {
+        frame.copyTo(masked, this->binary_mask);
+    } else {
+        // Resize mask with nearest-neighbor interpolation when video resolution differs from config.
+        cv::Mat resized_mask;
+        cv::resize(
+            this->binary_mask,
+            resized_mask,
+            frame.size(),
+            0.0,
+            0.0,
+            cv::INTER_NEAREST
+        );
+        frame.copyTo(masked, resized_mask);
+    }
     return masked;
 }
 
