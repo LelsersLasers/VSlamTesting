@@ -1,0 +1,64 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "perception/cone_detector.hpp"
+#include "utils/quantities.hpp"
+
+namespace mapping {
+
+// Camera intrinsic parameters (in pixels) and extrinsic pose in the ISO 8855 vehicle frame.
+struct CameraCalibration {
+    double fx_px{960.0};
+    double fy_px{960.0};
+    double cx_px{960.0};
+    double cy_px{540.0};
+    utils::Angle hfov{utils::angle(0.0)};
+    utils::Position3d position{utils::pos3d(0.0, 0.0, 0.0)};
+    utils::Angle roll{utils::angle(0.0)};
+    utils::Angle pitch{utils::angle(0.0)};
+    utils::Angle yaw{utils::angle(0.0)};
+};
+
+// Tunable noise parameters for 2D-to-ground uncertainty propagation.
+struct UncertaintyConfig {
+    double min_pixel_sigma_u_px{2.0};
+    double min_pixel_sigma_v_px{2.5};
+    double bbox_fraction_sigma{0.08};
+    utils::Angle dynamic_pitch_sigma{utils::degAngle(0.5)};
+    utils::Angle dynamic_roll_sigma{utils::degAngle(0.5)};
+    utils::Length max_range{utils::length(30.0)};
+};
+
+// Single cone observation in the local vehicle ground frame (Z_v = 0) with 2x2 covariance.
+struct LocalConeObservation {
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    float confidence{0.0f};
+};
+
+// Loads camera intrinsics and extrinsics from camera_config.yaml into mp-units quantities.
+[[nodiscard]] CameraCalibration load_camera_calibration(const std::string& yaml_path);
+
+// Projects 2D cone detections onto the local vehicle ground plane and computes 2D uncertainty.
+class LocalConeMapper {
+public:
+    // Initializes the mapper with camera calibration and uncertainty noise settings.
+    explicit LocalConeMapper(
+        const CameraCalibration& calibration,
+        const UncertaintyConfig& uncertainty_config = {}
+    );
+
+    // Projects 2D bounding-box detections into 2D vehicle-frame positions and covariances.
+    [[nodiscard]] std::vector<LocalConeObservation> project(
+        const std::vector<perception::ConeDetection>& detections
+    ) const;
+
+private:
+    CameraCalibration calibration;
+    UncertaintyConfig uncertainty_config;
+};
+
+} // namespace mapping

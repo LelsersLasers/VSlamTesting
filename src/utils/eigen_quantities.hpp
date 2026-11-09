@@ -84,6 +84,12 @@ template <mp_units::Quantity Q>
     return (rotation * vector.numerical_value_in(Q::unit)).eval() * Q::reference;
 }
 
+// Returns the Euclidean / Frobenius norm of an Eigen vector or matrix quantity with its unit.
+template <mp_units::Quantity Q>
+[[nodiscard]] auto norm(const Q& vector) {
+    return vector.numerical_value_in(Q::unit).norm() * Q::unit;
+}
+
 // Computes the 3D cross product of two physical vector quantities and multiplies their units.
 template <mp_units::Quantity A, mp_units::Quantity B>
 [[nodiscard]] auto cross(const A& a, const B& b) {
