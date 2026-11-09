@@ -1,0 +1,159 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include <Eigen/Core>
+#include <opencv2/core.hpp>
+
+#include "mapping/local_cone_mapper.hpp"
+#include "perception/cone_detector.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace tracking {
+
+// Lifecycle state of a temporal local cone track.
+enum class TrackState : uint8_t {
+    Tentative = 0,
+    Confirmed = 1,
+    Lost = 2
+};
+
+// Per-frame data association outcome for a track or observation.
+enum class AssociationStatus : uint8_t {
+    Matched = 0,
+    NewTrack = 1,
+    AmbiguousRejected = 2,
+    Coasting = 3,
+    OutOfFov = 4
+};
+
+// Tunable parameters for temporal cone tracking and covariance-aware data association.
+struct ConeTrackerConfig {
+    double mahalanobis_gate{3.5};
+    utils::Length max_association_distance{utils::length(3.2)};
+    double ambiguous_mahalanobis_margin{0.60};
+    double unknown_color_penalty{0.35};
+    double orange_variant_penalty{0.20};
+
+    uint32_t min_hits_to_confirm{3};
+    uint32_t max_tentative_misses{1};
+    uint32_t misses_to_lost{2};
+    uint32_t max_lost_misses{6};
+
+    utils::Speed default_ego_forward_speed{utils::speed(5.0)};
+    utils::Speed initial_velocity_sigma{utils::speed(6.0)};
+    double longitudinal_accel_sigma_mps2{8.0};
+    double lateral_accel_sigma_mps2{8.0};
+    double yaw_accel_sigma_rads2{2.5};
+    double coasting_velocity_damping{0.92};
+
+    utils::Length fov_min_x_margin{utils::length(0.25)};
+    utils::Angle fov_half_angle_margin{utils::degAngle(6.0)};
+};
+
+// Temporal cone track maintained in the ISO 8855 vehicle ground frame.
+struct ConeTrack {
+    utils::TrackId id{};
+    TrackState state{TrackState::Tentative};
+    AssociationStatus last_status{AssociationStatus::NewTrack};
+
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Velocity2d velocity{utils::vel2d(0.0, 0.0)};
+    utils::Covariance2d covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    Eigen::Matrix4d state_covariance{Eigen::Matrix4d::Identity()};
+
+    utils::Position2d predicted_position{utils::pos2d(0.0, 0.0)};
+    std::optional<utils::Position2d> prev_matched_position{};
+
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    std::array<double, 4> color_evidence{0.0, 0.0, 0.0, 0.0};
+    float confidence{0.0f};
+
+    cv::Rect latest_bbox{};
+    cv::Point2f latest_base_uv{0.0f, 0.0f};
+    std::optional<utils::DetectionId> matched_detection_id{};
+    double last_mahalanobis{0.0};
+
+    uint32_t total_hits{1};
+    uint32_t consecutive_hits{1};
+    uint32_t missed_frames{0};
+    uint64_t created_frame{0};
+    uint64_t last_seen_frame{0};
+};
+
+// Diagnostic record linking a single current-frame observation to its association outcome.
+struct ObservationAssociation {
+    utils::DetectionId detection_id{};
+    std::optional<utils::TrackId> track_id{};
+    TrackState track_state{TrackState::Tentative};
+    AssociationStatus status{AssociationStatus::NewTrack};
+    double mahalanobis_distance{0.0};
+    utils::Position2d observation_position{utils::pos2d(0.0, 0.0)};
+    std::optional<utils::Position2d> predicted_track_position{};
+    cv::Rect bbox{};
+    cv::Point2f base_uv{0.0f, 0.0f};
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    float confidence{0.0f};
+};
+
+// Aggregate per-frame tracking and data association diagnostics.
+struct TrackingDiagnostics {
+    uint64_t frame_index{0};
+    size_t confirmed_tracks{0};
+    size_t tentative_tracks{0};
+    size_t lost_tracks{0};
+    size_t matched_count{0};
+    size_t ambiguous_count{0};
+    size_t new_tracks_count{0};
+    size_t coasting_count{0};
+    size_t out_of_fov_count{0};
+    size_t pruned_count{0};
+};
+
+// Result of a single temporal tracking step.
+struct TrackingResult {
+    std::vector<ConeTrack> tracks{};
+    std::vector<ObservationAssociation> observation_associations{};
+    TrackingDiagnostics diagnostics{};
+};
+
+// Maps a TrackState enum value to a short human-readable string label.
+[[nodiscard]] const char* track_state_to_label(TrackState state) noexcept;
+
+// Maps an AssociationStatus enum value to a short human-readable string label.
+[[nodiscard]] const char* association_status_to_label(AssociationStatus status) noexcept;
+
+// Multi-frame cone tracker using a 4D constant-velocity Kalman filter, covariance-aware
+// Mahalanobis gating, Hungarian assignment, and ambiguity rejection.
+class ConeTracker {
+public:
+    explicit ConeTracker(
+        const mapping::CameraCalibration& calibration,
+        const ConeTrackerConfig& config = {}
+    );
+
+    // Advances track states by dt, associates new local cone observations, and updates track lifecycles.
+    [[nodiscard]] TrackingResult update(
+        const std::vector<mapping::LocalConeObservation>& observations,
+        utils::Duration dt
+    );
+
+    // Clears all active tracks and resets frame counters (while keeping TrackId monotonic).
+    void reset() noexcept;
+
+    // Returns the current list of active tracks.
+    [[nodiscard]] const std::vector<ConeTrack>& tracks() const noexcept;
+
+private:
+    mapping::CameraCalibration calibration;
+    ConeTrackerConfig config;
+    std::vector<ConeTrack> active_tracks{};
+    uint64_t next_track_id{1};
+    uint64_t frame_counter{0};
+};
+
+} // namespace tracking
