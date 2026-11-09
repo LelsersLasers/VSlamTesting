@@ -28,7 +28,7 @@ struct UncertaintyConfig {
     double bbox_fraction_sigma{0.08};
     utils::Angle dynamic_pitch_sigma{utils::degAngle(0.5)};
     utils::Angle dynamic_roll_sigma{utils::degAngle(0.5)};
-    utils::Length max_range{utils::length(30.0)};
+    utils::Length max_range{utils::length(60.0)};
 };
 
 // Single cone observation in the local vehicle ground frame (Z_v = 0) with 2x2 covariance.
