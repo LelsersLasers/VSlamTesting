@@ -11,9 +11,9 @@
 namespace ui {
 
 // Adjustable top-down 2D local cone map viewport bounds and display constants.
-inline constexpr utils::Length LOCAL_MAP_MIN_X = utils::length(-1.5);
-inline constexpr utils::Length LOCAL_MAP_MAX_X = utils::length(25.0);
-inline constexpr utils::Length LOCAL_MAP_HALF_Y = utils::length(10.0);
+inline constexpr utils::Length LOCAL_MAP_MIN_X = utils::length(-2.0);
+inline constexpr utils::Length LOCAL_MAP_MAX_X = utils::length(30.0);
+inline constexpr utils::Length LOCAL_MAP_HALF_Y = utils::length(16.0);
 inline constexpr utils::Length LOCAL_MAP_GRID_STEP = utils::length(5.0);
 inline constexpr utils::Angle LOCAL_MAP_CAMERA_HFOV = utils::degAngle(90.0);
 inline constexpr double LOCAL_MAP_ELLIPSE_SIGMA = 2.0;
