@@ -14,13 +14,13 @@
 
 ## 1. Temporal cone tracking and data association
 
-- [ ] Define distinct IDs for frame detections, temporary tracks, and persistent global landmarks
-- [ ] Associate cone detections between consecutive frames using projected position, color, and uncertainty
-- [ ] Implement covariance-aware gating (e.g., Mahalanobis distance)
-- [ ] Support missed detections, occlusions, new cones, and cones leaving the field of view
-- [ ] Implement tentative / confirmed / lost track states
-- [ ] Display track IDs and association diagnostics in the video UI
-- [ ] Check tracking on actual video sequences, including difficult corners and partial occlusions
+- [x] Define distinct IDs for frame detections, temporary tracks, and persistent global landmarks
+- [x] Associate cone detections between consecutive frames using projected position, color, and uncertainty
+- [x] Implement covariance-aware gating (e.g., Mahalanobis distance)
+- [x] Support missed detections, occlusions, new cones, and cones leaving the field of view
+- [x] Implement tentative / confirmed / lost track states
+- [x] Display track IDs and association diagnostics in the video UI
+- [x] Check tracking on actual video sequences, including difficult corners and partial occlusions
 
 **Done when:** the same visible cone generally retains its track identity across frames, and ambiguous matches are flagged rather than silently accepted.
 
@@ -132,7 +132,7 @@ public:
 ```
 
 - [ ] Separate video/perception, tracking/association, SLAM optimization, map publication, and planning into modules
-- [ ] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
+- [x] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
 - [ ] Support `PosePriorFactor`, `ConeObservationFactor`, and eventually `ReprojectionFactor`
 - [ ] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
 - [ ] Maintain one clear owner for mutable graph state; avoid concurrent writes to the optimizer's variables

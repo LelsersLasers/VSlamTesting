@@ -351,6 +351,43 @@ void test_video_sequence_tracking() {
     EXPECT_TRUE(total_observations > 500);
     EXPECT_TRUE(confirmed_track_ids.size() >= 15);
     EXPECT_TRUE(match_ratio > 0.75);
+
+    // Also evaluate a tight mid-lap cornering segment (frames 300..380) with high yaw rate and occlusions.
+    tracker.reset();
+    cap.set(cv::CAP_PROP_POS_FRAMES, 300.0);
+    size_t corner_obs = 0;
+    size_t corner_matches = 0;
+    size_t corner_recoveries = 0;
+    std::unordered_map<utils::TrackId, uint32_t> corner_prev_missed;
+
+    for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const tracking::TrackingResult res = tracker.update(obs, dt);
+
+        corner_obs += obs.size();
+        corner_matches += res.diagnostics.matched_count;
+        for (const tracking::ConeTrack& t : res.tracks) {
+            if (t.missed_frames == 0 && corner_prev_missed[t.id] > 0) {
+                ++corner_recoveries;
+            }
+            corner_prev_missed[t.id] = t.missed_frames;
+        }
+    }
+
+    const double corner_match_ratio = (corner_obs > 0)
+        ? (static_cast<double>(corner_matches) / static_cast<double>(corner_obs))
+        : 0.0;
+    std::println(
+        "[Corner Sequence Check (f=300..380)] {} obs | {} matched ({:.1f}%) | {} occlusion recoveries",
+        corner_obs,
+        corner_matches,
+        100.0 * corner_match_ratio,
+        corner_recoveries
+    );
+    EXPECT_TRUE(corner_obs > 250);
+    EXPECT_TRUE(corner_match_ratio > 0.70);
 }
 
 } // namespace
