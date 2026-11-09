@@ -23,6 +23,7 @@ using Area         = mp_units::quantity<Length::unit * Length::unit, double>;
 // Eigen vector and matrix SI physical quantity aliases.
 using Position2d     = mp_units::quantity<Length::unit, Eigen::Vector2d>;
 using Displacement2d = Position2d;
+using Velocity2d     = mp_units::quantity<Speed::unit, Eigen::Vector2d>;
 using Covariance2d   = mp_units::quantity<Area::unit, Eigen::Matrix2d>;
 using Position3d     = mp_units::quantity<Length::unit, Eigen::Vector3d>;
 
@@ -45,6 +46,7 @@ inline constexpr auto angularSpeed   = fromSI<AngularSpeed>;
 inline constexpr auto area           = fromSI<Area>;
 inline constexpr auto pos2d          = fromSI<Position2d>;
 inline constexpr auto displacement2d = fromSI<Displacement2d>;
+inline constexpr auto vel2d          = fromSI<Velocity2d>;
 inline constexpr auto cov2d          = fromSI<Covariance2d>;
 inline constexpr auto pos3d          = fromSI<Position3d>;
 
