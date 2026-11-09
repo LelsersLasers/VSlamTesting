@@ -3,139 +3,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <print>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
-#include <opencv2/imgproc.hpp>
 
 #include "ui/local_map_panel.hpp"
 
 namespace ui {
-
-// Logs GLFW error codes and descriptions to stderr.
-static void glfw_error_callback(int32_t error, const char* description) {
-    std::println(stderr, "[GLFW Error {}]: {}", error, description);
-}
-
-// Computes the largest 2D size that fits inside avail while preserving aspect ratio.
-static ImVec2 compute_aspect_fit_size(float tex_w, float tex_h, ImVec2 avail) {
-    if (tex_w <= 0.0f || tex_h <= 0.0f || avail.x <= 0.0f || avail.y <= 0.0f) {
-        return ImVec2(0.0f, 0.0f);
-    }
-    const float scale = std::min(avail.x / tex_w, avail.y / tex_h);
-    return ImVec2(tex_w * scale, tex_h * scale);
-}
-
-// Initializes GLFW and creates the OpenGL 3.3 window context.
-static GLFWwindow* init_window() {
-    // Configure GLFW error reporting and disable Wayland libdecor plugin warnings.
-    glfwSetErrorCallback(glfw_error_callback);
-    glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
-    if (!glfwInit()) {
-        std::println(stderr, "[ui::Viewer] Failed to initialize GLFW");
-        return nullptr;
-    }
-
-    // Request an OpenGL 3.3 Core Profile context.
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(
-        1440,
-        960,
-        "VSLAM Testing",
-        nullptr,
-        nullptr
-    );
-    if (window == nullptr) {
-        std::println(stderr, "[ui::Viewer] Failed to create GLFW window");
-        glfwTerminate();
-        return nullptr;
-    }
-
-    // Bind OpenGL context to this render thread and enable vsync.
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
-    return window;
-}
-
-// Initializes Dear ImGui context and binds GLFW + OpenGL3 backends.
-static void init_imgui(GLFWwindow* window) {
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    // Disable imgui.ini file generation on disk.
-    io.IniFilename = nullptr;
-    ImGui::StyleColorsDark();
-
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 330");
-}
-
-// Allocates and configures a 2D OpenGL texture for video frame display.
-static FrameTexture create_frame_texture() {
-    FrameTexture tex;
-    glGenTextures(1, &tex.id);
-    glBindTexture(GL_TEXTURE_2D, tex.id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    return tex;
-}
-
-// Releases an OpenGL texture handle if allocated.
-static void destroy_frame_texture(FrameTexture& tex) {
-    if (tex.id != 0) {
-        glDeleteTextures(1, &tex.id);
-        tex.id = 0;
-    }
-}
-
-// Uploads an RGBA cv::Mat buffer into an OpenGL texture.
-static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
-    if (rgba.empty()) {
-        return;
-    }
-
-    glBindTexture(GL_TEXTURE_2D, tex.id);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    // Reallocate texture storage if dimensions changed, otherwise update in place.
-    if (rgba.cols != tex.width || rgba.rows != tex.height) {
-        tex.width = rgba.cols;
-        tex.height = rgba.rows;
-        glTexImage2D(
-            GL_TEXTURE_2D,
-            0,
-            GL_RGBA,
-            tex.width,
-            tex.height,
-            0,
-            GL_RGBA,
-            GL_UNSIGNED_BYTE,
-            rgba.data
-        );
-    } else {
-        glTexSubImage2D(
-            GL_TEXTURE_2D,
-            0,
-            0,
-            0,
-            tex.width,
-            tex.height,
-            GL_RGBA,
-            GL_UNSIGNED_BYTE,
-            rgba.data
-        );
-    }
-    glBindTexture(GL_TEXTURE_2D, 0);
-}
 
 // Draws a bordered ImGui child panel containing a titled, aspect-fitted video texture.
 static void draw_frame_panel(
@@ -170,6 +49,8 @@ static void draw_workspace(
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
     const std::vector<mapping::LocalConeObservation>& local_cones,
+    const std::vector<std::string>& detector_names,
+    const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
     double compute_ms
@@ -197,16 +78,14 @@ static void draw_workspace(
         }
         ImGui::SameLine(0.0f, 16.0f);
 
-        // Render radio buttons allowing live switching between cone detectors.
+        // Render radio buttons dynamically from registered IConeDetector names.
         ImGui::TextUnformatted("Cone Detector:");
-        ImGui::SameLine();
-        size_t active_idx = detector_index.load(std::memory_order_relaxed);
-        if (ImGui::RadioButton("YOLOv9t (FSOCO ONNX Runtime)", active_idx == 0)) {
-            detector_index.store(0, std::memory_order_relaxed);
-        }
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Classic CV (HSV + Stripe Pairing)", active_idx == 1)) {
-            detector_index.store(1, std::memory_order_relaxed);
+        const size_t active_idx = detector_index.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < detector_names.size(); ++i) {
+            ImGui::SameLine();
+            if (ImGui::RadioButton(detector_names[i].c_str(), active_idx == i)) {
+                detector_index.store(i, std::memory_order_relaxed);
+            }
         }
         ImGui::SameLine(0.0f, 24.0f);
         ImGui::Text("Compute Time: %.3f ms", compute_ms);
@@ -246,23 +125,11 @@ static void draw_workspace(
             "LocalMapPanel",
             "4. Local Cone Map (Top-Down 2D + Uncertainty)",
             local_cones,
+            calibration,
             ImVec2(0.0f, 0.0f)
         );
     }
     ImGui::End();
-}
-
-// Clears the OpenGL framebuffer, renders ImGui draw data, and swaps window buffers.
-static void present_frame(GLFWwindow* window) {
-    ImGui::Render();
-    int32_t display_w = 0;
-    int32_t display_h = 0;
-    glfwGetFramebufferSize(window, &display_w, &display_h);
-    glViewport(0, 0, display_w, display_h);
-    glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    glfwSwapBuffers(window);
 }
 
 // Destroys OpenGL textures, shuts down ImGui backends, and terminates GLFW.
@@ -275,17 +142,16 @@ static void shutdown_ui(
     destroy_frame_texture(original_tex);
     destroy_frame_texture(masked_tex);
     destroy_frame_texture(detections_tex);
-
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    shutdown_imgui_and_window(window);
 }
 
-Viewer::Viewer()
-    : render_thread([this](std::stop_token stop_token) { this->render_loop(stop_token); }) {}
+Viewer::Viewer(
+    std::vector<std::string> detector_names,
+    const mapping::CameraCalibration& calibration
+)
+    : detector_names(std::move(detector_names)),
+      calibration(calibration),
+      render_thread([this](std::stop_token stop_token) { this->render_loop(stop_token); }) {}
 
 Viewer::~Viewer() {
     this->stop();
@@ -305,19 +171,16 @@ void Viewer::update_frames(
     // Store latest per-frame perception compute latency in milliseconds.
     this->latest_compute_ms.store(compute_ms, std::memory_order_relaxed);
 
-    // Convert BGR frames to RGBA outside the mutex lock.
-    cv::Mat original_rgba;
-    cv::Mat masked_rgba;
-    cv::Mat detections_rgba;
-    cv::cvtColor(original_bgr, original_rgba, cv::COLOR_BGR2RGBA);
-    cv::cvtColor(masked_bgr, masked_rgba, cv::COLOR_BGR2RGBA);
-    cv::cvtColor(detections_bgr, detections_rgba, cv::COLOR_BGR2RGBA);
+    // Clone BGR frames outside the lock so the pipeline thread can mutate its working Mats.
+    cv::Mat original_copy = original_bgr.clone();
+    cv::Mat masked_copy = masked_bgr.clone();
+    cv::Mat detections_copy = detections_bgr.clone();
 
-    // Swap latest frame buffers and local cone observations under lock.
+    // Swap latest BGR frame buffers and local cone observations under lock.
     std::scoped_lock lock(this->frame_mutex);
-    this->latest_original_rgba = std::move(original_rgba);
-    this->latest_masked_rgba = std::move(masked_rgba);
-    this->latest_detections_rgba = std::move(detections_rgba);
+    this->latest_original_bgr = std::move(original_copy);
+    this->latest_masked_bgr = std::move(masked_copy);
+    this->latest_detections_bgr = std::move(detections_copy);
     this->latest_local_cones = local_cones;
     ++this->frame_sequence;
 }
@@ -348,32 +211,32 @@ void Viewer::sync_frame_textures(
     FrameTexture& detections_tex,
     std::vector<mapping::LocalConeObservation>& local_cones
 ) {
-    cv::Mat local_original_rgba;
-    cv::Mat local_masked_rgba;
-    cv::Mat local_detections_rgba;
+    cv::Mat local_original_bgr;
+    cv::Mat local_masked_bgr;
+    cv::Mat local_detections_bgr;
     {
         // Copy shallow cv::Mat headers and local cones under lock when sequence advances.
         std::scoped_lock lock(this->frame_mutex);
-        if (this->frame_sequence == original_tex.sequence || this->latest_original_rgba.empty()) {
+        if (this->frame_sequence == original_tex.sequence || this->latest_original_bgr.empty()) {
             return;
         }
-        local_original_rgba = this->latest_original_rgba;
-        local_masked_rgba = this->latest_masked_rgba;
-        local_detections_rgba = this->latest_detections_rgba;
+        local_original_bgr = this->latest_original_bgr;
+        local_masked_bgr = this->latest_masked_bgr;
+        local_detections_bgr = this->latest_detections_bgr;
         local_cones = this->latest_local_cones;
         original_tex.sequence = this->frame_sequence;
         masked_tex.sequence = this->frame_sequence;
         detections_tex.sequence = this->frame_sequence;
     }
-    // Upload pixel data to GPU textures after releasing the mutex.
-    upload_rgba_to_texture(original_tex, local_original_rgba);
-    upload_rgba_to_texture(masked_tex, local_masked_rgba);
-    upload_rgba_to_texture(detections_tex, local_detections_rgba);
+    // Upload BGR pixel data directly to GPU textures after releasing the mutex.
+    upload_bgr_to_texture(original_tex, local_original_bgr);
+    upload_bgr_to_texture(masked_tex, local_masked_bgr);
+    upload_bgr_to_texture(detections_tex, local_detections_bgr);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
     // Initialize window, OpenGL context, and ImGui on the render thread.
-    GLFWwindow* window = init_window();
+    GLFWwindow* window = init_window(1440, 960, "VSLAM Testing");
     if (window == nullptr) {
         this->running.store(false, std::memory_order_relaxed);
         return;
@@ -399,6 +262,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
             masked_tex,
             detections_tex,
             local_cones,
+            this->detector_names,
+            this->calibration,
             this->paused,
             this->detector_index,
             this->latest_compute_ms.load(std::memory_order_relaxed)

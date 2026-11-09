@@ -5,28 +5,25 @@
 #include <cstdint>
 #include <mutex>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include <opencv2/core.hpp>
 
 #include "mapping/local_cone_mapper.hpp"
+#include "ui/gl_helpers.hpp"
 
 namespace ui {
-
-// OpenGL 2D texture handle and metadata for rendering a video frame in ImGui.
-struct FrameTexture {
-    uint32_t id{0};
-    int32_t width{0};
-    int32_t height{0};
-    uint64_t sequence{0};
-};
 
 // Dedicated background render-thread UI displaying video frames and the local 2D cone map.
 class Viewer {
 public:
-    // Launches the background GLFW/OpenGL3/ImGui render thread.
-    Viewer();
+    // Launches the background GLFW/OpenGL3/ImGui render thread with detector names and camera calibration.
+    explicit Viewer(
+        std::vector<std::string> detector_names,
+        const mapping::CameraCalibration& calibration
+    );
 
     // Stops and joins the background render thread on destruction.
     ~Viewer();
@@ -36,7 +33,7 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    // Converts BGR frames to RGBA and publishes frames + local cones to the render thread.
+    // Publishes BGR frames and local cones to the render thread.
     void update_frames(
         const cv::Mat& original_bgr,
         const cv::Mat& masked_bgr,
@@ -61,7 +58,7 @@ private:
     // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published RGBA frames and copies local cones when sequence advances.
+    // Uploads newly published BGR frames and copies local cones when sequence advances.
     void sync_frame_textures(
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
@@ -69,14 +66,16 @@ private:
         std::vector<mapping::LocalConeObservation>& local_cones
     );
 
+    std::vector<std::string> detector_names;
+    mapping::CameraCalibration calibration;
     std::atomic<bool> running{true};
     std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};
     std::atomic<double> latest_compute_ms{0.0};
     std::mutex frame_mutex;
-    cv::Mat latest_original_rgba;
-    cv::Mat latest_masked_rgba;
-    cv::Mat latest_detections_rgba;
+    cv::Mat latest_original_bgr;
+    cv::Mat latest_masked_bgr;
+    cv::Mat latest_detections_bgr;
     std::vector<mapping::LocalConeObservation> latest_local_cones;
     uint64_t frame_sequence{0};
 

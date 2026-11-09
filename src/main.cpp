@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <opencv2/videoio.hpp>
+#include <yaml-cpp/yaml.h>
 
 #include "mapping/local_cone_mapper.hpp"
 #include "perception/classic_cone_detector.hpp"
@@ -25,11 +26,12 @@ int main(int argc, char** argv) {
     const std::string config_path =
         (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
 
-    // Load ROI mask and camera calibration parameters from the camera YAML configuration.
-    const perception::RoiConfig roi_config = perception::load_roi_config(config_path);
+    // Parse camera configuration YAML once for both ROI masking and camera calibration.
+    const YAML::Node config_root = YAML::LoadFile(config_path);
+    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
     const mapping::CameraCalibration camera_cal =
-        mapping::load_camera_calibration(config_path);
+        mapping::load_camera_calibration(config_root);
     const mapping::LocalConeMapper local_mapper(camera_cal);
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
@@ -42,6 +44,12 @@ int main(int argc, char** argv) {
         )
     };
 
+    std::vector<std::string> detector_names;
+    detector_names.reserve(detectors.size());
+    for (const auto& det : detectors) {
+        detector_names.emplace_back(det->name());
+    }
+
     // Open input video stream.
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
@@ -49,7 +57,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Compute target frame period from video FPS for real-time playback pacing.
+    // Compute target frame period $T_{\text{frame}} = 1 / f_{\text{fps}}$ for real-time playback pacing.
     double fps = cap.get(cv::CAP_PROP_FPS);
     if (fps <= 0.0) {
         fps = 24.0;
@@ -65,7 +73,7 @@ int main(int argc, char** argv) {
     );
 
     // Start the dedicated UI viewer thread.
-    ui::Viewer viewer;
+    ui::Viewer viewer(std::move(detector_names), camera_cal);
 
     cv::Mat frame;
     size_t last_det_idx = detectors.size();
@@ -126,13 +134,14 @@ int main(int argc, char** argv) {
             last_det_idx = det_idx;
         }
 
-        // Sleep until the next scheduled frame timestamp to maintain real-time cadence.
+        // Advance scheduled frame timestamp without accumulating lag if inference exceeded frame_period.
         const auto frame_duration =
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
+        const auto now = std::chrono::steady_clock::now();
         if (paused) {
-            next_frame_time = std::chrono::steady_clock::now() + frame_duration;
+            next_frame_time = now + frame_duration;
         } else {
-            next_frame_time += frame_duration;
+            next_frame_time = std::max(next_frame_time + frame_duration, now);
         }
         std::this_thread::sleep_until(next_frame_time);
     }

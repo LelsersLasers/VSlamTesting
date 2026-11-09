@@ -15,7 +15,6 @@ inline constexpr utils::Length LOCAL_MAP_MIN_X = utils::length(-2.0);
 inline constexpr utils::Length LOCAL_MAP_MAX_X = utils::length(30.0);
 inline constexpr utils::Length LOCAL_MAP_HALF_Y = utils::length(16.0);
 inline constexpr utils::Length LOCAL_MAP_GRID_STEP = utils::length(5.0);
-inline constexpr utils::Angle LOCAL_MAP_CAMERA_HFOV = utils::degAngle(90.0);
 inline constexpr double LOCAL_MAP_ELLIPSE_SIGMA = 2.0;
 inline constexpr int32_t LOCAL_MAP_ELLIPSE_SEGMENTS = 32;
 
@@ -24,6 +23,7 @@ void draw_local_map_panel(
     const char* panel_id,
     const char* title,
     const std::vector<mapping::LocalConeObservation>& cones,
+    const mapping::CameraCalibration& calibration,
     ImVec2 panel_size
 );
 
