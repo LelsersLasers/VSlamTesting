@@ -1,0 +1,137 @@
+#pragma once
+
+#include <Eigen/Core>
+
+#include "utils/quantities.hpp"
+
+namespace geometry {
+
+// Wraps an angle into the principal interval $(-\pi, \pi]$.
+[[nodiscard]] utils::Angle wrap_angle(utils::Angle angle) noexcept;
+
+// Planar rigid-body transformation $T \in \text{SE}(2)$ parameterized by translation $(x, y)$ and yaw $\psi$.
+// When representing a vehicle pose in the world frame ($T_{w \leftarrow v}$), transform_point maps a
+// vehicle-frame point $\mathbf{p}_v$ into world coordinates $\mathbf{p}_w = R(\psi)\,\mathbf{p}_v + \mathbf{t}$.
+struct Pose2d {
+    utils::Position2d translation{utils::pos2d(0.0, 0.0)};
+    utils::Angle yaw{utils::angle(0.0)};
+
+    // Returns the identity pose $(0, 0, 0)$.
+    [[nodiscard]] static Pose2d identity() noexcept;
+
+    // Extracts the X translation component.
+    [[nodiscard]] utils::Length x() const noexcept {
+        return utils::x(this->translation);
+    }
+
+    // Extracts the Y translation component.
+    [[nodiscard]] utils::Length y() const noexcept {
+        return utils::y(this->translation);
+    }
+
+    // Returns the 2x2 planar rotation matrix $R(\psi) = \begin{bmatrix} \cos\psi & -\sin\psi \\ \sin\psi & \cos\psi \end{bmatrix}$.
+    [[nodiscard]] Eigen::Matrix2d rotation_matrix() const noexcept;
+
+    // Returns the group inverse $T^{-1} = (-R(\psi)^\top \mathbf{t},\; \text{wrap}(-\psi))$.
+    [[nodiscard]] Pose2d inverse() const noexcept;
+
+    // Composes two SE(2) transforms: $T_a \oplus T_b = (R(\psi_a)\,\mathbf{t}_b + \mathbf{t}_a,\; \text{wrap}(\psi_a + \psi_b))$.
+    [[nodiscard]] Pose2d compose(const Pose2d& rhs) const noexcept;
+
+    // Operator alias for group composition $T_a \oplus T_b$.
+    [[nodiscard]] Pose2d operator*(const Pose2d& rhs) const noexcept {
+        return this->compose(rhs);
+    }
+
+    // Computes the relative transform $T_{\text{from}}^{-1} \oplus T_{\text{to}}$ expressing 'to' in the frame of 'from'.
+    [[nodiscard]] static Pose2d between(const Pose2d& from, const Pose2d& to) noexcept;
+
+    // Transforms a 2D point from the local frame into the target frame: $\mathbf{p}' = R(\psi)\,\mathbf{p} + \mathbf{t}$.
+    [[nodiscard]] utils::Position2d transform_point(
+        const utils::Position2d& local_pt
+    ) const noexcept;
+
+    // Transforms a 2D point from the target frame back into the local frame: $\mathbf{p} = R(\psi)^\top (\mathbf{p}' - \mathbf{t})$.
+    [[nodiscard]] utils::Position2d inverse_transform_point(
+        const utils::Position2d& target_pt
+    ) const noexcept;
+
+    // Rotates a 2x2 position covariance matrix into the target frame: $\Sigma' = R(\psi)\,\Sigma\,R(\psi)^\top$.
+    [[nodiscard]] utils::Covariance2d transform_covariance(
+        const utils::Covariance2d& local_cov
+    ) const noexcept;
+
+    // Applies an ambient parameter increment $\boldsymbol{\delta} = (\delta x, \delta y, \delta\psi)^\top$ with angle wrapping.
+    [[nodiscard]] Pose2d plus(const Eigen::Vector3d& delta) const noexcept;
+};
+
+// Composes $T_c = T_a \oplus T_b$ and populates the $3 \times 3$ analytical Jacobians
+// $J_a = \frac{\partial (T_a \oplus T_b)}{\partial T_a}$ and $J_b = \frac{\partial (T_a \oplus T_b)}{\partial T_b}$.
+[[nodiscard]] Pose2d compose_with_jacobians(
+    const Pose2d& a,
+    const Pose2d& b,
+    Eigen::Matrix3d& jacobian_a,
+    Eigen::Matrix3d& jacobian_b
+) noexcept;
+
+// Propagates a $3 \times 3$ pose covariance through SE(2) composition $T_c = T_a \oplus T_b$:
+// $$ \Sigma_c = J_a\, \Sigma_a\, J_a^\top + J_b\, \Sigma_b\, J_b^\top $$
+[[nodiscard]] Eigen::Matrix3d propagate_pose_covariance(
+    const Pose2d& a,
+    const Eigen::Matrix3d& cov_a,
+    const Pose2d& b,
+    const Eigen::Matrix3d& cov_b
+) noexcept;
+
+// Explicit 3D rigid transform $T_{\text{veh}\leftarrow\text{cam}} \in \text{SE}(3)$ between the OpenCV optical
+// camera frame ($\mathcal{F}_c$: $+X_c$ right, $+Y_c$ down, $+Z_c$ forward) and the ISO 8855 vehicle frame
+// ($\mathcal{F}_v$: $+X_v$ forward, $+Y_v$ left, $+Z_v$ up, origin on ground below rear axle).
+class CameraToVehicleTransform {
+public:
+    CameraToVehicleTransform() = default;
+
+    // Constructs the SE(3) transform from camera mount translation and roll/pitch/yaw angles in the vehicle frame:
+    // $$ R_{\text{veh}\leftarrow\text{cam}} = R_z(\psi)\, R_y(\theta)\, R_x(\phi)\, R_{\text{base}}, \quad R_{\text{base}} = \begin{bmatrix} 0 & 0 & 1 \\ -1 & 0 & 0 \\ 0 & -1 & 0 \end{bmatrix} $$
+    CameraToVehicleTransform(
+        const utils::Position3d& mount_position,
+        utils::Angle roll,
+        utils::Angle pitch,
+        utils::Angle yaw
+    );
+
+    // Transforms a 3D point from the camera optical frame $\mathcal{F}_c$ to the vehicle frame $\mathcal{F}_v$.
+    [[nodiscard]] utils::Position3d camera_to_vehicle_point(
+        const utils::Position3d& point_cam
+    ) const noexcept;
+
+    // Transforms a 3D point from the vehicle frame $\mathcal{F}_v$ to the camera optical frame $\mathcal{F}_c$.
+    [[nodiscard]] utils::Position3d vehicle_to_camera_point(
+        const utils::Position3d& point_veh
+    ) const noexcept;
+
+    // Rotates a 3D direction ray from the camera optical frame $\mathcal{F}_c$ to the vehicle frame $\mathcal{F}_v$.
+    [[nodiscard]] Eigen::Vector3d camera_to_vehicle_ray(
+        const Eigen::Vector3d& ray_cam
+    ) const noexcept;
+
+    // Rotates a 3D direction ray from the vehicle frame $\mathcal{F}_v$ to the camera optical frame $\mathcal{F}_c$.
+    [[nodiscard]] Eigen::Vector3d vehicle_to_camera_ray(
+        const Eigen::Vector3d& ray_veh
+    ) const noexcept;
+
+    // Returns the camera optical center position in the vehicle frame $\mathcal{F}_v$.
+    [[nodiscard]] const utils::Position3d& mount_position() const noexcept {
+        return this->mount_pos_veh;
+    }
+
+    // Returns the $3 \times 3$ rotation matrix $R_{\text{veh}\leftarrow\text{cam}}$.
+    [[nodiscard]] const Eigen::Matrix3d& rotation_veh_from_cam() const noexcept {
+        return this->r_veh_from_cam;
+    }
+
+private:
+    utils::Position3d mount_pos_veh{utils::pos3d(0.0, 0.0, 0.0)};
+    Eigen::Matrix3d r_veh_from_cam{Eigen::Matrix3d::Identity()};
+};
+
+} // namespace geometry

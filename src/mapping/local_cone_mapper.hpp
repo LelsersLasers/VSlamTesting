@@ -7,6 +7,7 @@
 #include <Eigen/Core>
 #include <yaml-cpp/yaml.h>
 
+#include "geometry/frames.hpp"
 #include "perception/cone_detector.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -24,6 +25,25 @@ struct CameraCalibration {
     utils::Angle roll{utils::angle(0.0)};
     utils::Angle pitch{utils::angle(0.0)};
     utils::Angle yaw{utils::angle(0.0)};
+    bool metric_scale_verified{false};
+
+    // Builds the explicit SE(3) rigid transform between camera and vehicle frames.
+    [[nodiscard]] geometry::CameraToVehicleTransform camera_to_vehicle_transform() const {
+        return geometry::CameraToVehicleTransform(
+            this->position,
+            this->roll,
+            this->pitch,
+            this->yaw
+        );
+    }
+
+    // Returns true when camera focal lengths and height above ground ($Z_{\text{cam}} > 0$) make metric ground projection observable.
+    [[nodiscard]] bool has_observable_metric_scale() const noexcept {
+        constexpr utils::Length min_valid_cam_height = utils::length(0.05);
+        return this->fx_px > 1.0 &&
+               this->fy_px > 1.0 &&
+               utils::z(this->position) >= min_valid_cam_height;
+    }
 };
 
 // Tunable noise parameters for 2D-to-ground uncertainty propagation.
@@ -61,7 +81,7 @@ struct LocalConeObservation {
 // Projects 2D cone detections onto the local vehicle ground plane and computes 2D uncertainty.
 class LocalConeMapper {
 public:
-    // Initializes the mapper with camera calibration, precomputed rotation matrix, and noise settings.
+    // Initializes the mapper with camera calibration, explicit SE(3) camera-to-vehicle transform, and noise settings.
     explicit LocalConeMapper(
         const CameraCalibration& calibration,
         const UncertaintyConfig& uncertainty_config = {}
@@ -78,10 +98,15 @@ public:
         const utils::Position2d& ground_pos
     ) const noexcept;
 
+    // Returns the underlying SE(3) camera-to-vehicle transform.
+    [[nodiscard]] const geometry::CameraToVehicleTransform& camera_to_vehicle() const noexcept {
+        return this->cam_to_veh;
+    }
+
 private:
     CameraCalibration calibration;
     UncertaintyConfig uncertainty_config;
-    Eigen::Matrix3d r_veh_from_cam{Eigen::Matrix3d::Identity()};
+    geometry::CameraToVehicleTransform cam_to_veh{};
 };
 
 } // namespace mapping

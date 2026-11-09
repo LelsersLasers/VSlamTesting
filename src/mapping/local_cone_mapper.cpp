@@ -5,7 +5,6 @@
 #include <optional>
 
 #include <Eigen/Core>
-#include <Eigen/Geometry>
 
 namespace mapping {
 
@@ -17,46 +16,27 @@ struct GroundRayIntersection {
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
 };
 
-// Builds the 3x3 rotation matrix from OpenCV optical axes to ISO 8855 vehicle axes:
-// $$ R_{\text{veh}\leftarrow\text{cam}} = R_z(\psi)\, R_y(\theta)\, R_x(\phi)\, R_{\text{base}}, \quad R_{\text{base}} = \begin{bmatrix} 0 & 0 & 1 \\ -1 & 0 & 0 \\ 0 & -1 & 0 \end{bmatrix} $$
-[[nodiscard]] Eigen::Matrix3d build_camera_to_vehicle_rotation(
-    utils::Angle roll,
-    utils::Angle pitch,
-    utils::Angle yaw
-) {
-    // Base axis permutation mapping $(X_v, Y_v, Z_v) = (Z_c, -X_c, -Y_c)$.
-    Eigen::Matrix3d r_base;
-    r_base <<  0.0,  0.0, 1.0,
-              -1.0,  0.0, 0.0,
-               0.0, -1.0, 0.0;
-
-    // Apply camera mount roll (about $+X_v$), downward pitch (about $+Y_v$), and yaw (about $+Z_v$).
-    const Eigen::Matrix3d r_mount = (
-        Eigen::AngleAxisd(utils::siValue(yaw), Eigen::Vector3d::UnitZ()) *
-        Eigen::AngleAxisd(utils::siValue(pitch), Eigen::Vector3d::UnitY()) *
-        Eigen::AngleAxisd(utils::siValue(roll), Eigen::Vector3d::UnitX())
-    ).toRotationMatrix();
-
-    return r_mount * r_base;
-}
-
 // Intersects the camera ray through $(u, v)$ with the flat vehicle ground plane $Z_v = 0$:
 // $$ \mathbf{r}_c = \begin{bmatrix} (u - c_x)/f_x \\ (v - c_y)/f_y \\ 1 \end{bmatrix}, \quad \mathbf{r}_v = R_{\text{veh}\leftarrow\text{cam}}\, \mathbf{r}_c, \quad \mathbf{p}_g = \begin{bmatrix} X_{\text{cam}} \\ Y_{\text{cam}} \end{bmatrix} - \frac{Z_{\text{cam}}}{r_{v,z}} \begin{bmatrix} r_{v,x} \\ r_{v,y} \end{bmatrix} $$
 [[nodiscard]] std::optional<GroundRayIntersection> intersect_pixel_ray_with_ground(
     double u_px,
     double v_px,
-    const Eigen::Matrix3d& r_veh_from_cam,
+    const geometry::CameraToVehicleTransform& cam_to_veh,
     const CameraCalibration& calibration
 ) noexcept {
-    // Back-project pixel coordinates into a normalized optical ray in the camera frame.
+    if (!calibration.has_observable_metric_scale()) {
+        return std::nullopt;
+    }
+
+    // Back-project pixel coordinates into a normalized optical ray in the camera frame $\mathcal{F}_c$.
     const Eigen::Vector3d ray_cam(
         (u_px - calibration.cx_px) / calibration.fx_px,
         (v_px - calibration.cy_px) / calibration.fy_px,
         1.0
     );
 
-    // Rotate the optical ray into the ISO 8855 vehicle frame.
-    const Eigen::Vector3d ray_veh = r_veh_from_cam * ray_cam;
+    // Rotate the optical ray into the ISO 8855 vehicle frame $\mathcal{F}_v$.
+    const Eigen::Vector3d ray_veh = cam_to_veh.camera_to_vehicle_ray(ray_cam);
 
     // Reject rays pointing at or above the horizon (non-negative $Z_v$ component).
     if (ray_veh.z() >= -1.0e-4) {
@@ -64,9 +44,10 @@ struct GroundRayIntersection {
     }
 
     // Intersect ray with the ground plane $Z_v = 0$ using mp-units Length quantities.
-    const utils::Length cam_x = utils::x(calibration.position);
-    const utils::Length cam_y = utils::y(calibration.position);
-    const utils::Length cam_z = utils::z(calibration.position);
+    const utils::Position3d& mount_pos = cam_to_veh.mount_position();
+    const utils::Length cam_x = utils::x(mount_pos);
+    const utils::Length cam_y = utils::y(mount_pos);
+    const utils::Length cam_z = utils::z(mount_pos);
     const double ray_scale = -1.0 / ray_veh.z();
 
     const utils::Length ground_x = cam_x + cam_z * (ray_scale * ray_veh.x());
@@ -103,11 +84,12 @@ struct GroundRayIntersection {
     const Eigen::Vector3d& ray_veh,
     double sigma_u_px,
     double sigma_v_px,
-    const Eigen::Matrix3d& r_veh_from_cam,
+    const geometry::CameraToVehicleTransform& cam_to_veh,
     const CameraCalibration& calibration,
     const UncertaintyConfig& uncertainty_config
 ) {
-    const double cam_z_m = utils::siValue(utils::z(calibration.position));
+    const double cam_z_m = utils::siValue(utils::z(cam_to_veh.mount_position()));
+    const Eigen::Matrix3d& r_veh_from_cam = cam_to_veh.rotation_veh_from_cam();
 
     // Ray partial derivatives with respect to pixel coordinates $(u, v)$:
     // $$ \frac{\partial \mathbf{r}_v}{\partial u} = \frac{1}{f_x} R_{\text{veh}\leftarrow\text{cam}}(:, 0), \quad \frac{\partial \mathbf{r}_v}{\partial v} = \frac{1}{f_y} R_{\text{veh}\leftarrow\text{cam}}(:, 1) $$
@@ -146,7 +128,7 @@ struct GroundRayIntersection {
 [[nodiscard]] std::optional<LocalConeObservation> project_single_detection(
     const perception::ConeDetection& det,
     utils::DetectionId fallback_id,
-    const Eigen::Matrix3d& r_veh_from_cam,
+    const geometry::CameraToVehicleTransform& cam_to_veh,
     const CameraCalibration& calibration,
     const UncertaintyConfig& uncertainty_config
 ) {
@@ -156,7 +138,7 @@ struct GroundRayIntersection {
     const std::optional<GroundRayIntersection> hit = intersect_pixel_ray_with_ground(
         static_cast<double>(base_pt.x),
         static_cast<double>(base_pt.y),
-        r_veh_from_cam,
+        cam_to_veh,
         calibration
     );
     if (!hit.has_value()) {
@@ -191,7 +173,7 @@ struct GroundRayIntersection {
         hit->ray_veh,
         sigma_u_px,
         sigma_v_px,
-        r_veh_from_cam,
+        cam_to_veh,
         calibration,
         uncertainty_config
     );
@@ -231,6 +213,9 @@ CameraCalibration load_camera_calibration(const YAML::Node& root) {
     cal.roll = utils::degAngle(extr["roll_deg"].as<double>());
     cal.pitch = utils::degAngle(extr["pitch_deg"].as<double>());
     cal.yaw = utils::degAngle(extr["yaw_deg"].as<double>());
+    if (extr["metric_scale_verified"].IsDefined()) {
+        cal.metric_scale_verified = extr["metric_scale_verified"].as<bool>();
+    }
 
     return cal;
 }
@@ -245,13 +230,7 @@ LocalConeMapper::LocalConeMapper(
 )
     : calibration(calibration),
       uncertainty_config(uncertainty_config),
-      r_veh_from_cam(
-          build_camera_to_vehicle_rotation(
-              calibration.roll,
-              calibration.pitch,
-              calibration.yaw
-          )
-      ) {}
+      cam_to_veh(calibration.camera_to_vehicle_transform()) {}
 
 std::vector<LocalConeObservation> LocalConeMapper::project(
     const std::vector<perception::ConeDetection>& detections
@@ -264,7 +243,7 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
         if (const std::optional<LocalConeObservation> obs = project_single_detection(
                 detections[i],
                 fallback_id,
-                this->r_veh_from_cam,
+                this->cam_to_veh,
                 this->calibration,
                 this->uncertainty_config
             )) {
@@ -278,17 +257,11 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
 std::optional<cv::Point2f> LocalConeMapper::project_ground_to_pixel(
     const utils::Position2d& ground_pos
 ) const noexcept {
-    // Compute 3D displacement vector from camera optical center to ground point $(X_g, Y_g, 0)$:
-    // $$ \mathbf{d}_v = \begin{bmatrix} X_g - X_{\text{cam}} \\ Y_g - Y_{\text{cam}} \\ -Z_{\text{cam}} \end{bmatrix}, \quad \mathbf{d}_c = R_{\text{veh}\leftarrow\text{cam}}^\top\, \mathbf{d}_v $$
-    const Eigen::Vector3d cam_pos_m = utils::siValue(this->calibration.position);
+    // Transform 3D vehicle ground point $(X_g, Y_g, 0)$ into the camera optical frame $\mathcal{F}_c$.
     const Eigen::Vector2d ground_m = utils::siValue(ground_pos);
-    const Eigen::Vector3d disp_veh(
-        ground_m.x() - cam_pos_m.x(),
-        ground_m.y() - cam_pos_m.y(),
-        -cam_pos_m.z()
-    );
-
-    const Eigen::Vector3d ray_cam = this->r_veh_from_cam.transpose() * disp_veh;
+    const utils::Position3d pt_veh = utils::pos3d(ground_m.x(), ground_m.y(), 0.0);
+    const Eigen::Vector3d ray_cam =
+        utils::siValue(this->cam_to_veh.vehicle_to_camera_point(pt_veh));
     if (ray_cam.z() <= 1.0e-4) {
         return std::nullopt;
     }
