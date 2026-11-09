@@ -12,11 +12,13 @@
 
 #include "mapping/local_cone_mapper.hpp"
 #include "ui/gl_helpers.hpp"
+#include "ui/slam_snapshot.hpp"
 #include "ui/vision_snapshot.hpp"
 
 namespace ui {
 
-// Dedicated background render-thread UI displaying video frames, temporal tracks, and the local 2D cone map.
+// Dedicated background render-thread UI displaying video frames, temporal tracks, local cone map,
+// and the global monocular trajectory + pose telemetry panel.
 class Viewer {
 public:
     // Launches the background GLFW/OpenGL3/ImGui render thread with detector names and camera calibration.
@@ -36,6 +38,9 @@ public:
     // Publishes an immutable per-frame VisionSnapshot to the render thread.
     void publish_vision_snapshot(VisionSnapshot snapshot);
 
+    // Publishes an immutable SlamSnapshot to the render thread.
+    void publish_slam_snapshot(SlamSnapshot snapshot);
+
     // Returns the index of the currently selected cone detector from the UI radio buttons.
     [[nodiscard]] size_t active_detector_index() const noexcept;
 
@@ -52,12 +57,13 @@ private:
     // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot when sequence advances.
-    void sync_snapshot(
+    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot and SlamSnapshot.
+    void sync_snapshots(
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
         FrameTexture& detections_tex,
-        std::shared_ptr<const VisionSnapshot>& active_snapshot
+        std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
+        std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
     );
 
     std::vector<std::string> detector_names;
@@ -65,10 +71,15 @@ private:
     std::atomic<bool> running{true};
     std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};
+
     std::mutex snapshot_mutex;
-    uint64_t next_sequence{1};
-    std::shared_ptr<const VisionSnapshot> latest_snapshot{
+    uint64_t next_vision_sequence{1};
+    uint64_t next_slam_sequence{1};
+    std::shared_ptr<const VisionSnapshot> latest_vision_snapshot{
         std::make_shared<const VisionSnapshot>()
+    };
+    std::shared_ptr<const SlamSnapshot> latest_slam_snapshot{
+        std::make_shared<const SlamSnapshot>()
     };
 
     std::jthread render_thread;

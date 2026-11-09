@@ -14,17 +14,19 @@
 #include <yaml-cpp/yaml.h>
 
 #include "mapping/local_cone_mapper.hpp"
+#include "odometry/monocular_odometry.hpp"
 #include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "ui/slam_snapshot.hpp"
 #include "ui/tracking_overlay.hpp"
 #include "ui/viewer.hpp"
 #include "ui/vision_snapshot.hpp"
 #include "utils/quantities.hpp"
 
-// Entrypoint running the video perception, local mapping, and temporal tracking pipeline.
+// Entrypoint running the video perception, local mapping, temporal tracking, and monocular odometry pipeline.
 int main(int argc, char** argv) {
     // Parse optional CLI overrides for video and camera YAML paths.
     const std::string video_path =
@@ -32,7 +34,7 @@ int main(int argc, char** argv) {
     const std::string config_path =
         (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
 
-    // Parse camera configuration YAML once for ROI masking, camera projection, and temporal tracking.
+    // Parse camera configuration YAML once for ROI masking, camera projection, tracking, and odometry.
     const YAML::Node config_root = YAML::LoadFile(config_path);
     const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
@@ -40,6 +42,7 @@ int main(int argc, char** argv) {
         mapping::load_camera_calibration(config_root);
     const mapping::LocalConeMapper local_mapper(camera_cal);
     tracking::ConeTracker cone_tracker(camera_cal);
+    odometry::MonocularOdometry monocular_odometry(camera_cal);
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
@@ -104,17 +107,19 @@ int main(int argc, char** argv) {
             ++frame_index;
             if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
                 cone_tracker.reset();
+                monocular_odometry.reset();
             }
             should_process = true;
         } else if (det_idx != last_det_idx) {
-            // Reset temporal tracker and re-evaluate the current paused frame when switching detectors.
+            // Reset temporal tracker and odometry when switching detectors while paused.
             cone_tracker.reset();
+            monocular_odometry.reset();
             should_process = true;
         }
 
         if (should_process) {
             // Measure perception + local mapping + temporal tracking compute latency.
-            const auto compute_start = std::chrono::steady_clock::now();
+            const auto vision_start = std::chrono::steady_clock::now();
 
             // Mask out skybox above horizon_y and the ego-vehicle polygon.
             cv::Mat masked_frame = roi_mask.apply(frame);
@@ -131,9 +136,25 @@ int main(int argc, char** argv) {
             tracking::TrackingResult tracking_res =
                 cone_tracker.update(local_cones, frame_dt);
 
-            const auto compute_end = std::chrono::steady_clock::now();
-            const double compute_ms =
-                std::chrono::duration<double, std::milli>(compute_end - compute_start).count();
+            const auto vision_end = std::chrono::steady_clock::now();
+            const double vision_ms =
+                std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
+
+            // Estimate monocular relative SE(2) pose and propagate world trajectory.
+            const auto odom_start = std::chrono::steady_clock::now();
+            const odometry::OdometryResult odom_res =
+                monocular_odometry.update(tracking_res.tracks, frame_dt);
+            const auto odom_end = std::chrono::steady_clock::now();
+            const double odom_ms =
+                std::chrono::duration<double, std::milli>(odom_end - odom_start).count();
+
+            ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
+                frame_index,
+                odom_ms,
+                odom_res,
+                monocular_odometry.trajectory(),
+                tracking_res.tracks
+            );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
             cv::Mat detections_frame = ui::draw_tracking_overlay(
@@ -143,10 +164,10 @@ int main(int argc, char** argv) {
                 local_mapper
             );
 
-            // Publish immutable VisionSnapshot to the UI thread.
+            // Publish immutable VisionSnapshot and SlamSnapshot to the UI thread.
             viewer.publish_vision_snapshot(ui::VisionSnapshot{
                 .frame_index = frame_index,
-                .compute_ms = compute_ms,
+                .compute_ms = vision_ms,
                 .original_bgr = frame.clone(),
                 .masked_bgr = std::move(masked_frame),
                 .detections_bgr = std::move(detections_frame),
@@ -154,6 +175,7 @@ int main(int argc, char** argv) {
                 .associations = std::move(tracking_res.observation_associations),
                 .diagnostics = tracking_res.diagnostics
             });
+            viewer.publish_slam_snapshot(std::move(slam_snapshot));
             last_det_idx = det_idx;
         }
 

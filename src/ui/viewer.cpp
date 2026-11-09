@@ -12,6 +12,7 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
+#include "ui/global_map_panel.hpp"
 #include "ui/local_map_panel.hpp"
 
 namespace ui {
@@ -43,13 +44,14 @@ static void draw_frame_panel(
     ImGui::EndChild();
 }
 
-// Builds the full-window 2x2 ImGui workspace with playback controls, detector selector,
-// tracking diagnostics, and four visualization panels.
+// Builds the full-window ImGui workspace with playback controls, detector selector,
+// top 2x2 perception/local-map panels, and bottom full-width global trajectory + pose panel.
 static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
-    const VisionSnapshot& snapshot,
+    const VisionSnapshot& vision_snapshot,
+    const SlamSnapshot& slam_snapshot,
     const std::vector<std::string>& detector_names,
     const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
@@ -88,27 +90,28 @@ static void draw_workspace(
             }
         }
         ImGui::SameLine(0.0f, 20.0f);
-        const tracking::TrackingDiagnostics& diag = snapshot.diagnostics;
+        const tracking::TrackingDiagnostics& diag = vision_snapshot.diagnostics;
         ImGui::Text(
-            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Compute: %.2f ms",
-            static_cast<unsigned long long>(snapshot.frame_index),
+            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Vision: %.2f ms",
+            static_cast<unsigned long long>(vision_snapshot.frame_index),
             diag.confirmed_tracks,
             diag.tentative_tracks,
             diag.coasting_count,
             diag.matched_count,
             diag.ambiguous_count,
-            snapshot.compute_ms
+            vision_snapshot.compute_ms
         );
         ImGui::Separator();
 
-        // Split workspace into a symmetric 2x2 grid.
+        // Split workspace vertically: top 2x2 grid (~60% height) + bottom full-width trajectory panel (~40% height).
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
-        const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
+        const float top_grid_height = std::max(0.0f, (avail.y - 2.0f * spacing_y) * 0.58f);
+        const float row_height = std::max(0.0f, top_grid_height * 0.5f);
         const float col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
-        // Top row: 1. Original Frame (left) and 2. ROI Masked Frame (right).
+        // Row 1: 1. Original Frame (left) and 2. ROI Masked Frame (right).
         draw_frame_panel(
             "OriginalFramePanel",
             "1. Original Frame (Raw Video)",
@@ -123,21 +126,29 @@ static void draw_workspace(
             ImVec2(0.0f, row_height)
         );
 
-        // Bottom row: 3. Cone Detections & Tracking (left) and 4. Local Tracked Cone Map (right).
+        // Row 2: 3. Cone Detections & Tracking (left) and 4. Local Tracked Cone Map (right).
         draw_frame_panel(
             "DetectionsFramePanel",
             "3. Cone Detections & Temporal Tracking (Track IDs + Innovation + Ambiguity)",
             detections_tex,
-            ImVec2(col_width, 0.0f)
+            ImVec2(col_width, row_height)
         );
         ImGui::SameLine();
         draw_local_map_panel(
             "LocalMapPanel",
             "4. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
-            snapshot.tracks,
-            snapshot.associations,
-            snapshot.diagnostics,
+            vision_snapshot.tracks,
+            vision_snapshot.associations,
+            vision_snapshot.diagnostics,
             calibration,
+            ImVec2(0.0f, row_height)
+        );
+
+        // Row 3 (Full Width): 5. Global Trajectory & Relative Pose Estimation.
+        draw_global_map_panel(
+            "GlobalMapPanel",
+            "5. Monocular Trajectory & Relative Pose Estimation (World Frame + Speed-Colored Path)",
+            slam_snapshot,
             ImVec2(0.0f, 0.0f)
         );
     }
@@ -177,8 +188,14 @@ void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
     }
 
     std::scoped_lock lock(this->snapshot_mutex);
-    snapshot.sequence = this->next_sequence++;
-    this->latest_snapshot = std::make_shared<const VisionSnapshot>(std::move(snapshot));
+    snapshot.sequence = this->next_vision_sequence++;
+    this->latest_vision_snapshot = std::make_shared<const VisionSnapshot>(std::move(snapshot));
+}
+
+void Viewer::publish_slam_snapshot(SlamSnapshot snapshot) {
+    std::scoped_lock lock(this->snapshot_mutex);
+    snapshot.sequence = this->next_slam_sequence++;
+    this->latest_slam_snapshot = std::make_shared<const SlamSnapshot>(std::move(snapshot));
 }
 
 size_t Viewer::active_detector_index() const noexcept {
@@ -201,34 +218,41 @@ void Viewer::stop() {
     }
 }
 
-void Viewer::sync_snapshot(
+void Viewer::sync_snapshots(
     FrameTexture& original_tex,
     FrameTexture& masked_tex,
     FrameTexture& detections_tex,
-    std::shared_ptr<const VisionSnapshot>& active_snapshot
+    std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
+    std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
 ) {
+    bool upload_textures = false;
     {
-        // Share the immutable VisionSnapshot pointer under lock without copying vectors or Mats.
+        // Share immutable VisionSnapshot and SlamSnapshot pointers under lock without copying vectors or Mats.
         std::scoped_lock lock(this->snapshot_mutex);
-        if (this->latest_snapshot->sequence == active_snapshot->sequence ||
-            this->latest_snapshot->original_bgr.empty()) {
-            return;
+        if (this->latest_vision_snapshot->sequence != active_vision_snapshot->sequence &&
+            !this->latest_vision_snapshot->original_bgr.empty()) {
+            active_vision_snapshot = this->latest_vision_snapshot;
+            original_tex.sequence = active_vision_snapshot->sequence;
+            masked_tex.sequence = active_vision_snapshot->sequence;
+            detections_tex.sequence = active_vision_snapshot->sequence;
+            upload_textures = true;
         }
-        active_snapshot = this->latest_snapshot;
-        original_tex.sequence = active_snapshot->sequence;
-        masked_tex.sequence = active_snapshot->sequence;
-        detections_tex.sequence = active_snapshot->sequence;
+        if (this->latest_slam_snapshot->sequence != active_slam_snapshot->sequence) {
+            active_slam_snapshot = this->latest_slam_snapshot;
+        }
     }
 
-    // Upload BGR pixel data directly to GPU textures after releasing the mutex.
-    upload_bgr_to_texture(original_tex, active_snapshot->original_bgr);
-    upload_bgr_to_texture(masked_tex, active_snapshot->masked_bgr);
-    upload_bgr_to_texture(detections_tex, active_snapshot->detections_bgr);
+    if (upload_textures) {
+        // Upload BGR pixel data directly to GPU textures after releasing the mutex.
+        upload_bgr_to_texture(original_tex, active_vision_snapshot->original_bgr);
+        upload_bgr_to_texture(masked_tex, active_vision_snapshot->masked_bgr);
+        upload_bgr_to_texture(detections_tex, active_vision_snapshot->detections_bgr);
+    }
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
     // Initialize window, OpenGL context, and ImGui on the render thread.
-    GLFWwindow* window = init_window(1440, 960, "VSLAM Testing");
+    GLFWwindow* window = init_window(1520, 1020, "VSLAM Testing");
     if (window == nullptr) {
         this->running.store(false, std::memory_order_relaxed);
         return;
@@ -238,23 +262,27 @@ void Viewer::render_loop(std::stop_token stop_token) {
     FrameTexture original_tex = create_frame_texture();
     FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
-    std::shared_ptr<const VisionSnapshot> active_snapshot =
+    std::shared_ptr<const VisionSnapshot> active_vision_snapshot =
         std::make_shared<const VisionSnapshot>();
+    std::shared_ptr<const SlamSnapshot> active_slam_snapshot =
+        std::make_shared<const SlamSnapshot>();
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        this->sync_snapshot(
+        this->sync_snapshots(
             original_tex,
             masked_tex,
             detections_tex,
-            active_snapshot
+            active_vision_snapshot,
+            active_slam_snapshot
         );
         draw_workspace(
             original_tex,
             masked_tex,
             detections_tex,
-            *active_snapshot,
+            *active_vision_snapshot,
+            *active_slam_snapshot,
             this->detector_names,
             this->calibration,
             this->paused,
