@@ -5,7 +5,7 @@ video:
   file: "video.mp4"
   width: 1920
   height: 1080
-  fps: 23.976
+  fps: 23.975
 
 intrinsics:
   fx: 960.0
@@ -20,16 +20,16 @@ intrinsics:
 extrinsics:
   x_m: 0.45
   y_m: -0.04
-  z_m: 1.12
+  z_m: 1.29
   roll_deg: 0.0
-  pitch_deg: 17.6
+  pitch_deg: 16.95
   yaw_deg: -3.5
 
 # Region of Interest (ROI) mask parameters in pixel coordinates:
 # - horizon_y: skybox / horizon cutoff (ignore y < horizon_y)
 # - ego_polygon: ego-vehicle mask polygon (nosecone, front wing, tires, cockpit) [x, y]
 roi:
-  horizon_y: 250
+  horizon_y: 247
   ego_polygon:
     - [124, 1080]
     - [229, 758]
