@@ -145,7 +145,7 @@ struct ConsensusHypothesis {
             }
 
             const std::optional<geometry::Pose2d> pair_pose =
-                solve_kabsch_se2(correspondences, {i, j});
+                solve_nonholonomic_se2(correspondences, {i, j}, config);
             if (!pair_pose.has_value()) {
                 continue;
             }
@@ -165,9 +165,9 @@ struct ConsensusHypothesis {
         }
     }
 
-    // Also evaluate the full-set weighted Kabsch solution as a candidate hypothesis.
+    // Also evaluate the full-set non-holonomic solution as a candidate hypothesis.
     if (const std::optional<geometry::Pose2d> full_pose =
-            solve_kabsch_se2(correspondences)) {
+            solve_nonholonomic_se2(correspondences, {}, config)) {
         ConsensusHypothesis full_cand = score_pose_hypothesis(
             correspondences,
             *full_pose,
@@ -384,6 +384,87 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
     };
 }
 
+std::optional<geometry::Pose2d> solve_nonholonomic_se2(
+    const std::vector<ConeCorrespondence>& correspondences,
+    const std::vector<size_t>& subset_indices,
+    const RegistrationConfig& /*config*/
+) {
+    std::vector<size_t> active_indices;
+    if (subset_indices.empty()) {
+        active_indices.resize(correspondences.size());
+        std::iota(active_indices.begin(), active_indices.end(), 0);
+    } else {
+        active_indices = subset_indices;
+    }
+
+    if (active_indices.size() < 2) {
+        return std::nullopt;
+    }
+
+    // 1. Estimate yaw step $\Delta\psi$ from lateral displacements $q_{i,y} - p_{i,y} \approx \bar{x}_i\,\Delta\psi$:
+    // $$ \Delta\psi = \frac{\sum_{i} w_{y,i}\,\bar{x}_i\,(q_{i,y} - p_{i,y})}{\sum_{i} w_{y,i}\,\bar{x}_i^2} $$
+    double sum_wy_xx = 0.0;
+    double sum_wy_xy = 0.0;
+    Eigen::Vector2d mean_p = Eigen::Vector2d::Zero();
+
+    for (size_t idx : active_indices) {
+        const ConeCorrespondence& c = correspondences[idx];
+        const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
+        const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
+        const Eigen::Matrix2d cov_p = utils::siValue(c.curr_observation.covariance);
+        const Eigen::Matrix2d cov_q = utils::siValue(c.prev_observation.covariance);
+        const double mean_x_m = std::max(1.0, 0.5 * (p_m.x() + q_m.x()));
+        const double w_y = 1.0 / std::max(1.0e-4, cov_p(1, 1) + cov_q(1, 1));
+
+        sum_wy_xx += w_y * mean_x_m * mean_x_m;
+        sum_wy_xy += w_y * mean_x_m * (q_m.y() - p_m.y());
+        mean_p += p_m;
+    }
+    mean_p /= static_cast<double>(active_indices.size());
+
+    double spread_p_sq = 0.0;
+    for (size_t idx : active_indices) {
+        const Eigen::Vector2d dp =
+            utils::siValue(correspondences[idx].curr_observation.position) - mean_p;
+        spread_p_sq += dp.squaredNorm();
+    }
+    if (spread_p_sq <= 1.0e-8 || sum_wy_xx <= 1.0e-12) {
+        return std::nullopt;
+    }
+
+    const double delta_yaw_rad = sum_wy_xy / sum_wy_xx;
+    const double cs = std::cos(delta_yaw_rad);
+    const double sn = std::sin(delta_yaw_rad);
+
+    // 2. Estimate forward displacement $\Delta x$ from rotation-compensated longitudinal shifts:
+    // $$ \Delta x = \frac{\sum_{i} w_{x,i}\,\bigl(q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi)\bigr)}{\sum_{i} w_{x,i}} $$
+    double sum_wx = 0.0;
+    double sum_wx_dx = 0.0;
+    for (size_t idx : active_indices) {
+        const ConeCorrespondence& c = correspondences[idx];
+        const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
+        const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
+        const Eigen::Matrix2d cov_p = utils::siValue(c.curr_observation.covariance);
+        const Eigen::Matrix2d cov_q = utils::siValue(c.prev_observation.covariance);
+        const double w_x = 1.0 / std::max(1.0e-4, cov_p(0, 0) + cov_q(0, 0));
+        const double rotated_px = cs * p_m.x() - sn * p_m.y();
+
+        sum_wx += w_x;
+        sum_wx_dx += w_x * (q_m.x() - rotated_px);
+    }
+    if (sum_wx <= 1.0e-12) {
+        return std::nullopt;
+    }
+
+    const double delta_x_m = sum_wx_dx / sum_wx;
+    const double delta_y_m = 0.5 * delta_x_m * delta_yaw_rad;
+
+    return geometry::Pose2d{
+        .translation = utils::pos2d(delta_x_m, delta_y_m),
+        .yaw = geometry::wrap_angle(utils::angle(delta_yaw_rad))
+    };
+}
+
 Se2ResidualEvaluation evaluate_se2_residual_and_jacobian(
     const ConeCorrespondence& corr,
     const geometry::Pose2d& relative_pose
@@ -553,10 +634,10 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 2. Fit baseline weighted SVD/Kabsch estimate on the consensus inlier set.
-    const std::optional<geometry::Pose2d> kabsch_pose =
-        solve_kabsch_se2(correspondences, consensus.inliers);
-    if (!kabsch_pose.has_value()) {
+    // 2. Fit closed-form non-holonomic SE(2) initial estimate on the consensus inlier set.
+    const std::optional<geometry::Pose2d> initial_pose =
+        solve_nonholonomic_se2(correspondences, consensus.inliers, config);
+    if (!initial_pose.has_value()) {
         result.status = RegistrationStatus::DegenerateGeometry;
         result.outlier_count = correspondences.size();
         return result;
@@ -566,7 +647,7 @@ RegistrationResult estimate_relative_pose(
     const geometry::Pose2d refined_pose = refine_weighted_se2(
         correspondences,
         consensus.inliers,
-        *kabsch_pose,
+        *initial_pose,
         config
     );
 

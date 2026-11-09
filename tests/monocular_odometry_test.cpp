@@ -201,6 +201,32 @@ void test_baseline_kabsch_svd_solver() {
 
     // Fewer than 2 correspondences must return std::nullopt.
     EXPECT_TRUE(!odometry::solve_kabsch_se2({corrs.front()}).has_value());
+
+    // Verify closed-form non-holonomic SE(2) solver recovers circular-arc vehicle motion
+    // without trading yaw rotation for lateral crabbing on forward-looking cones.
+    const double arc_dx = 0.36;
+    const double arc_dpsi = utils::siValue(utils::degAngle(2.4));
+    const geometry::Pose2d true_arc_pose{
+        .translation = utils::pos2d(arc_dx, 0.5 * arc_dx * arc_dpsi),
+        .yaw = utils::angle(arc_dpsi)
+    };
+    std::vector<odometry::ConeCorrespondence> arc_corrs;
+    for (size_t i = 0; i < curr_pts.size(); ++i) {
+        const utils::Position2d prev_pt = true_arc_pose.transform_point(curr_pts[i]);
+        arc_corrs.push_back(make_correspondence(i + 1, prev_pt, curr_pts[i]));
+    }
+    const std::optional<geometry::Pose2d> nh_est =
+        odometry::solve_nonholonomic_se2(arc_corrs);
+    EXPECT_TRUE(nh_est.has_value());
+    if (nh_est.has_value()) {
+        EXPECT_TRUE(
+            utils::distance(nh_est->translation, true_arc_pose.translation) <
+            utils::length(1.0e-3)
+        );
+        EXPECT_TRUE(
+            std::abs(utils::degValue(nh_est->yaw - true_arc_pose.yaw)) < 0.05
+        );
+    }
 }
 
 void test_analytical_jacobian_vs_finite_differences() {

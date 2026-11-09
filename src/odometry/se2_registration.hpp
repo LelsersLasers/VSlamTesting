@@ -126,6 +126,14 @@ struct RegistrationResult {
     const std::vector<size_t>& subset_indices = {}
 );
 
+// Closed-form decoupled non-holonomic SE(2) solver for forward-looking vehicle cone correspondences:
+// $$ \Delta\psi = \frac{\sum w_{y,i}\,\bar{x}_i\,(q_{i,y} - p_{i,y})}{\sum w_{y,i}\,\bar{x}_i^2}, \quad \Delta x = \frac{\sum w_{x,i}\,\bigl(q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi)\bigr)}{\sum w_{x,i}}, \quad \Delta y = \frac{1}{2}\,\Delta x\,\Delta\psi $$
+[[nodiscard]] std::optional<geometry::Pose2d> solve_nonholonomic_se2(
+    const std::vector<ConeCorrespondence>& correspondences,
+    const std::vector<size_t>& subset_indices = {},
+    const RegistrationConfig& config = {}
+);
+
 // Evaluates the 2D residual $\mathbf{r}_i(\Delta T) = R(\Delta\psi)\,\mathbf{p}_i + \Delta\mathbf{t} - \mathbf{q}_i$,
 // rotated combined covariance $S_i = R(\Delta\psi)\,\Sigma_{p,i}\,R(\Delta\psi)^\top + \Sigma_{q,i}$,
 // and $2 \times 3$ analytical Jacobian $J_i = \frac{\partial \mathbf{r}_i}{\partial (\Delta x, \Delta y, \Delta\psi)}$.
