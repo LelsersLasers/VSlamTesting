@@ -45,6 +45,33 @@ namespace {
     return threshold / mahalanobis_dist;
 }
 
+// Evaluates the non-holonomic circular-arc kinematic residual and Jacobian:
+// $$ r_{\text{nh}}(\Delta x, \Delta y, \Delta\psi) = \Delta y - \frac{1}{2}\,\Delta x\,\Delta\psi, \quad J_{\text{nh}} = \begin{bmatrix} -\frac{1}{2}\Delta\psi & 1 & -\frac{1}{2}\Delta x \end{bmatrix} $$
+struct NonHolonomicConstraintEval {
+    double residual_m{0.0};
+    Eigen::Vector3d jacobian{Eigen::Vector3d::Zero()};
+    double information_inv_m2{1.0};
+};
+
+[[nodiscard]] NonHolonomicConstraintEval evaluate_nonholonomic_constraint(
+    const geometry::Pose2d& relative_pose,
+    const RegistrationConfig& config
+) noexcept {
+    const double dx_m = utils::siValue(relative_pose.x());
+    const double dy_m = utils::siValue(relative_pose.y());
+    const double dpsi_rad = utils::siValue(relative_pose.yaw);
+    const double sigma_nh_m = std::max(
+        1.0e-4,
+        utils::siValue(config.nonholonomic_lateral_sigma)
+    );
+
+    return NonHolonomicConstraintEval{
+        .residual_m = dy_m - 0.5 * dx_m * dpsi_rad,
+        .jacobian = Eigen::Vector3d(-0.5 * dpsi_rad, 1.0, -0.5 * dx_m),
+        .information_inv_m2 = 1.0 / (sigma_nh_m * sigma_nh_m)
+    };
+}
+
 // Evaluates robust consensus score and collects inlier indices for a candidate SE(2) pose.
 struct ConsensusHypothesis {
     geometry::Pose2d pose{geometry::Pose2d::identity()};
@@ -424,8 +451,8 @@ geometry::Pose2d refine_weighted_se2(
         std::iota(active_indices.begin(), active_indices.end(), 0);
     }
 
-    // Evaluates total Huber loss over the correspondence set for Levenberg-Marquardt step acceptance.
-    auto compute_huber_cost = [&](const geometry::Pose2d& pose) -> double {
+    // Evaluates total Huber loss over the correspondence set plus the non-holonomic circular-arc constraint.
+    auto compute_total_cost = [&](const geometry::Pose2d& pose) -> double {
         double cost = 0.0;
         const double delta = config.huber_threshold;
         for (size_t idx : active_indices) {
@@ -438,11 +465,14 @@ geometry::Pose2d refine_weighted_se2(
                 cost += delta * (d - 0.5 * delta);
             }
         }
+        const NonHolonomicConstraintEval nh =
+            evaluate_nonholonomic_constraint(pose, config);
+        cost += 0.5 * nh.information_inv_m2 * nh.residual_m * nh.residual_m;
         return cost;
     };
 
     geometry::Pose2d current_pose = initial_pose;
-    double current_cost = compute_huber_cost(current_pose);
+    double current_cost = compute_total_cost(current_pose);
     double damping = config.lm_initial_damping;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
@@ -461,6 +491,12 @@ geometry::Pose2d refine_weighted_se2(
             g_vec += jt_sinv * eval.residual_m;
         }
 
+        // Add non-holonomic circular-arc constraint $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$.
+        const NonHolonomicConstraintEval nh =
+            evaluate_nonholonomic_constraint(current_pose, config);
+        h_mat += nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
+        g_vec += nh.information_inv_m2 * nh.jacobian * nh.residual_m;
+
         Eigen::Matrix3d damped_h = h_mat;
         for (int32_t k = 0; k < 3; ++k) {
             damped_h(k, k) += damping * std::max(1.0, h_mat(k, k));
@@ -477,7 +513,7 @@ geometry::Pose2d refine_weighted_se2(
         }
 
         const geometry::Pose2d candidate_pose = current_pose.plus(step);
-        const double candidate_cost = compute_huber_cost(candidate_pose);
+        const double candidate_cost = compute_total_cost(candidate_pose);
         if (candidate_cost < current_cost) {
             current_pose = candidate_pose;
             current_cost = candidate_cost;
@@ -526,7 +562,7 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 3. Refine using anisotropic observation covariances and Huber robust loss.
+    // 3. Refine using anisotropic observation covariances, Huber loss, and non-holonomic constraint.
     const geometry::Pose2d refined_pose = refine_weighted_se2(
         correspondences,
         consensus.inliers,
@@ -539,7 +575,7 @@ RegistrationResult estimate_relative_pose(
     final_inliers.reserve(correspondences.size());
     result.inlier_track_ids.reserve(correspondences.size());
 
-    Eigen::Matrix3d info_matrix = Eigen::Matrix3d::Zero();
+    Eigen::Matrix3d cone_info_matrix = Eigen::Matrix3d::Zero();
     double sum_sq_residual_m2 = 0.0;
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
@@ -552,7 +588,7 @@ RegistrationResult estimate_relative_pose(
 
             const double gamma =
                 huber_weight(eval.mahalanobis_distance, config.huber_threshold);
-            info_matrix +=
+            cone_info_matrix +=
                 gamma * eval.jacobian.transpose() * eval.information_inv_m2 * eval.jacobian;
         }
     }
@@ -587,11 +623,22 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
+    const NonHolonomicConstraintEval nh =
+        evaluate_nonholonomic_constraint(refined_pose, config);
+    const Eigen::Matrix3d full_info_matrix =
+        cone_info_matrix + nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
+
+    // Scale the non-holonomic constraint to the cone lateral information scale when evaluating geometric conditioning.
+    const double balanced_nh_weight =
+        std::min(nh.information_inv_m2, std::max(1.0, cone_info_matrix(1, 1)));
+    const Eigen::Matrix3d cond_info_matrix =
+        cone_info_matrix + balanced_nh_weight * (nh.jacobian * nh.jacobian.transpose());
+
     const double char_length_m =
         std::max(1.0, utils::siValue(result.spatial_spread));
     const Eigen::Vector3d scale_diag(1.0, 1.0, 1.0 / char_length_m);
     const Eigen::Matrix3d scaled_info =
-        scale_diag.asDiagonal() * info_matrix * scale_diag.asDiagonal();
+        scale_diag.asDiagonal() * cond_info_matrix * scale_diag.asDiagonal();
 
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig_solver(
         scaled_info,
@@ -613,8 +660,8 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 7. Invert information matrix and add shared calibration covariance floor.
-    const Eigen::FullPivLU<Eigen::Matrix3d> info_lu(info_matrix);
+    // 7. Invert full constrained information matrix and add shared calibration covariance floor.
+    const Eigen::FullPivLU<Eigen::Matrix3d> info_lu(full_info_matrix);
     if (!info_lu.isInvertible()) {
         result.status = RegistrationStatus::DegenerateGeometry;
         return result;

@@ -53,6 +53,9 @@ struct RegistrationConfig {
     utils::Length max_pair_distance_mismatch{utils::length(1.20)};
     utils::Length min_spatial_spread{utils::length(0.40)};
 
+    // Circular-arc kinematic constraint tightness on $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$.
+    utils::Length nonholonomic_lateral_sigma{utils::length(0.005)};
+
     double consensus_mahalanobis_gate{3.2};
     double inlier_mahalanobis_gate{3.0};
     double huber_threshold{1.8};
