@@ -20,9 +20,11 @@ find_package(onnxruntime REQUIRED)
 find_package(mp-units REQUIRED)
 
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/*.cpp"
 )
 file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
@@ -82,5 +84,17 @@ target_link_libraries(cone_tracker_test PRIVATE vslam_core)
 add_test(
     NAME cone_tracker_test
     COMMAND cone_tracker_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+add_executable(monocular_odometry_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/monocular_odometry_test.cpp"
+)
+target_include_directories(monocular_odometry_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(monocular_odometry_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(monocular_odometry_test PRIVATE vslam_core)
+add_test(
+    NAME monocular_odometry_test
+    COMMAND monocular_odometry_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )

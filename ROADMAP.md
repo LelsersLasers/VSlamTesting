@@ -26,16 +26,16 @@
 
 ## 2. Monocular relative pose estimation
 
-- [ ] Define camera, vehicle, and world coordinate frames and explicit transforms between them
-- [ ] Estimate relative SE(2) motion from matched local cone observations
-- [ ] Implement a baseline rigid 2D registration solver (SVD/Kabsch)
-- [ ] Add weighted nonlinear refinement for anisotropic observation covariances
-- [ ] Reject insufficient, geometrically degenerate, or outlier-dominated correspondences
-- [ ] Propagate relative poses into an initial trajectory, anchored at the first pose
-- [ ] Estimate and expose relative-pose confidence / covariance where identifiable
-- [ ] Estimate speed and yaw rate from timestamped poses with appropriate smoothing
-- [ ] Display current pose, trajectory colored by estimated speed, and yaw rate
-- [ ] Mark scale-dependent values as approximate or unavailable when metric calibration is insufficient
+- [x] Define camera, vehicle, and world coordinate frames and explicit transforms between them
+- [x] Estimate relative SE(2) motion from matched local cone observations
+- [x] Implement a baseline rigid 2D registration solver (SVD/Kabsch)
+- [x] Add weighted nonlinear refinement for anisotropic observation covariances
+- [x] Reject insufficient, geometrically degenerate, or outlier-dominated correspondences
+- [x] Propagate relative poses into an initial trajectory, anchored at the first pose
+- [x] Estimate and expose relative-pose confidence / covariance where identifiable
+- [x] Estimate speed and yaw rate from timestamped poses with appropriate smoothing
+- [x] Display current pose, trajectory colored by estimated speed, and yaw rate
+- [x] Mark scale-dependent values as approximate or unavailable when metric calibration is insufficient
 
 **Done when:** the vehicle trajectory follows the motion visible in the source video without external motion sensors, and tracking failures are detectable.
 
@@ -134,11 +134,11 @@ public:
 - [ ] Separate video/perception, tracking/association, SLAM optimization, map publication, and planning into modules
 - [x] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
 - [ ] Support `PosePriorFactor`, `ConeObservationFactor`, and eventually `ReprojectionFactor`
-- [ ] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
+- [x] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
 - [ ] Maintain one clear owner for mutable graph state; avoid concurrent writes to the optimizer's variables
-- [ ] Distinguish relative registration used for initialization from independent measurements used as optimization factors
-- [ ] Keep a path to SE(3) / 3D landmarks without requiring them in the initial cone-only system
-- [ ] CODE SHOULD ALWAY BE READABLE AND SIMPLE. FAVOR CLARITY. SPLIT CODE INTO SMALL FUNCTIONS. AVOID LONG FILES. AVOID DEEP NESTING. USE DESCRIPTIVE NAMES. COMMENT NONOBVIOUS LOGIC. AVOID MAGIC NUMBERS.
+- [x] Distinguish relative registration used for initialization from independent measurements used as optimization factors
+- [x] Keep a path to SE(3) / 3D landmarks without requiring them in the initial cone-only system
+- [x] CODE SHOULD ALWAY BE READABLE AND SIMPLE. FAVOR CLARITY. SPLIT CODE INTO SMALL FUNCTIONS. AVOID LONG FILES. AVOID DEEP NESTING. USE DESCRIPTIVE NAMES. COMMENT NONOBVIOUS LOGIC. AVOID MAGIC NUMBERS.
 
 ## Explicit uncertainty and observability policy
 
@@ -147,13 +147,13 @@ public:
 - [x] Include camera calibration and ground-plane assumption uncertainty where possible
 - [x] Account for anisotropic depth-vs-lateral uncertainty, especially for distant cones
 - [ ] Distinguish observation covariance from optimized landmark marginal covariance
-- [ ] Avoid treating repeated measurements with shared calibration errors as fully independent
-- [ ] Require enough distinct, well-conditioned landmark correspondences before accepting a pose update
-- [ ] Detect degenerate geometry, near-horizon projections, and weakly constrained motion
-- [ ] Define clear estimator states such as `INITIALIZING`, `TRACKING`, `DEGRADED`, and `LOST`
-- [ ] When pose or scale is unobservable, report that explicitly instead of inventing a precise estimate
-- [ ] Use robust losses and association rejection for outliers; do not assume Gaussian covariance handles incorrect matches
-- [ ] Display estimator state, uncertainty, and data age in the dashboard
+- [x] Avoid treating repeated measurements with shared calibration errors as fully independent
+- [x] Require enough distinct, well-conditioned landmark correspondences before accepting a pose update
+- [x] Detect degenerate geometry, near-horizon projections, and weakly constrained motion
+- [x] Define clear estimator states such as `INITIALIZING`, `TRACKING`, `DEGRADED`, and `LOST`
+- [x] When pose or scale is unobservable, report that explicitly instead of inventing a precise estimate
+- [x] Use robust losses and association rejection for outliers; do not assume Gaussian covariance handles incorrect matches
+- [x] Display estimator state, uncertainty, and data age in the dashboard
 
 ## Definition of final success
 
