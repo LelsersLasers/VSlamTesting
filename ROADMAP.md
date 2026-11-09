@@ -21,7 +21,7 @@
 - [x] Cone detection
 	- [x] Find and evaluate cone detection methods
 	- [x] Show detected cones in UI (bounding boxes or keypoints)
-- [ ] Local frame cone mapping
-	- [ ] Track uncertainty of detected cones
-	- [ ] Show local frame cone map in UI (top down 2D view)
+- [x] Local frame cone mapping
+	- [x] Track uncertainty of detected cones
+	- [x] Show local frame cone map in UI (top down 2D view)
 	

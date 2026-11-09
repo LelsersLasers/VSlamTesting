@@ -4,12 +4,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <print>
+#include <vector>
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <opencv2/imgproc.hpp>
+
+#include "ui/local_map_panel.hpp"
 
 namespace ui {
 
@@ -161,11 +164,12 @@ static void draw_frame_panel(
     ImGui::EndChild();
 }
 
-// Builds the full-window ImGui workspace with detector selector and three video panels.
+// Builds the full-window 2x2 ImGui workspace with detector selector and four panels.
 static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
+    const std::vector<mapping::LocalConeObservation>& local_cones,
     std::atomic<size_t>& detector_index,
     double compute_ms
 ) {
@@ -197,13 +201,14 @@ static void draw_workspace(
         ImGui::Text("Compute Time: %.3f ms", compute_ms);
         ImGui::Separator();
 
-        // Split workspace into a top two-column row and a bottom detections panel.
+        // Split workspace into a symmetric 2x2 grid.
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
         const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
         const float col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
+        // Top row: 1. Original Frame (left) and 2. ROI Masked Frame (right).
         draw_frame_panel(
             "OriginalFramePanel",
             "1. Original Frame (Raw Video)",
@@ -218,10 +223,18 @@ static void draw_workspace(
             ImVec2(0.0f, row_height)
         );
 
+        // Bottom row: 3. Cone Detections (left) and 4. Local Cone Map (right).
         draw_frame_panel(
             "DetectionsFramePanel",
             "3. Cone Detections (Bounding Boxes + Ground Base Keypoints)",
             detections_tex,
+            ImVec2(col_width, 0.0f)
+        );
+        ImGui::SameLine();
+        draw_local_map_panel(
+            "LocalMapPanel",
+            "4. Local Cone Map (Top-Down 2D + Uncertainty)",
+            local_cones,
             ImVec2(0.0f, 0.0f)
         );
     }
@@ -271,6 +284,7 @@ void Viewer::update_frames(
     const cv::Mat& original_bgr,
     const cv::Mat& masked_bgr,
     const cv::Mat& detections_bgr,
+    const std::vector<mapping::LocalConeObservation>& local_cones,
     double compute_ms
 ) {
     if (original_bgr.empty() || masked_bgr.empty() || detections_bgr.empty()) {
@@ -288,11 +302,12 @@ void Viewer::update_frames(
     cv::cvtColor(masked_bgr, masked_rgba, cv::COLOR_BGR2RGBA);
     cv::cvtColor(detections_bgr, detections_rgba, cv::COLOR_BGR2RGBA);
 
-    // Swap latest frame buffers under lock and increment the frame sequence counter.
+    // Swap latest frame buffers and local cone observations under lock.
     std::scoped_lock lock(this->frame_mutex);
     this->latest_original_rgba = std::move(original_rgba);
     this->latest_masked_rgba = std::move(masked_rgba);
     this->latest_detections_rgba = std::move(detections_rgba);
+    this->latest_local_cones = local_cones;
     ++this->frame_sequence;
 }
 
@@ -315,13 +330,14 @@ void Viewer::stop() {
 void Viewer::sync_frame_textures(
     FrameTexture& original_tex,
     FrameTexture& masked_tex,
-    FrameTexture& detections_tex
+    FrameTexture& detections_tex,
+    std::vector<mapping::LocalConeObservation>& local_cones
 ) {
     cv::Mat local_original_rgba;
     cv::Mat local_masked_rgba;
     cv::Mat local_detections_rgba;
     {
-        // Copy shallow cv::Mat headers under lock only when a new frame has arrived.
+        // Copy shallow cv::Mat headers and local cones under lock when sequence advances.
         std::scoped_lock lock(this->frame_mutex);
         if (this->frame_sequence == original_tex.sequence || this->latest_original_rgba.empty()) {
             return;
@@ -329,6 +345,7 @@ void Viewer::sync_frame_textures(
         local_original_rgba = this->latest_original_rgba;
         local_masked_rgba = this->latest_masked_rgba;
         local_detections_rgba = this->latest_detections_rgba;
+        local_cones = this->latest_local_cones;
         original_tex.sequence = this->frame_sequence;
         masked_tex.sequence = this->frame_sequence;
         detections_tex.sequence = this->frame_sequence;
@@ -351,6 +368,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     FrameTexture original_tex = create_frame_texture();
     FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
+    std::vector<mapping::LocalConeObservation> local_cones;
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
@@ -358,12 +376,14 @@ void Viewer::render_loop(std::stop_token stop_token) {
         this->sync_frame_textures(
             original_tex,
             masked_tex,
-            detections_tex
+            detections_tex,
+            local_cones
         );
         draw_workspace(
             original_tex,
             masked_tex,
             detections_tex,
+            local_cones,
             this->detector_index,
             this->latest_compute_ms.load(std::memory_order_relaxed)
         );

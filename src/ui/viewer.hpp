@@ -6,8 +6,11 @@
 #include <mutex>
 #include <stop_token>
 #include <thread>
+#include <vector>
 
 #include <opencv2/core.hpp>
+
+#include "mapping/local_cone_mapper.hpp"
 
 namespace ui {
 
@@ -19,7 +22,7 @@ struct FrameTexture {
     uint64_t sequence{0};
 };
 
-// Dedicated background render-thread UI displaying original, masked, and detection frames.
+// Dedicated background render-thread UI displaying video frames and the local 2D cone map.
 class Viewer {
 public:
     // Launches the background GLFW/OpenGL3/ImGui render thread.
@@ -33,11 +36,12 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    // Converts BGR frames to RGBA and publishes them thread-safely to the render thread.
+    // Converts BGR frames to RGBA and publishes frames + local cones to the render thread.
     void update_frames(
         const cv::Mat& original_bgr,
         const cv::Mat& masked_bgr,
         const cv::Mat& detections_bgr,
+        const std::vector<mapping::LocalConeObservation>& local_cones,
         double compute_ms
     );
 
@@ -54,11 +58,12 @@ private:
     // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published RGBA frames to OpenGL textures when sequence advances.
+    // Uploads newly published RGBA frames and copies local cones when sequence advances.
     void sync_frame_textures(
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
-        FrameTexture& detections_tex
+        FrameTexture& detections_tex,
+        std::vector<mapping::LocalConeObservation>& local_cones
     );
 
     std::atomic<bool> running{true};
@@ -68,6 +73,7 @@ private:
     cv::Mat latest_original_rgba;
     cv::Mat latest_masked_rgba;
     cv::Mat latest_detections_rgba;
+    std::vector<mapping::LocalConeObservation> latest_local_cones;
     uint64_t frame_sequence{0};
 
     std::jthread render_thread;
