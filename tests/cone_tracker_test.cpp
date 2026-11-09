@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <limits>
+#include <optional>
 #include <print>
 #include <string>
 #include <type_traits>
@@ -89,6 +91,39 @@ void test_strong_ids() {
     EXPECT_TRUE(std::format("T#{}", valid_id) == "T#42");
 }
 
+void test_hungarian_solver() {
+    // 1. Non-greedy global optimum on a 2x3 rectangular matrix (R < C).
+    // Greedy picks (0, 0)=1.0 then (1, 1)=50.0 (total 51.0), whereas global optimum is (0, 1)=2.0 + (1, 0)=2.0 (total 4.0).
+    Eigen::MatrixXd cost_rect(2, 3);
+    cost_rect << 1.0,  2.0, 99.0,
+                 2.0, 50.0, 99.0;
+    const std::vector<tracking::AssignmentPair> m1 =
+        tracking::solve_hungarian(cost_rect, 10.0);
+    EXPECT_TRUE(m1.size() == 2);
+    if (m1.size() == 2) {
+        EXPECT_TRUE(m1[0].row == 0 && m1[0].col == 1);
+        EXPECT_TRUE(m1[1].row == 1 && m1[1].col == 0);
+    }
+
+    // 2. Tall rectangular matrix (R > C) with gated-out entries and huge max_valid_cost.
+    Eigen::MatrixXd cost_tall(3, 2);
+    cost_tall << 1.0e9, 4.0,
+                 1.5,   1.0e9,
+                 1.0e9, 1.0e9;
+    const std::vector<tracking::AssignmentPair> m2 =
+        tracking::solve_hungarian(cost_tall, std::numeric_limits<double>::max());
+    EXPECT_TRUE(m2.size() == 2);
+    if (m2.size() == 2) {
+        EXPECT_TRUE(m2[0].row == 0 && m2[0].col == 1 && std::abs(m2[0].cost - 4.0) < 1.0e-9);
+        EXPECT_TRUE(m2[1].row == 1 && m2[1].col == 0 && std::abs(m2[1].cost - 1.5) < 1.0e-9);
+    }
+
+    // 3. Matrix where all entries exceed max_valid_cost returns empty vector.
+    const std::vector<tracking::AssignmentPair> m3 =
+        tracking::solve_hungarian(cost_rect, 0.5);
+    EXPECT_TRUE(m3.empty());
+}
+
 void test_ground_to_pixel_roundtrip() {
     const mapping::CameraCalibration cal = make_test_calibration();
     const mapping::LocalConeMapper mapper(cal);
@@ -110,11 +145,13 @@ void test_ground_to_pixel_roundtrip() {
         EXPECT_TRUE(obs[0].sigma_u_px > 0.0);
         EXPECT_TRUE(obs[0].sigma_v_px > 0.0);
 
-        cv::Point2f reprojected_uv{};
-        const bool ok = mapper.project_ground_to_pixel(obs[0].position, reprojected_uv);
-        EXPECT_TRUE(ok);
-        EXPECT_TRUE(std::abs(reprojected_uv.x - 620.0f) < 1.0e-2f);
-        EXPECT_TRUE(std::abs(reprojected_uv.y - 590.0f) < 1.0e-2f);
+        const std::optional<cv::Point2f> reprojected_uv =
+            mapper.project_ground_to_pixel(obs[0].position);
+        EXPECT_TRUE(reprojected_uv.has_value());
+        if (reprojected_uv.has_value()) {
+            EXPECT_TRUE(std::abs(reprojected_uv->x - 620.0f) < 1.0e-2f);
+            EXPECT_TRUE(std::abs(reprojected_uv->y - 590.0f) < 1.0e-2f);
+        }
     }
 }
 
@@ -129,6 +166,7 @@ void test_track_confirmation_and_identity_retention() {
 
     for (int32_t frame = 0; frame < 6; ++frame) {
         const double x_m = 12.0 - 6.0 * (static_cast<double>(frame) / 24.0);
+        const double prev_x_m = 12.0 - 6.0 * (static_cast<double>(frame - 1) / 24.0);
         const std::vector<mapping::LocalConeObservation> obs = {
             make_obs(1, x_m,  1.8, perception::ConeColor::Blue),
             make_obs(2, x_m, -1.8, perception::ConeColor::Yellow)
@@ -146,11 +184,23 @@ void test_track_confirmation_and_identity_retention() {
             EXPECT_TRUE(blue_id.is_valid());
             EXPECT_TRUE(yellow_id.is_valid());
             EXPECT_TRUE(blue_id != yellow_id);
+            EXPECT_TRUE(!res.tracks[0].prev_matched_observation.has_value());
         } else {
             EXPECT_TRUE(res.observation_associations[0].status == tracking::AssociationStatus::Matched);
             EXPECT_TRUE(res.observation_associations[1].status == tracking::AssociationStatus::Matched);
             EXPECT_TRUE(res.observation_associations[0].track_id == blue_id);
             EXPECT_TRUE(res.observation_associations[1].track_id == yellow_id);
+
+            // Verify raw latest_observation and prev_matched_observation are preserved uncorrupted.
+            EXPECT_TRUE(res.tracks[0].prev_matched_observation.has_value());
+            if (res.tracks[0].prev_matched_observation.has_value()) {
+                EXPECT_TRUE(
+                    std::abs(utils::siValue(utils::x(res.tracks[0].prev_matched_observation->position)) - prev_x_m) < 1.0e-9
+                );
+                EXPECT_TRUE(
+                    std::abs(utils::siValue(utils::x(res.tracks[0].latest_observation.position)) - x_m) < 1.0e-9
+                );
+            }
         }
 
         if (frame >= 2) {
@@ -224,6 +274,34 @@ void test_ambiguous_match_rejection() {
     for (const tracking::ObservationAssociation& assoc : res.observation_associations) {
         EXPECT_TRUE(assoc.status == tracking::AssociationStatus::AmbiguousRejected);
     }
+
+    // Verify that an unambiguous match on one track is never clobbered by a nearby ambiguous track.
+    tracking::ConeTracker two_track_tracker(cal);
+    for (int32_t f = 0; f < 3; ++f) {
+        const double x_m = 10.0 - 0.20 * static_cast<double>(f);
+        (void)two_track_tracker.update(
+            {
+                make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
+                make_obs(2, x_m, 2.30, perception::ConeColor::Blue, 0.15, 0.15)
+            },
+            dt
+        );
+    }
+
+    // Frame 4: Obs 1 matches Track 1 cleanly at y=1.50; Obs 2 and Obs 3 straddle Track 2 at y=2.30 +/- 0.16.
+    const tracking::TrackingResult mixed_res = two_track_tracker.update(
+        {
+            make_obs(1, 9.4, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
+            make_obs(2, 9.4, 2.14, perception::ConeColor::Blue, 0.20, 0.20),
+            make_obs(3, 9.4, 2.46, perception::ConeColor::Blue, 0.20, 0.20)
+        },
+        dt
+    );
+    EXPECT_TRUE(mixed_res.diagnostics.matched_count == 1);
+    EXPECT_TRUE(mixed_res.diagnostics.ambiguous_count == 2);
+    EXPECT_TRUE(mixed_res.observation_associations[0].status == tracking::AssociationStatus::Matched);
+    EXPECT_TRUE(mixed_res.observation_associations[1].status == tracking::AssociationStatus::AmbiguousRejected);
+    EXPECT_TRUE(mixed_res.observation_associations[2].status == tracking::AssociationStatus::AmbiguousRejected);
 }
 
 void test_occlusion_recovery_and_fov_exit() {
@@ -233,6 +311,7 @@ void test_occlusion_recovery_and_fov_exit() {
 
     // Confirm a cone over 3 frames moving at -4.8 m/s (-0.20 m/frame).
     utils::TrackId original_id{};
+    double pre_miss_vel_var = 0.0;
     for (int32_t f = 0; f < 3; ++f) {
         const double x_m = 8.0 - 0.20 * static_cast<double>(f);
         const tracking::TrackingResult res = tracker.update(
@@ -240,20 +319,25 @@ void test_occlusion_recovery_and_fov_exit() {
             dt
         );
         original_id = res.tracks.front().id;
+        pre_miss_vel_var = res.tracks.front().state_covariance(2, 2);
     }
 
-    // Miss 1 frame -> track stays Confirmed in Coasting status.
+    // Miss 1 frame -> track stays Confirmed in Coasting status and velocity variance grows.
     const tracking::TrackingResult miss1 = tracker.update({}, dt);
     EXPECT_TRUE(miss1.tracks.size() == 1);
     EXPECT_TRUE(miss1.tracks[0].id == original_id);
     EXPECT_TRUE(miss1.tracks[0].state == tracking::TrackState::Confirmed);
     EXPECT_TRUE(miss1.tracks[0].last_status == tracking::AssociationStatus::Coasting);
+    EXPECT_TRUE(miss1.tracks[0].state_covariance(2, 2) > pre_miss_vel_var);
 
-    // Miss a 2nd frame -> track transitions to Lost while remaining in tracker memory.
+    // Miss a 2nd frame -> track transitions to Lost while remaining in tracker memory, and velocity variance grows again.
     const tracking::TrackingResult miss2 = tracker.update({}, dt);
     EXPECT_TRUE(miss2.tracks.size() == 1);
     EXPECT_TRUE(miss2.tracks[0].id == original_id);
     EXPECT_TRUE(miss2.tracks[0].state == tracking::TrackState::Lost);
+    EXPECT_TRUE(
+        miss2.tracks[0].state_covariance(2, 2) > miss1.tracks[0].state_covariance(2, 2)
+    );
 
     // Re-detect the cone on frame 6 near its predicted position -> recovers original TrackId and Confirmed state!
     const double pred_x = utils::siValue(utils::x(miss2.tracks[0].position)) - 0.18;
@@ -394,6 +478,7 @@ void test_video_sequence_tracking() {
 
 int main() {
     test_strong_ids();
+    test_hungarian_solver();
     test_ground_to_pixel_roundtrip();
     test_track_confirmation_and_identity_retention();
     test_color_and_covariance_gating();

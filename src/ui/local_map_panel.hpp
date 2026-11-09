@@ -18,6 +18,7 @@ inline constexpr utils::Length LOCAL_MAP_HALF_Y = utils::length(16.0);
 inline constexpr utils::Length LOCAL_MAP_GRID_STEP = utils::length(5.0);
 inline constexpr double LOCAL_MAP_ELLIPSE_SIGMA = 2.0;
 inline constexpr int32_t LOCAL_MAP_ELLIPSE_SEGMENTS = 32;
+inline constexpr uint32_t LOCAL_MAP_MAX_COASTING_FRAMES = 2;
 
 // Renders the top-down 2D local cone map, tracked cone IDs, covariance ellipses, and association diagnostics.
 void draw_local_map_panel(
@@ -25,6 +26,7 @@ void draw_local_map_panel(
     const char* title,
     const std::vector<tracking::ConeTrack>& tracks,
     const std::vector<tracking::ObservationAssociation>& associations,
+    const tracking::TrackingDiagnostics& diagnostics,
     const mapping::CameraCalibration& calibration,
     ImVec2 panel_size
 );

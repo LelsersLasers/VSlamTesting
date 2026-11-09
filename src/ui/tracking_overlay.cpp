@@ -85,9 +85,9 @@ void draw_associated_observation(
     // Draw predicted ground position back-projected into image space and innovation vector.
     const cv::Point base_px = clamp_to_image(assoc.base_uv, canvas.cols, canvas.rows);
     if (assoc.predicted_track_position.has_value()) {
-        cv::Point2f pred_uv{};
-        if (local_mapper.project_ground_to_pixel(*assoc.predicted_track_position, pred_uv)) {
-            const cv::Point pred_px = clamp_to_image(pred_uv, canvas.cols, canvas.rows);
+        if (const std::optional<cv::Point2f> pred_uv =
+                local_mapper.project_ground_to_pixel(*assoc.predicted_track_position)) {
+            const cv::Point pred_px = clamp_to_image(*pred_uv, canvas.cols, canvas.rows);
             const cv::Scalar innov_col = is_ambiguous
                 ? cv::Scalar(220, 40, 255)
                 : cv::Scalar(255, 220, 0);
@@ -155,8 +155,9 @@ void draw_coasting_tracks(
     const std::vector<tracking::ConeTrack>& tracks,
     const mapping::LocalConeMapper& local_mapper
 ) {
+    constexpr uint32_t max_displayed_coasting_frames = 2;
     for (const tracking::ConeTrack& track : tracks) {
-        if (track.missed_frames == 0 || track.missed_frames > 2) {
+        if (track.missed_frames == 0 || track.missed_frames > max_displayed_coasting_frames) {
             continue;
         }
         if (track.state != tracking::TrackState::Confirmed &&
@@ -164,16 +165,17 @@ void draw_coasting_tracks(
             continue;
         }
 
-        cv::Point2f pred_uv{};
-        if (!local_mapper.project_ground_to_pixel(track.predicted_position, pred_uv)) {
+        const std::optional<cv::Point2f> pred_uv =
+            local_mapper.project_ground_to_pixel(track.predicted_position);
+        if (!pred_uv.has_value()) {
             continue;
         }
-        if (pred_uv.x < 0.0f || pred_uv.x >= static_cast<float>(canvas.cols) ||
-            pred_uv.y < 0.0f || pred_uv.y >= static_cast<float>(canvas.rows)) {
+        if (pred_uv->x < 0.0f || pred_uv->x >= static_cast<float>(canvas.cols) ||
+            pred_uv->y < 0.0f || pred_uv->y >= static_cast<float>(canvas.rows)) {
             continue;
         }
 
-        const cv::Point pred_px = clamp_to_image(pred_uv, canvas.cols, canvas.rows);
+        const cv::Point pred_px = clamp_to_image(*pred_uv, canvas.cols, canvas.rows);
         const cv::Scalar col(180, 200, 220);
         cv::circle(canvas, pred_px, 6, col, 1, cv::LINE_AA);
         draw_badge_label(

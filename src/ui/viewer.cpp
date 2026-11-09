@@ -136,6 +136,7 @@ static void draw_workspace(
             "4. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
             snapshot.tracks,
             snapshot.associations,
+            snapshot.diagnostics,
             calibration,
             ImVec2(0.0f, 0.0f)
         );
@@ -175,14 +176,9 @@ void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
         return;
     }
 
-    // Clone BGR Mats outside the lock so the pipeline thread can reuse its working buffers.
-    snapshot.original_bgr = snapshot.original_bgr.clone();
-    snapshot.masked_bgr = snapshot.masked_bgr.clone();
-    snapshot.detections_bgr = snapshot.detections_bgr.clone();
-
     std::scoped_lock lock(this->snapshot_mutex);
-    snapshot.sequence = this->latest_snapshot.sequence + 1;
-    this->latest_snapshot = std::move(snapshot);
+    snapshot.sequence = this->next_sequence++;
+    this->latest_snapshot = std::make_shared<const VisionSnapshot>(std::move(snapshot));
 }
 
 size_t Viewer::active_detector_index() const noexcept {
@@ -209,25 +205,25 @@ void Viewer::sync_snapshot(
     FrameTexture& original_tex,
     FrameTexture& masked_tex,
     FrameTexture& detections_tex,
-    VisionSnapshot& active_snapshot
+    std::shared_ptr<const VisionSnapshot>& active_snapshot
 ) {
     {
-        // Copy snapshot metadata, tracks, and shallow cv::Mat headers under lock when sequence advances.
+        // Share the immutable VisionSnapshot pointer under lock without copying vectors or Mats.
         std::scoped_lock lock(this->snapshot_mutex);
-        if (this->latest_snapshot.sequence == active_snapshot.sequence ||
-            this->latest_snapshot.original_bgr.empty()) {
+        if (this->latest_snapshot->sequence == active_snapshot->sequence ||
+            this->latest_snapshot->original_bgr.empty()) {
             return;
         }
         active_snapshot = this->latest_snapshot;
-        original_tex.sequence = active_snapshot.sequence;
-        masked_tex.sequence = active_snapshot.sequence;
-        detections_tex.sequence = active_snapshot.sequence;
+        original_tex.sequence = active_snapshot->sequence;
+        masked_tex.sequence = active_snapshot->sequence;
+        detections_tex.sequence = active_snapshot->sequence;
     }
 
     // Upload BGR pixel data directly to GPU textures after releasing the mutex.
-    upload_bgr_to_texture(original_tex, active_snapshot.original_bgr);
-    upload_bgr_to_texture(masked_tex, active_snapshot.masked_bgr);
-    upload_bgr_to_texture(detections_tex, active_snapshot.detections_bgr);
+    upload_bgr_to_texture(original_tex, active_snapshot->original_bgr);
+    upload_bgr_to_texture(masked_tex, active_snapshot->masked_bgr);
+    upload_bgr_to_texture(detections_tex, active_snapshot->detections_bgr);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
@@ -242,7 +238,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
     FrameTexture original_tex = create_frame_texture();
     FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
-    VisionSnapshot active_snapshot{};
+    std::shared_ptr<const VisionSnapshot> active_snapshot =
+        std::make_shared<const VisionSnapshot>();
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
@@ -257,7 +254,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             original_tex,
             masked_tex,
             detections_tex,
-            active_snapshot,
+            *active_snapshot,
             this->detector_names,
             this->calibration,
             this->paused,

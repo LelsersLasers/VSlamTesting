@@ -158,12 +158,12 @@ static void draw_tracked_cone(
     const tracking::ConeTrack& track
 ) {
     const bool is_coasting = (track.missed_frames > 0);
-    if (is_coasting && track.missed_frames > 3) {
+    if (is_coasting && track.missed_frames > LOCAL_MAP_MAX_COASTING_FRAMES) {
         return;
     }
 
     // Compute eigenvalues and eigenvectors of the 2x2 position covariance matrix.
-    const Eigen::Matrix2d cov_m2 = utils::siValue(track.covariance);
+    const Eigen::Matrix2d cov_m2 = utils::siValue(track.position_covariance());
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(cov_m2);
     if (solver.info() != Eigen::Success) {
         return;
@@ -265,24 +265,16 @@ void draw_local_map_panel(
     const char* title,
     const std::vector<tracking::ConeTrack>& tracks,
     const std::vector<tracking::ObservationAssociation>& associations,
+    const tracking::TrackingDiagnostics& diagnostics,
     const mapping::CameraCalibration& calibration,
     ImVec2 panel_size
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
-        size_t confirmed_count = 0;
-        size_t tentative_count = 0;
-        for (const tracking::ConeTrack& t : tracks) {
-            if (t.state == tracking::TrackState::Confirmed) {
-                ++confirmed_count;
-            } else if (t.state == tracking::TrackState::Tentative) {
-                ++tentative_count;
-            }
-        }
         ImGui::Text(
             "%s (%zu confirmed, %zu tentative)",
             title,
-            confirmed_count,
-            tentative_count
+            diagnostics.confirmed_tracks,
+            diagnostics.tentative_tracks
         );
         ImGui::Separator();
 

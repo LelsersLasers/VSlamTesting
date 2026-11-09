@@ -117,14 +117,14 @@ int main(int argc, char** argv) {
             const auto compute_start = std::chrono::steady_clock::now();
 
             // Mask out skybox above horizon_y and the ego-vehicle polygon.
-            const cv::Mat masked_frame = roi_mask.apply(frame);
+            cv::Mat masked_frame = roi_mask.apply(frame);
 
             // Run the currently selected cone detector on the ROI-masked frame.
             const std::vector<perception::ConeDetection> cones =
                 detectors[det_idx]->detect(masked_frame);
 
             // Project detected 2D cones into the local vehicle ground frame with 2x2 covariance.
-            std::vector<mapping::LocalConeObservation> local_cones =
+            const std::vector<mapping::LocalConeObservation> local_cones =
                 local_mapper.project(cones);
 
             // Update temporal cone tracks and covariance-aware data association.
@@ -147,10 +147,9 @@ int main(int argc, char** argv) {
             viewer.publish_vision_snapshot(ui::VisionSnapshot{
                 .frame_index = frame_index,
                 .compute_ms = compute_ms,
-                .original_bgr = frame,
-                .masked_bgr = masked_frame,
+                .original_bgr = frame.clone(),
+                .masked_bgr = std::move(masked_frame),
                 .detections_bgr = std::move(detections_frame),
-                .local_cones = std::move(local_cones),
                 .tracks = std::move(tracking_res.tracks),
                 .associations = std::move(tracking_res.observation_associations),
                 .diagnostics = tracking_res.diagnostics

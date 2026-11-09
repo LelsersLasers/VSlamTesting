@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <string>
@@ -56,7 +57,7 @@ private:
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
         FrameTexture& detections_tex,
-        VisionSnapshot& active_snapshot
+        std::shared_ptr<const VisionSnapshot>& active_snapshot
     );
 
     std::vector<std::string> detector_names;
@@ -65,7 +66,10 @@ private:
     std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};
     std::mutex snapshot_mutex;
-    VisionSnapshot latest_snapshot{};
+    uint64_t next_sequence{1};
+    std::shared_ptr<const VisionSnapshot> latest_snapshot{
+        std::make_shared<const VisionSnapshot>()
+    };
 
     std::jthread render_thread;
 };

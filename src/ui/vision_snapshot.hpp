@@ -5,7 +5,6 @@
 
 #include <opencv2/core.hpp>
 
-#include "mapping/local_cone_mapper.hpp"
 #include "tracking/cone_tracker.hpp"
 
 namespace ui {
@@ -21,7 +20,6 @@ struct VisionSnapshot {
     cv::Mat masked_bgr{};
     cv::Mat detections_bgr{};
 
-    std::vector<mapping::LocalConeObservation> local_cones{};
     std::vector<tracking::ConeTrack> tracks{};
     std::vector<tracking::ObservationAssociation> associations{};
     tracking::TrackingDiagnostics diagnostics{};
