@@ -44,8 +44,9 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
     return static_cast<float>(inter_area) / static_cast<float>(union_area);
 }
 
-// Performs greedy Non-Maximum Suppression (NMS) sorted by descending confidence.
-static std::vector<size_t> nms_candidates(
+// Performs greedy Non-Maximum Suppression (NMS) sorted by descending confidence
+// and returns the surviving detections.
+[[nodiscard]] static std::vector<ConeDetection> suppress_non_maxima(
     const std::vector<ConeDetection>& candidates,
     float iou_threshold
 ) {
@@ -56,7 +57,7 @@ static std::vector<size_t> nms_candidates(
         return candidates[lhs].confidence > candidates[rhs].confidence;
     });
 
-    std::vector<size_t> kept;
+    std::vector<ConeDetection> kept;
     kept.reserve(candidates.size());
     std::vector<uint8_t> suppressed(candidates.size(), 0);
 
@@ -66,7 +67,7 @@ static std::vector<size_t> nms_candidates(
         if (suppressed[idx] != 0) {
             continue;
         }
-        kept.push_back(idx);
+        kept.push_back(candidates[idx]);
 
         for (size_t j = i + 1; j < order.size(); ++j) {
             const size_t next_idx = order[j];
@@ -84,6 +85,72 @@ static std::vector<size_t> nms_candidates(
     }
 
     return kept;
+}
+
+// Decodes raw YOLO anchor predictions [1, 4 + num_classes, num_anchors] into frame-space candidates.
+[[nodiscard]] static std::vector<ConeDetection> decode_yolo_candidates(
+    const float* out_data,
+    size_t num_classes,
+    size_t num_anchors,
+    float scale,
+    int32_t pad_x,
+    int32_t pad_y,
+    cv::Size frame_size,
+    float confidence_threshold
+) {
+    std::vector<ConeDetection> candidates;
+    candidates.reserve(64);
+
+    for (size_t i = 0; i < num_anchors; ++i) {
+        int32_t best_class = 0;
+        float best_score = out_data[4 * num_anchors + i];
+        for (size_t c = 1; c < num_classes; ++c) {
+            const float score = out_data[(4 + c) * num_anchors + i];
+            if (score > best_score) {
+                best_score = score;
+                best_class = static_cast<int32_t>(c);
+            }
+        }
+
+        if (best_score < confidence_threshold) {
+            continue;
+        }
+
+        // Unpad and unscale box center/size back to original frame coordinates:
+        // $$ c_x = \frac{\hat{c}_x - p_x}{s}, \quad c_y = \frac{\hat{c}_y - p_y}{s}, \quad w = \frac{\hat{w}}{s}, \quad h = \frac{\hat{h}}{s} $$
+        const float cx =
+            (out_data[0 * num_anchors + i] - static_cast<float>(pad_x)) / scale;
+        const float cy =
+            (out_data[1 * num_anchors + i] - static_cast<float>(pad_y)) / scale;
+        const float w = out_data[2 * num_anchors + i] / scale;
+        const float h = out_data[3 * num_anchors + i] / scale;
+
+        // Preserve unclamped sub-pixel bottom-center coordinates for ground projection:
+        // $$ \mathbf{p}_b = \left(c_x,\; c_y + \frac{h}{2}\right) $$
+        const cv::Point2f base_uv(cx, cy + 0.5f * h);
+
+        const int32_t x = static_cast<int32_t>(std::lround(cx - 0.5f * w));
+        const int32_t y = static_cast<int32_t>(std::lround(cy - 0.5f * h));
+        const int32_t width = std::max(1, static_cast<int32_t>(std::lround(w)));
+        const int32_t height = std::max(1, static_cast<int32_t>(std::lround(h)));
+
+        // Clamp integer bounding box to the valid image bounds for UI drawing.
+        const cv::Rect clamped_box =
+            cv::Rect(x, y, width, height) &
+            cv::Rect(0, 0, frame_size.width, frame_size.height);
+        if (clamped_box.width <= 0 || clamped_box.height <= 0) {
+            continue;
+        }
+
+        candidates.push_back(ConeDetection{
+            .bbox = clamped_box,
+            .base_uv = base_uv,
+            .color = map_fsoco_class_id(best_class),
+            .confidence = best_score
+        });
+    }
+
+    return candidates;
 }
 
 // Creates ONNX Runtime session options with thread count and full graph optimizations.
@@ -120,33 +187,30 @@ YoloConeDetector::YoloConeDetector(const YoloConeDetectorConfig& config)
           0.0f
       ) {}
 
-void YoloConeDetector::preprocess_letterbox(
-    const cv::Mat& frame_bgr,
-    float& out_scale,
-    int32_t& out_pad_x,
-    int32_t& out_pad_y
+YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
+    const cv::Mat& frame_bgr
 ) {
     // Compute uniform letterbox scale factor and centered padding:
     // $$ s = \min\left(\frac{S}{W}, \frac{S}{H}\right), \quad p_x = \left\lfloor \frac{S - \text{round}(W s)}{2} \right\rfloor, \quad p_y = \left\lfloor \frac{S - \text{round}(H s)}{2} \right\rfloor $$
     const int32_t target_size = this->config.input_size;
-    out_scale = std::min(
+    const float scale = std::min(
         static_cast<float>(target_size) / static_cast<float>(frame_bgr.cols),
         static_cast<float>(target_size) / static_cast<float>(frame_bgr.rows)
     );
 
     const int32_t new_w = static_cast<int32_t>(
-        std::lround(static_cast<float>(frame_bgr.cols) * out_scale)
+        std::lround(static_cast<float>(frame_bgr.cols) * scale)
     );
     const int32_t new_h = static_cast<int32_t>(
-        std::lround(static_cast<float>(frame_bgr.rows) * out_scale)
+        std::lround(static_cast<float>(frame_bgr.rows) * scale)
     );
-    out_pad_x = (target_size - new_w) / 2;
-    out_pad_y = (target_size - new_h) / 2;
+    const int32_t pad_x = (target_size - new_w) / 2;
+    const int32_t pad_y = (target_size - new_h) / 2;
 
     // Reset letterbox canvas to neutral gray (114) and resize input into centered ROI.
     this->letterboxed_bgr.setTo(cv::Scalar(114, 114, 114));
     cv::Mat roi = this->letterboxed_bgr(
-        cv::Rect(out_pad_x, out_pad_y, new_w, new_h)
+        cv::Rect(pad_x, pad_y, new_w, new_h)
     );
     cv::resize(
         frame_bgr,
@@ -178,6 +242,12 @@ void YoloConeDetector::preprocess_letterbox(
             r_plane[px_idx] = static_cast<float>(row_ptr[bgr_idx + 2]) * inv_255;
         }
     }
+
+    return LetterboxTransform{
+        .scale = scale,
+        .pad_x = pad_x,
+        .pad_y = pad_y
+    };
 }
 
 std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
@@ -186,10 +256,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     }
 
     // Letterbox the input image and populate the normalized NCHW tensor buffer.
-    float scale = 1.0f;
-    int32_t pad_x = 0;
-    int32_t pad_y = 0;
-    this->preprocess_letterbox(frame_bgr, scale, pad_x, pad_y);
+    const LetterboxTransform letterbox = this->preprocess_letterbox(frame_bgr);
 
     // Wrap the pre-allocated float buffer into an Ort::Value tensor of shape [1, 3, H, W].
     const std::array<int64_t, 4> input_shape = {
@@ -237,73 +304,23 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     const size_t num_anchors = static_cast<size_t>(out_shape[2]);
     const float* out_data = output_tensors[0].GetTensorData<float>();
 
-    std::vector<ConeDetection> candidates;
-    candidates.reserve(64);
+    const std::vector<ConeDetection> candidates = decode_yolo_candidates(
+        out_data,
+        num_classes,
+        num_anchors,
+        letterbox.scale,
+        letterbox.pad_x,
+        letterbox.pad_y,
+        frame_bgr.size(),
+        this->config.confidence_threshold
+    );
 
-    // Decode anchor predictions whose max class score exceeds the confidence threshold.
-    for (size_t i = 0; i < num_anchors; ++i) {
-        int32_t best_class = 0;
-        float best_score = out_data[4 * num_anchors + i];
-        for (size_t c = 1; c < num_classes; ++c) {
-            const float score = out_data[(4 + c) * num_anchors + i];
-            if (score > best_score) {
-                best_score = score;
-                best_class = static_cast<int32_t>(c);
-            }
-        }
-
-        if (best_score < this->config.confidence_threshold) {
-            continue;
-        }
-
-        // Unpad and unscale box center/size back to original frame coordinates:
-        // $$ c_x = \frac{\hat{c}_x - p_x}{s}, \quad c_y = \frac{\hat{c}_y - p_y}{s}, \quad w = \frac{\hat{w}}{s}, \quad h = \frac{\hat{h}}{s} $$
-        const float cx =
-            (out_data[0 * num_anchors + i] - static_cast<float>(pad_x)) / scale;
-        const float cy =
-            (out_data[1 * num_anchors + i] - static_cast<float>(pad_y)) / scale;
-        const float w = out_data[2 * num_anchors + i] / scale;
-        const float h = out_data[3 * num_anchors + i] / scale;
-
-        // Preserve unclamped sub-pixel bottom-center coordinates for ground projection:
-        // $$ \mathbf{p}_b = \left(c_x,\; c_y + \frac{h}{2}\right) $$
-        const cv::Point2f base_uv(cx, cy + 0.5f * h);
-
-        const int32_t x = static_cast<int32_t>(std::lround(cx - 0.5f * w));
-        const int32_t y = static_cast<int32_t>(std::lround(cy - 0.5f * h));
-        const int32_t width = std::max(1, static_cast<int32_t>(std::lround(w)));
-        const int32_t height = std::max(1, static_cast<int32_t>(std::lround(h)));
-
-        // Clamp integer bounding box to the valid image bounds for UI drawing.
-        const cv::Rect clamped_box =
-            cv::Rect(x, y, width, height) &
-            cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
-        if (clamped_box.width <= 0 || clamped_box.height <= 0) {
-            continue;
-        }
-
-        candidates.push_back(ConeDetection{
-            .bbox = clamped_box,
-            .base_uv = base_uv,
-            .color = map_fsoco_class_id(best_class),
-            .confidence = best_score
-        });
-    }
-
-    // Apply Non-Maximum Suppression to remove duplicate overlapping detections.
-    const std::vector<size_t> kept_indices = nms_candidates(
+    std::vector<ConeDetection> detections = suppress_non_maxima(
         candidates,
         this->config.nms_iou_threshold
     );
 
-    std::vector<ConeDetection> detections;
-    detections.reserve(kept_indices.size());
-    for (size_t idx : kept_indices) {
-        detections.push_back(candidates[idx]);
-    }
-
-    assign_detection_ids(detections);
-    return detections;
+    return with_assigned_detection_ids(std::move(detections));
 }
 
 const char* YoloConeDetector::name() const noexcept {

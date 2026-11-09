@@ -2,7 +2,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
+#include <format>
+#include <optional>
 #include <print>
 #include <string>
 #include <vector>
@@ -16,6 +19,8 @@
 
 // Standard Formula Student small cone physical height (325 mm).
 inline constexpr utils::Length SMALL_CONE_HEIGHT = utils::length(0.325);
+inline constexpr size_t MIN_CALIBRATION_INLIERS = 6;
+inline constexpr double INLIER_RELATIVE_ERROR_LIMIT = 0.25;
 
 // Single 2D cone sample used for projective geometry calibration.
 struct ConeSample {
@@ -48,6 +53,15 @@ struct HfovDerivedMetrics {
     utils::Length z_m{utils::length(0.0)};
 };
 
+// Result of a single least-squares regression and relative-error inlier pass.
+struct RegressionPassResult {
+    double slope_k{0.0};
+    double intercept_c{0.0};
+    double rmse_height_px{0.0};
+    size_t num_inliers{0};
+    std::vector<uint8_t> inlier_mask{};
+};
+
 // Locates the YOLO ONNX model whether invoked from repo root or tools/camera_calibrator.
 static std::string resolve_model_path() {
     const std::vector<std::string> candidates = {
@@ -74,84 +88,114 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
     return "../../input/bcn_trackdrive/video.mp4";
 }
 
+// Solves one pass of $h_i = k v_i + c$ over active inliers and returns updated inlier classification.
+[[nodiscard]] static std::optional<RegressionPassResult> run_regression_pass(
+    const std::vector<ConeSample>& samples,
+    const std::vector<uint8_t>& active_mask
+) {
+    const auto active_count = static_cast<size_t>(
+        std::ranges::count_if(active_mask, [](uint8_t keep) { return keep != 0; })
+    );
+    if (active_count < MIN_CALIBRATION_INLIERS) {
+        return std::nullopt;
+    }
+
+    Eigen::MatrixXd mat_a(static_cast<Eigen::Index>(active_count), 2);
+    Eigen::VectorXd vec_b(static_cast<Eigen::Index>(active_count));
+    Eigen::Index row = 0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (active_mask[i] == 0) {
+            continue;
+        }
+        mat_a(row, 0) = samples[i].v_px;
+        mat_a(row, 1) = 1.0;
+        vec_b(row) = samples[i].height_px;
+        ++row;
+    }
+
+    const Eigen::Vector2d sol = mat_a.colPivHouseholderQr().solve(vec_b);
+    const double slope_k = std::max(1.0e-4, sol(0));
+    const double intercept_c = sol(1);
+
+    // Reject outliers whose relative height error $|h_i - \hat{h}_i| / \hat{h}_i$ exceeds 25%.
+    std::vector<uint8_t> next_mask(samples.size(), 0);
+    size_t new_inliers = 0;
+    double sq_err_sum = 0.0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const double pred_h = std::max(5.0, slope_k * samples[i].v_px + intercept_c);
+        const double err = samples[i].height_px - pred_h;
+        const double rel_err = std::abs(err) / pred_h;
+        if (rel_err <= INLIER_RELATIVE_ERROR_LIMIT) {
+            next_mask[i] = 1;
+            ++new_inliers;
+            sq_err_sum += err * err;
+        }
+    }
+
+    const double rmse = (new_inliers > 0)
+        ? std::sqrt(sq_err_sum / static_cast<double>(new_inliers))
+        : 0.0;
+
+    return RegressionPassResult{
+        .slope_k = slope_k,
+        .intercept_c = intercept_c,
+        .rmse_height_px = rmse,
+        .num_inliers = new_inliers,
+        .inlier_mask = std::move(next_mask)
+    };
+}
+
 // Fits the perspective scale relation without assuming focal length:
 // $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad k = \frac{H_{\text{cone}}}{Z_{\text{cam}} \cos\theta} $$
-static ComputedCameraMetrics compute_camera_metrics(
+[[nodiscard]] static std::expected<ComputedCameraMetrics, std::string> compute_camera_metrics(
     int32_t width_px,
     int32_t height_px,
     double fps,
     const std::vector<ConeSample>& samples
 ) {
-    ComputedCameraMetrics out;
-    out.width_px = width_px;
-    out.height_px = height_px;
-    out.fps = fps;
-    out.cx_px = 0.5 * static_cast<double>(width_px);
-    out.cy_px = 0.5 * static_cast<double>(height_px);
-
-    if (samples.size() < 6) {
-        return out;
+    if (samples.size() < MIN_CALIBRATION_INLIERS) {
+        return std::unexpected(std::format(
+            "Insufficient cone detections ({} found, need at least {}) to solve camera geometry.",
+            samples.size(),
+            MIN_CALIBRATION_INLIERS
+        ));
     }
 
-    // Perform 2-pass least-squares regression of $h_i = k v_i + c$ using relative error gating.
     std::vector<uint8_t> inlier_mask(samples.size(), 1);
-    double slope_k = 0.25;
-    double intercept_c = -60.0;
+    std::optional<RegressionPassResult> latest_pass{};
 
     for (int32_t pass = 0; pass < 2; ++pass) {
-        size_t active_count = 0;
-        for (uint8_t keep : inlier_mask) {
-            if (keep != 0) {
-                ++active_count;
-            }
-        }
-        if (active_count < 6) {
+        std::optional<RegressionPassResult> pass_res =
+            run_regression_pass(samples, inlier_mask);
+        if (!pass_res.has_value()) {
             break;
         }
+        inlier_mask = pass_res->inlier_mask;
+        latest_pass = std::move(pass_res);
+    }
 
-        Eigen::MatrixXd mat_a(static_cast<Eigen::Index>(active_count), 2);
-        Eigen::VectorXd vec_b(static_cast<Eigen::Index>(active_count));
-        Eigen::Index row = 0;
-        for (size_t i = 0; i < samples.size(); ++i) {
-            if (inlier_mask[i] == 0) {
-                continue;
-            }
-            mat_a(row, 0) = samples[i].v_px;
-            mat_a(row, 1) = 1.0;
-            vec_b(row) = samples[i].height_px;
-            ++row;
-        }
-
-        const Eigen::Vector2d sol = mat_a.colPivHouseholderQr().solve(vec_b);
-        slope_k = std::max(1.0e-4, sol(0));
-        intercept_c = sol(1);
-
-        // Reject outliers whose relative height error $|h_i - \hat{h}_i| / \hat{h}_i$ exceeds 25%.
-        size_t new_inliers = 0;
-        double sq_err_sum = 0.0;
-        for (size_t i = 0; i < samples.size(); ++i) {
-            const double pred_h = std::max(5.0, slope_k * samples[i].v_px + intercept_c);
-            const double err = samples[i].height_px - pred_h;
-            const double rel_err = std::abs(err) / pred_h;
-            inlier_mask[i] = (rel_err <= 0.25) ? 1 : 0;
-            if (inlier_mask[i] != 0) {
-                ++new_inliers;
-                sq_err_sum += err * err;
-            }
-        }
-        out.num_inliers = new_inliers;
-        if (new_inliers > 0) {
-            out.rmse_height_px = std::sqrt(sq_err_sum / static_cast<double>(new_inliers));
-        }
+    if (!latest_pass.has_value() || latest_pass->num_inliers < MIN_CALIBRATION_INLIERS) {
+        return std::unexpected(std::format(
+            "Insufficient regression inliers ({} / {} detections) to solve camera geometry.",
+            latest_pass.has_value() ? latest_pass->num_inliers : size_t{0},
+            samples.size()
+        ));
     }
 
     // Horizon row is where cone pixel height vanishes:
     // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}}\cos\theta = \frac{H_{\text{cone}}}{k} $$
-    out.slope_dh_dv = slope_k;
-    out.horizon_y_px = -intercept_c / slope_k;
-    out.z_cos_pitch = SMALL_CONE_HEIGHT / slope_k;
-
-    return out;
+    return ComputedCameraMetrics{
+        .width_px = width_px,
+        .height_px = height_px,
+        .fps = fps,
+        .cx_px = 0.5 * static_cast<double>(width_px),
+        .cy_px = 0.5 * static_cast<double>(height_px),
+        .slope_dh_dv = latest_pass->slope_k,
+        .horizon_y_px = -latest_pass->intercept_c / latest_pass->slope_k,
+        .rmse_height_px = latest_pass->rmse_height_px,
+        .z_cos_pitch = SMALL_CONE_HEIGHT / latest_pass->slope_k,
+        .num_inliers = latest_pass->num_inliers
+    };
 }
 
 // Evaluates focal length, vertical FOV, pitch angle, and camera height for a given HFOV:
@@ -242,21 +286,19 @@ int main(int argc, char** argv) {
         }
     }
 
-    const ComputedCameraMetrics m = compute_camera_metrics(
-        width_px,
-        height_px,
-        fps,
-        samples
-    );
-
-    if (m.num_inliers < 6) {
-        std::println(
-            stderr,
-            "Insufficient cone detections ({} found) to solve camera geometry.",
-            samples.size()
+    const std::expected<ComputedCameraMetrics, std::string> expected_metrics =
+        compute_camera_metrics(
+            width_px,
+            height_px,
+            fps,
+            samples
         );
+
+    if (!expected_metrics.has_value()) {
+        std::println(stderr, "{}", expected_metrics.error());
         return 1;
     }
+    const ComputedCameraMetrics& m = *expected_metrics;
 
     std::println("\n=== Programmatically Computed Values ===");
     std::println("Video Stream:");

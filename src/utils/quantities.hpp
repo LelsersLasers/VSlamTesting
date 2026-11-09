@@ -50,10 +50,10 @@ inline constexpr auto vel2d          = fromSI<Velocity2d>;
 inline constexpr auto cov2d          = fromSI<Covariance2d>;
 inline constexpr auto pos3d          = fromSI<Position3d>;
 
-// Extracts the numerical representation in coherent SI units ($\theta_{\text{rad}} = \theta_{\text{deg}} \frac{\pi}{180}$ for DegAngle).
+// Extracts the numerical representation in coherent SI units ($\theta_{\text{rad}} = \theta_{\text{deg}} \frac{\pi}{180}$ for angular quantities).
 template <mp_units::Quantity Q>
 [[nodiscard]] constexpr auto siValue(const Q& q) {
-    if constexpr (std::same_as<std::remove_cvref_t<Q>, DegAngle>) {
+    if constexpr (std::convertible_to<std::remove_cvref_t<Q>, Angle>) {
         return q.numerical_value_in(mp_units::si::radian);
     } else {
         return q.numerical_value_in(Q::unit);

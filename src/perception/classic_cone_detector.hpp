@@ -20,6 +20,21 @@ struct ClassicConeDetectorConfig {
     float max_aspect_ratio{2.80f};
     float min_fill_ratio{0.28f};
     float max_fill_ratio{0.85f};
+
+    int32_t min_stripe_vertical_overlap_px{-4};
+    int32_t min_stripe_gap_allowance_px{14};
+    float stripe_gap_height_scale{1.8f};
+    int32_t stripe_center_dx_margin_px{4};
+
+    float reference_frame_height_px{1080.0f};
+    float min_expected_height_base_px{7.0f};
+    float min_expected_height_slope_px{45.0f};
+    float max_expected_height_base_px{28.0f};
+    float max_expected_height_slope_px{250.0f};
+    float big_orange_height_base_px{16.0f};
+    float big_orange_height_slope_px{135.0f};
+    float confidence_fill_scale{1.4f};
+    float max_confidence{0.99f};
 };
 
 // Classical computer-vision cone detector using HSV segmentation and stripe-bridging geometry.

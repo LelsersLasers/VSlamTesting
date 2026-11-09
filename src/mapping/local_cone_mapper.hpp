@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,8 @@ struct UncertaintyConfig {
     double min_pixel_sigma_u_px{2.0};
     double min_pixel_sigma_v_px{2.5};
     double bbox_fraction_sigma{0.08};
+    double min_confidence_for_scaling{0.25};
+    double covariance_regularization_m2{1.0e-4};
     utils::Angle dynamic_pitch_sigma{utils::degAngle(0.5)};
     utils::Angle dynamic_roll_sigma{utils::degAngle(0.5)};
     utils::Length max_range{utils::length(60.0)};
@@ -69,10 +72,10 @@ public:
         const std::vector<perception::ConeDetection>& detections
     ) const;
 
-    // Back-projects a 2D ground position ($Z_v = 0$) into image pixel coordinates $(u, v)$.
-    [[nodiscard]] bool project_ground_to_pixel(
-        const utils::Position2d& ground_pos,
-        cv::Point2f& out_uv
+    // Back-projects a 2D ground position ($Z_v = 0$) into image pixel coordinates $(u, v)$,
+    // returning std::nullopt if the point lies behind the camera optical plane.
+    [[nodiscard]] std::optional<cv::Point2f> project_ground_to_pixel(
+        const utils::Position2d& ground_pos
     ) const noexcept;
 
 private:

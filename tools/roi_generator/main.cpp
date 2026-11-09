@@ -4,8 +4,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <print>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <GLFW/glfw3.h>
@@ -40,14 +42,14 @@ static void print_points_to_terminal(const std::vector<cv::Point>& points) {
     std::println("");
 }
 
-// Removes the polygon vertex minimizing squared Euclidean distance to click_pt:
+// Returns a new vertex list with the polygon vertex nearest to click_pt removed:
 // $$ i^* = \arg\min_i \left((x_i - x_c)^2 + (y_i - y_c)^2\right) $$
-static void remove_nearest_point(
-    std::vector<cv::Point>& points,
+[[nodiscard]] static std::vector<cv::Point> without_nearest_point(
+    const std::vector<cv::Point>& points,
     cv::Point click_pt
 ) {
     if (points.empty()) {
-        return;
+        return {};
     }
 
     size_t best_idx = 0;
@@ -63,7 +65,14 @@ static void remove_nearest_point(
         }
     }
 
-    points.erase(points.begin() + static_cast<ptrdiff_t>(best_idx));
+    std::vector<cv::Point> updated;
+    updated.reserve(points.size() - 1);
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (i != best_idx) {
+            updated.push_back(points[i]);
+        }
+    }
+    return updated;
 }
 
 // Renders the current polygon overlay and vertex handles onto a copy of base_bgr.
@@ -177,7 +186,7 @@ static void handle_canvas_clicks(
         state.dirty_render = true;
         print_points_to_terminal(state.points);
     } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        remove_nearest_point(
+        state.points = without_nearest_point(
             state.points,
             cv::Point(px_x, px_y)
         );
@@ -287,13 +296,16 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
 }
 
 // Seeks the video capture to frame_index and decodes a single BGR frame.
-static bool load_frame_at_index(
+[[nodiscard]] static std::optional<cv::Mat> load_frame_at_index(
     cv::VideoCapture& cap,
-    int32_t frame_index,
-    cv::Mat& out_frame
+    int32_t frame_index
 ) {
     cap.set(cv::CAP_PROP_POS_FRAMES, static_cast<double>(frame_index));
-    return cap.read(out_frame) && !out_frame.empty();
+    cv::Mat frame;
+    if (!cap.read(frame) || frame.empty()) {
+        return std::nullopt;
+    }
+    return frame;
 }
 
 int32_t main(int32_t argc, char** argv) {
@@ -336,11 +348,9 @@ int32_t main(int32_t argc, char** argv) {
 
         const bool frame_changed = draw_workspace(state, tex);
         if (frame_changed) {
-            load_frame_at_index(
-                cap,
-                state.frame_index,
-                current_frame
-            );
+            if (std::optional<cv::Mat> loaded = load_frame_at_index(cap, state.frame_index)) {
+                current_frame = std::move(*loaded);
+            }
         }
 
         ui::present_frame(window);

@@ -33,13 +33,14 @@ public:
     [[nodiscard]] const char* name() const noexcept override;
 
 private:
-    // Resizes frame_bgr into a padded square letterbox and fills the NCHW float tensor.
-    void preprocess_letterbox(
-        const cv::Mat& frame_bgr,
-        float& out_scale,
-        int32_t& out_pad_x,
-        int32_t& out_pad_y
-    );
+    struct LetterboxTransform {
+        float scale{1.0f};
+        int32_t pad_x{0};
+        int32_t pad_y{0};
+    };
+
+    // Resizes frame_bgr into a padded square letterbox, fills the NCHW float tensor, and returns the letterbox transform.
+    [[nodiscard]] LetterboxTransform preprocess_letterbox(const cv::Mat& frame_bgr);
 
     YoloConeDetectorConfig config;
     Ort::Env env;

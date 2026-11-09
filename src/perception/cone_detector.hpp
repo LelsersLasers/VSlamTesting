@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -29,14 +30,14 @@ struct RgbColor {
 struct ConeDetection {
     utils::DetectionId id{};
     cv::Rect bbox{};
-    cv::Point2f base_uv{0.0f, 0.0f};
+    std::optional<cv::Point2f> base_uv{};
     ConeColor color{ConeColor::Unknown};
     float confidence{0.0f};
 
     // Returns the bottom-center pixel $\mathbf{p}_b = (u_b, v_b)$ for ground-plane projection.
     [[nodiscard]] cv::Point2f base_center() const noexcept {
-        if (this->base_uv.x != 0.0f || this->base_uv.y != 0.0f) {
-            return this->base_uv;
+        if (this->base_uv.has_value()) {
+            return *this->base_uv;
         }
         // $$ u_b = x + \frac{w}{2}, \quad v_b = y + h $$
         return cv::Point2f(
@@ -46,11 +47,14 @@ struct ConeDetection {
     }
 };
 
-// Assigns sequential 1-based DetectionIds to a vector of frame detections.
-inline void assign_detection_ids(std::vector<ConeDetection>& detections) noexcept {
+// Returns detections with sequential 1-based DetectionIds assigned.
+[[nodiscard]] inline std::vector<ConeDetection> with_assigned_detection_ids(
+    std::vector<ConeDetection> detections
+) noexcept {
     for (size_t i = 0; i < detections.size(); ++i) {
         detections[i].id = utils::DetectionId{static_cast<uint64_t>(i + 1)};
     }
+    return detections;
 }
 
 // Shared interface implemented by all 2D cone detection backends.
