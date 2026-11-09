@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdint>
+#include <cstddef>
 #include <vector>
 
 #include <Eigen/Core>
@@ -9,8 +9,8 @@ namespace tracking {
 
 // Single matched (row, col) assignment produced by the Hungarian algorithm.
 struct AssignmentPair {
-    int32_t row{-1};
-    int32_t col{-1};
+    size_t row{0};
+    size_t col{0};
     double cost{0.0};
 };
 

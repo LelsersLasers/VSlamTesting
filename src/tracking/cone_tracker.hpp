@@ -36,20 +36,32 @@ struct ConeTrackerConfig {
     double mahalanobis_gate{3.5};
     utils::Length max_association_distance{utils::length(3.2)};
     double ambiguous_mahalanobis_margin{0.60};
+    utils::Length min_ambiguous_observation_separation{utils::length(0.15)};
+
     double unknown_color_penalty{0.35};
     double orange_variant_penalty{0.20};
+    double low_confidence_color_mismatch_penalty{2.0};
+    float confident_color_threshold{0.50f};
+    double min_color_evidence_weight{0.10};
+    double tentative_state_cost_bias{0.12};
+    double lost_state_cost_bias{0.25};
 
     uint32_t min_hits_to_confirm{3};
     uint32_t max_tentative_misses{1};
     uint32_t misses_to_lost{2};
     uint32_t max_lost_misses{6};
+    uint32_t max_out_of_fov_misses{2};
 
     utils::Speed default_ego_forward_speed{utils::speed(5.0)};
     utils::Speed initial_velocity_sigma{utils::speed(6.0)};
     double longitudinal_accel_sigma_mps2{8.0};
     double lateral_accel_sigma_mps2{8.0};
     double yaw_accel_sigma_rads2{2.5};
+    double position_process_variance_floor_m2{1.0e-3};
     double coasting_velocity_damping{0.92};
+
+    utils::Duration min_prediction_dt{utils::duration(1.0e-3)};
+    utils::Duration max_prediction_dt{utils::duration(0.5)};
 
     utils::Length fov_min_x_margin{utils::length(0.25)};
     utils::Angle fov_half_angle_margin{utils::degAngle(6.0)};
@@ -63,11 +75,13 @@ struct ConeTrack {
 
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
     utils::Velocity2d velocity{utils::vel2d(0.0, 0.0)};
-    utils::Covariance2d covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
     Eigen::Matrix4d state_covariance{Eigen::Matrix4d::Identity()};
 
     utils::Position2d predicted_position{utils::pos2d(0.0, 0.0)};
     std::optional<utils::Position2d> prev_matched_position{};
+
+    mapping::LocalConeObservation latest_observation{};
+    std::optional<mapping::LocalConeObservation> prev_matched_observation{};
 
     perception::ConeColor color{perception::ConeColor::Unknown};
     std::array<double, 4> color_evidence{0.0, 0.0, 0.0, 0.0};
@@ -83,6 +97,11 @@ struct ConeTrack {
     uint32_t missed_frames{0};
     uint64_t created_frame{0};
     uint64_t last_seen_frame{0};
+
+    // Extracts the marginal 2x2 position covariance from the 4D state covariance matrix.
+    [[nodiscard]] utils::Covariance2d position_covariance() const noexcept {
+        return utils::cov2d(this->state_covariance.topLeftCorner<2, 2>());
+    }
 };
 
 // Diagnostic record linking a single current-frame observation to its association outcome.
