@@ -37,7 +37,8 @@ public:
     void update_frames(
         const cv::Mat& original_bgr,
         const cv::Mat& masked_bgr,
-        const cv::Mat& detections_bgr
+        const cv::Mat& detections_bgr,
+        double compute_ms
     );
 
     // Returns the index of the currently selected cone detector from the UI radio buttons.
@@ -62,6 +63,7 @@ private:
 
     std::atomic<bool> running{true};
     std::atomic<size_t> detector_index{0};
+    std::atomic<double> latest_compute_ms{0.0};
     std::mutex frame_mutex;
     cv::Mat latest_original_rgba;
     cv::Mat latest_masked_rgba;

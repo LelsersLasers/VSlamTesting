@@ -68,6 +68,9 @@ int main(int argc, char** argv) {
 
     // Process video frames in real time until EOF or the user closes the UI window.
     while (viewer.is_running() && cap.read(frame)) {
+        // Measure perception compute time (ROI masking + cone detection).
+        const auto compute_start = std::chrono::steady_clock::now();
+
         // Mask out skybox above horizon_y and the ego-vehicle polygon.
         const cv::Mat masked_frame = roi_mask.apply(frame);
 
@@ -79,17 +82,22 @@ int main(int argc, char** argv) {
         const std::vector<perception::ConeDetection> cones =
             detectors[det_idx]->detect(masked_frame);
 
+        const auto compute_end = std::chrono::steady_clock::now();
+        const double compute_ms =
+            std::chrono::duration<double, std::milli>(compute_end - compute_start).count();
+
         // Draw detected cone bounding boxes, ground contact keypoints, and labels.
         const cv::Mat detections_frame = perception::draw_cone_detections(
             masked_frame,
             cones
         );
 
-        // Publish raw, masked, and annotated frames to the UI thread.
+        // Publish raw, masked, and annotated frames along with compute time to the UI thread.
         viewer.update_frames(
             frame,
             masked_frame,
-            detections_frame
+            detections_frame,
+            compute_ms
         );
 
         // Sleep until the next scheduled frame timestamp to maintain real-time cadence.

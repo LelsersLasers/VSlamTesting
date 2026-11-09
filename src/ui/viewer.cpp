@@ -166,7 +166,8 @@ static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
-    std::atomic<size_t>& detector_index
+    std::atomic<size_t>& detector_index,
+    double compute_ms
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -192,6 +193,8 @@ static void draw_workspace(
         if (ImGui::RadioButton("Classic CV (HSV + Stripe Pairing)", active_idx == 1)) {
             detector_index.store(1, std::memory_order_relaxed);
         }
+        ImGui::SameLine(0.0f, 24.0f);
+        ImGui::Text("Compute Time: %.3f ms", compute_ms);
         ImGui::Separator();
 
         // Split workspace into a top two-column row and a bottom detections panel.
@@ -267,11 +270,15 @@ Viewer::~Viewer() {
 void Viewer::update_frames(
     const cv::Mat& original_bgr,
     const cv::Mat& masked_bgr,
-    const cv::Mat& detections_bgr
+    const cv::Mat& detections_bgr,
+    double compute_ms
 ) {
     if (original_bgr.empty() || masked_bgr.empty() || detections_bgr.empty()) {
         return;
     }
+
+    // Store latest per-frame perception compute latency in milliseconds.
+    this->latest_compute_ms.store(compute_ms, std::memory_order_relaxed);
 
     // Convert BGR frames to RGBA outside the mutex lock.
     cv::Mat original_rgba;
@@ -357,7 +364,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
             original_tex,
             masked_tex,
             detections_tex,
-            this->detector_index
+            this->detector_index,
+            this->latest_compute_ms.load(std::memory_order_relaxed)
         );
         present_frame(window);
     }
