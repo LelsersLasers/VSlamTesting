@@ -2,27 +2,26 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
-#include <yaml-cpp/yaml.h>
 
 namespace mapping {
 
-// Builds the 3x3 rotation matrix from OpenCV optical axes to ISO 8855 vehicle axes.
+// Builds the 3x3 rotation matrix from OpenCV optical axes to ISO 8855 vehicle axes:
+// $$ R_{\text{veh}\leftarrow\text{cam}} = R_z(\psi)\, R_y(\theta)\, R_x(\phi)\, R_{\text{base}}, \quad R_{\text{base}} = \begin{bmatrix} 0 & 0 & 1 \\ -1 & 0 & 0 \\ 0 & -1 & 0 \end{bmatrix} $$
 static Eigen::Matrix3d build_camera_to_vehicle_rotation(
     utils::Angle roll,
     utils::Angle pitch,
     utils::Angle yaw
 ) {
-    // Base axis permutation mapping (X_v, Y_v, Z_v) = (Z_c, -X_c, -Y_c).
+    // Base axis permutation mapping $(X_v, Y_v, Z_v) = (Z_c, -X_c, -Y_c)$.
     Eigen::Matrix3d r_base;
     r_base <<  0.0,  0.0, 1.0,
               -1.0,  0.0, 0.0,
                0.0, -1.0, 0.0;
 
-    // Apply camera mount roll (about +X_v), downward pitch (about +Y_v), and yaw (about +Z_v).
+    // Apply camera mount roll (about $+X_v$), downward pitch (about $+Y_v$), and yaw (about $+Z_v$).
     const Eigen::Matrix3d r_mount = (
         Eigen::AngleAxisd(utils::siValue(yaw), Eigen::Vector3d::UnitZ()) *
         Eigen::AngleAxisd(utils::siValue(pitch), Eigen::Vector3d::UnitY()) *
@@ -32,13 +31,14 @@ static Eigen::Matrix3d build_camera_to_vehicle_rotation(
     return r_mount * r_base;
 }
 
-// Intersects the camera ray through (u_px, v_px) with the flat vehicle ground plane Z_v = 0.
+// Intersects the camera ray through $(u, v)$ with the flat vehicle ground plane $Z_v = 0$:
+// $$ \mathbf{r}_c = \begin{bmatrix} (u - c_x)/f_x \\ (v - c_y)/f_y \\ 1 \end{bmatrix}, \quad \mathbf{r}_v = R_{\text{veh}\leftarrow\text{cam}}\, \mathbf{r}_c, \quad \mathbf{p}_g = \begin{bmatrix} X_{\text{cam}} \\ Y_{\text{cam}} \end{bmatrix} - \frac{Z_{\text{cam}}}{r_{v,z}} \begin{bmatrix} r_{v,x} \\ r_{v,y} \end{bmatrix} $$
 static bool project_pixel_to_ground(
     double u_px,
     double v_px,
-    utils::Angle roll,
-    utils::Angle pitch,
+    const Eigen::Matrix3d& r_veh_from_cam,
     const CameraCalibration& calibration,
+    Eigen::Vector3d& out_ray_veh,
     utils::Position2d& out_position
 ) {
     // Back-project pixel coordinates into a normalized optical ray in the camera frame.
@@ -49,29 +49,24 @@ static bool project_pixel_to_ground(
     );
 
     // Rotate the optical ray into the ISO 8855 vehicle frame.
-    const Eigen::Matrix3d r_veh_from_cam = build_camera_to_vehicle_rotation(
-        roll,
-        pitch,
-        calibration.yaw
-    );
-    const Eigen::Vector3d ray_veh = r_veh_from_cam * ray_cam;
+    out_ray_veh = r_veh_from_cam * ray_cam;
 
-    // Reject rays pointing at or above the horizon (non-negative Z_v component).
-    if (ray_veh.z() >= -1.0e-4) {
+    // Reject rays pointing at or above the horizon (non-negative $Z_v$ component).
+    if (out_ray_veh.z() >= -1.0e-4) {
         return false;
     }
 
-    // Intersect ray with the ground plane Z_v = 0 using mp-units Length quantities.
+    // Intersect ray with the ground plane $Z_v = 0$ using mp-units Length quantities.
     const utils::Length cam_x = utils::x(calibration.position);
     const utils::Length cam_y = utils::y(calibration.position);
     const utils::Length cam_z = utils::z(calibration.position);
-    const double ray_scale = -1.0 / ray_veh.z();
+    const double ray_scale = -1.0 / out_ray_veh.z();
 
-    const utils::Length ground_x = cam_x + cam_z * (ray_scale * ray_veh.x());
-    const utils::Length ground_y = cam_y + cam_z * (ray_scale * ray_veh.y());
+    const utils::Length ground_x = cam_x + cam_z * (ray_scale * out_ray_veh.x());
+    const utils::Length ground_y = cam_y + cam_z * (ray_scale * out_ray_veh.y());
 
-    // Reject intersections behind the camera.
-    if (ground_x <= utils::length(0.0)) {
+    // Reject intersections behind the camera mount position along $+X_v$.
+    if (ground_x <= cam_x) {
         return false;
     }
 
@@ -79,128 +74,66 @@ static bool project_pixel_to_ground(
     return true;
 }
 
-// Propagates pixel and chassis angle uncertainties into a 2x2 ground covariance matrix.
+// Evaluates the quotient-rule partial derivative of ground position $\mathbf{p}_g$ with respect to a ray derivative $\mathbf{r}'_v$:
+// $$ \frac{\partial \mathbf{p}_g}{\partial q} = -\frac{Z_{\text{cam}}}{r_{v,z}^2} \begin{bmatrix} r'_{v,x}\, r_{v,z} - r_{v,x}\, r'_{v,z} \\ r'_{v,y}\, r_{v,z} - r_{v,y}\, r'_{v,z} \end{bmatrix} $$
+static Eigen::Vector2d ground_jacobian_column(
+    const Eigen::Vector3d& ray_veh,
+    const Eigen::Vector3d& d_ray_veh,
+    double cam_z_m
+) {
+    const double scale = -cam_z_m / (ray_veh.z() * ray_veh.z());
+    return Eigen::Vector2d(
+        scale * (d_ray_veh.x() * ray_veh.z() - ray_veh.x() * d_ray_veh.z()),
+        scale * (d_ray_veh.y() * ray_veh.z() - ray_veh.y() * d_ray_veh.z())
+    );
+}
+
+// Propagates pixel $(u, v)$ and dynamic vehicle chassis $(\delta\theta, \delta\phi)$ uncertainties into a $2 \times 2$ ground covariance:
+// $$ \Sigma_g = J\, \text{diag}(\sigma_u^2, \sigma_v^2, \sigma_\theta^2, \sigma_\phi^2)\, J^\top + \epsilon I_2 $$
 static utils::Covariance2d compute_ground_covariance(
-    double u_px,
-    double v_px,
+    const Eigen::Vector3d& ray_veh,
     double sigma_u_px,
     double sigma_v_px,
+    const Eigen::Matrix3d& r_veh_from_cam,
     const CameraCalibration& calibration,
     const UncertaintyConfig& uncertainty_config
 ) {
-    // Perturbation step sizes for central-difference Jacobian evaluation.
-    constexpr double delta_px = 0.5;
-    const utils::Angle delta_ang = utils::degAngle(0.05);
-    const double delta_ang_rad = utils::siValue(delta_ang);
+    const double cam_z_m = utils::siValue(utils::z(calibration.position));
 
-    Eigen::Matrix<double, 2, 4> jacobian = Eigen::Matrix<double, 2, 4>::Zero();
-    utils::Position2d pos_plus = utils::pos2d(0.0, 0.0);
-    utils::Position2d pos_minus = utils::pos2d(0.0, 0.0);
+    // Ray partial derivatives with respect to pixel coordinates $(u, v)$:
+    // $$ \frac{\partial \mathbf{r}_v}{\partial u} = \frac{1}{f_x} R_{\text{veh}\leftarrow\text{cam}}(:, 0), \quad \frac{\partial \mathbf{r}_v}{\partial v} = \frac{1}{f_y} R_{\text{veh}\leftarrow\text{cam}}(:, 1) $$
+    const Eigen::Vector3d d_ray_du = r_veh_from_cam.col(0) / calibration.fx_px;
+    const Eigen::Vector3d d_ray_dv = r_veh_from_cam.col(1) / calibration.fy_px;
 
-    // Column 0: partial derivative with respect to horizontal pixel u_b.
-    if (project_pixel_to_ground(
-            u_px + delta_px,
-            v_px,
-            calibration.roll,
-            calibration.pitch,
-            calibration,
-            pos_plus
-        ) &&
-        project_pixel_to_ground(
-            u_px - delta_px,
-            v_px,
-            calibration.roll,
-            calibration.pitch,
-            calibration,
-            pos_minus
-        )) {
-        jacobian.col(0) =
-            (utils::siValue(pos_plus) - utils::siValue(pos_minus)) / (2.0 * delta_px);
-    }
+    // Ray partial derivatives with respect to vehicle-frame dynamic pitch $\delta\theta$ (about $+Y_v$) and roll $\delta\phi$ (about $+X_v$):
+    // $$ \frac{\partial \mathbf{r}_v}{\partial \theta} = \mathbf{e}_y \times \mathbf{r}_v = \begin{bmatrix} r_{v,z} \\ 0 \\ -r_{v,x} \end{bmatrix}, \quad \frac{\partial \mathbf{r}_v}{\partial \phi} = \mathbf{e}_x \times \mathbf{r}_v = \begin{bmatrix} 0 \\ -r_{v,z} \\ r_{v,y} \end{bmatrix} $$
+    const Eigen::Vector3d d_ray_dpitch(ray_veh.z(), 0.0, -ray_veh.x());
+    const Eigen::Vector3d d_ray_droll(0.0, -ray_veh.z(), ray_veh.y());
 
-    // Column 1: partial derivative with respect to vertical pixel v_b.
-    if (project_pixel_to_ground(
-            u_px,
-            v_px + delta_px,
-            calibration.roll,
-            calibration.pitch,
-            calibration,
-            pos_plus
-        ) &&
-        project_pixel_to_ground(
-            u_px,
-            v_px - delta_px,
-            calibration.roll,
-            calibration.pitch,
-            calibration,
-            pos_minus
-        )) {
-        jacobian.col(1) =
-            (utils::siValue(pos_plus) - utils::siValue(pos_minus)) / (2.0 * delta_px);
-    }
+    Eigen::Matrix<double, 2, 4> jacobian;
+    jacobian.col(0) = ground_jacobian_column(ray_veh, d_ray_du, cam_z_m);
+    jacobian.col(1) = ground_jacobian_column(ray_veh, d_ray_dv, cam_z_m);
+    jacobian.col(2) = ground_jacobian_column(ray_veh, d_ray_dpitch, cam_z_m);
+    jacobian.col(3) = ground_jacobian_column(ray_veh, d_ray_droll, cam_z_m);
 
-    // Column 2: partial derivative with respect to dynamic pitch angle.
-    if (project_pixel_to_ground(
-            u_px,
-            v_px,
-            calibration.roll,
-            calibration.pitch + delta_ang,
-            calibration,
-            pos_plus
-        ) &&
-        project_pixel_to_ground(
-            u_px,
-            v_px,
-            calibration.roll,
-            calibration.pitch - delta_ang,
-            calibration,
-            pos_minus
-        )) {
-        jacobian.col(2) =
-            (utils::siValue(pos_plus) - utils::siValue(pos_minus)) / (2.0 * delta_ang_rad);
-    }
-
-    // Column 3: partial derivative with respect to dynamic roll angle.
-    if (project_pixel_to_ground(
-            u_px,
-            v_px,
-            calibration.roll + delta_ang,
-            calibration.pitch,
-            calibration,
-            pos_plus
-        ) &&
-        project_pixel_to_ground(
-            u_px,
-            v_px,
-            calibration.roll - delta_ang,
-            calibration.pitch,
-            calibration,
-            pos_minus
-        )) {
-        jacobian.col(3) =
-            (utils::siValue(pos_plus) - utils::siValue(pos_minus)) / (2.0 * delta_ang_rad);
-    }
-
-    // Form the 4x4 diagonal input noise covariance matrix.
     const double sigma_pitch_rad = utils::siValue(uncertainty_config.dynamic_pitch_sigma);
     const double sigma_roll_rad = utils::siValue(uncertainty_config.dynamic_roll_sigma);
-    Eigen::Matrix4d input_cov = Eigen::Matrix4d::Zero();
-    input_cov(0, 0) = sigma_u_px * sigma_u_px;
-    input_cov(1, 1) = sigma_v_px * sigma_v_px;
-    input_cov(2, 2) = sigma_pitch_rad * sigma_pitch_rad;
-    input_cov(3, 3) = sigma_roll_rad * sigma_roll_rad;
+    const Eigen::Vector4d input_var(
+        sigma_u_px * sigma_u_px,
+        sigma_v_px * sigma_v_px,
+        sigma_pitch_rad * sigma_pitch_rad,
+        sigma_roll_rad * sigma_roll_rad
+    );
 
-    // Propagate J * Sigma_q * J^T and add a small regularization floor for numerical stability.
-    Eigen::Matrix2d cov_m2 = (jacobian * input_cov * jacobian.transpose()).eval();
-    cov_m2(0, 0) = std::max(cov_m2(0, 0), 1.0e-4);
-    cov_m2(1, 1) = std::max(cov_m2(1, 1), 1.0e-4);
+    // Propagate $J \Sigma_q J^\top$ and add Tikhonov diagonal regularization $\epsilon I_2$ ($\epsilon = 10^{-4}\text{ m}^2$).
+    Eigen::Matrix2d cov_m2 =
+        (jacobian * input_var.asDiagonal() * jacobian.transpose()).eval();
+    cov_m2.diagonal().array() += 1.0e-4;
 
     return utils::cov2d(cov_m2);
 }
 
-CameraCalibration load_camera_calibration(const std::string& yaml_path) {
-    // Parse intrinsics and extrinsics nodes from the camera configuration YAML file.
-    const YAML::Node root = YAML::LoadFile(yaml_path);
+CameraCalibration load_camera_calibration(const YAML::Node& root) {
     const YAML::Node intr = root["intrinsics"];
     const YAML::Node extr = root["extrinsics"];
 
@@ -224,12 +157,23 @@ CameraCalibration load_camera_calibration(const std::string& yaml_path) {
     return cal;
 }
 
+CameraCalibration load_camera_calibration(const std::string& yaml_path) {
+    return load_camera_calibration(YAML::LoadFile(yaml_path));
+}
+
 LocalConeMapper::LocalConeMapper(
     const CameraCalibration& calibration,
     const UncertaintyConfig& uncertainty_config
 )
     : calibration(calibration),
-      uncertainty_config(uncertainty_config) {}
+      uncertainty_config(uncertainty_config),
+      r_veh_from_cam(
+          build_camera_to_vehicle_rotation(
+              calibration.roll,
+              calibration.pitch,
+              calibration.yaw
+          )
+      ) {}
 
 std::vector<LocalConeObservation> LocalConeMapper::project(
     const std::vector<perception::ConeDetection>& detections
@@ -240,25 +184,27 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
     for (const perception::ConeDetection& det : detections) {
         // Project the bounding-box bottom-center pixel onto the flat ground plane.
         const cv::Point2f base_pt = det.base_center();
+        Eigen::Vector3d ray_veh = Eigen::Vector3d::Zero();
         utils::Position2d ground_pos = utils::pos2d(0.0, 0.0);
         if (!project_pixel_to_ground(
                 static_cast<double>(base_pt.x),
                 static_cast<double>(base_pt.y),
-                this->calibration.roll,
-                this->calibration.pitch,
+                this->r_veh_from_cam,
                 this->calibration,
+                ray_veh,
                 ground_pos
             )) {
             continue;
         }
 
-        // Discard distant outliers beyond the configured maximum range.
+        // Discard distant outliers beyond the configured maximum Euclidean range $\|\mathbf{p}_g\|_2 > r_{\max}$.
         const utils::Length dist = utils::norm(ground_pos);
         if (dist > this->uncertainty_config.max_range) {
             continue;
         }
 
-        // Scale pixel standard deviations inversely with detection confidence.
+        // Scale pixel standard deviations inversely with detection confidence:
+        // $$ \sigma_u = \frac{\max(\sigma_{u,\min},\; \alpha w)}{\sqrt{\max(0.25, c)}}, \quad \sigma_v = \frac{\max(\sigma_{v,\min},\; \alpha h)}{\sqrt{\max(0.25, c)}} $$
         const double conf_scale = 1.0 / std::sqrt(
             std::max(0.25, static_cast<double>(det.confidence))
         );
@@ -271,12 +217,12 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
             this->uncertainty_config.bbox_fraction_sigma * static_cast<double>(det.bbox.height)
         );
 
-        // Compute the 2x2 vehicle-frame position covariance matrix.
+        // Compute the closed-form 2x2 vehicle-frame position covariance matrix.
         const utils::Covariance2d ground_cov = compute_ground_covariance(
-            static_cast<double>(base_pt.x),
-            static_cast<double>(base_pt.y),
+            ray_veh,
             raw_sigma_u * conf_scale,
             raw_sigma_v * conf_scale,
+            this->r_veh_from_cam,
             this->calibration,
             this->uncertainty_config
         );

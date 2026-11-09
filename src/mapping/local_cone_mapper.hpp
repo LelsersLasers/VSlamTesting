@@ -3,6 +3,9 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Core>
+#include <yaml-cpp/yaml.h>
+
 #include "perception/cone_detector.hpp"
 #include "utils/quantities.hpp"
 
@@ -31,7 +34,7 @@ struct UncertaintyConfig {
     utils::Length max_range{utils::length(60.0)};
 };
 
-// Single cone observation in the local vehicle ground frame (Z_v = 0) with 2x2 covariance.
+// Single cone observation in the local vehicle ground frame ($Z_v = 0$) with $2 \times 2$ covariance.
 struct LocalConeObservation {
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
@@ -39,13 +42,16 @@ struct LocalConeObservation {
     float confidence{0.0f};
 };
 
+// Loads camera intrinsics and extrinsics from a parsed YAML root node into mp-units quantities.
+[[nodiscard]] CameraCalibration load_camera_calibration(const YAML::Node& root);
+
 // Loads camera intrinsics and extrinsics from camera_config.yaml into mp-units quantities.
 [[nodiscard]] CameraCalibration load_camera_calibration(const std::string& yaml_path);
 
 // Projects 2D cone detections onto the local vehicle ground plane and computes 2D uncertainty.
 class LocalConeMapper {
 public:
-    // Initializes the mapper with camera calibration and uncertainty noise settings.
+    // Initializes the mapper with camera calibration, precomputed rotation matrix, and noise settings.
     explicit LocalConeMapper(
         const CameraCalibration& calibration,
         const UncertaintyConfig& uncertainty_config = {}
@@ -59,6 +65,7 @@ public:
 private:
     CameraCalibration calibration;
     UncertaintyConfig uncertainty_config;
+    Eigen::Matrix3d r_veh_from_cam{Eigen::Matrix3d::Identity()};
 };
 
 } // namespace mapping
