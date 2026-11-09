@@ -71,8 +71,6 @@
 
 **Done when:** graph optimization reduces observation inconsistency and corrects both vehicle poses and cone locations.
 
-**Done when:** the dashboard stays responsive during full-speed playback and the estimator continuously updates a consistent map.
-
 ## 5. Loop closure and full-lap mapping
 
 - [ ] Generate revisited-place candidates using persistent cone arrangements and color evidence
@@ -114,6 +112,8 @@
 - [ ] Handle temporary tracking loss and attempt relocalization using mapped cones
 - [ ] Avoid presenting stale map poses as if they correspond to the newest video frame
 
+**Done when:** the dashboard stays responsive during full-speed playback and the estimator continuously updates a consistent map.
+
 ## Architectural recommendation
 
 **Keep the SLAM backend generic and independent of perception, UI, and track planning.** The backend should operate on typed state variables and measurement factors; it should not know about OpenCV masks, bounding boxes, ImGui, or cone colors. Colors and detection identity inform frontend association and planning, while geometric observations and uncertainties enter the optimizer as factors.
@@ -142,10 +142,10 @@ public:
 
 ## Explicit uncertainty and observability policy
 
-- [ ] Preserve pixel-space measurement uncertainty (e.g., cone base position, apparent height) and detection quality
-- [ ] Propagate uncertainty through camera/ground-plane projection using Jacobians
-- [ ] Include camera calibration and ground-plane assumption uncertainty where possible
-- [ ] Account for anisotropic depth-vs-lateral uncertainty, especially for distant cones
+- [x] Preserve pixel-space measurement uncertainty (e.g., cone base position, apparent height) and detection quality
+- [x] Propagate uncertainty through camera/ground-plane projection using Jacobians
+- [x] Include camera calibration and ground-plane assumption uncertainty where possible
+- [x] Account for anisotropic depth-vs-lateral uncertainty, especially for distant cones
 - [ ] Distinguish observation covariance from optimized landmark marginal covariance
 - [ ] Avoid treating repeated measurements with shared calibration errors as fully independent
 - [ ] Require enough distinct, well-conditioned landmark correspondences before accepting a pose update
