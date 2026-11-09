@@ -289,6 +289,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
         }
     }
 
+    assign_detection_ids(detections);
     return detections;
 }
 

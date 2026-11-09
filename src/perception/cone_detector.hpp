@@ -5,6 +5,8 @@
 
 #include <opencv2/core.hpp>
 
+#include "utils/ids.hpp"
+
 namespace perception {
 
 // Formula Student cone color classes.
@@ -25,7 +27,8 @@ struct RgbColor {
 
 // Single 2D cone bounding-box detection in image coordinates.
 struct ConeDetection {
-    cv::Rect bbox;
+    utils::DetectionId id{};
+    cv::Rect bbox{};
     cv::Point2f base_uv{0.0f, 0.0f};
     ConeColor color{ConeColor::Unknown};
     float confidence{0.0f};
@@ -42,6 +45,13 @@ struct ConeDetection {
         );
     }
 };
+
+// Assigns sequential 1-based DetectionIds to a vector of frame detections.
+inline void assign_detection_ids(std::vector<ConeDetection>& detections) noexcept {
+    for (size_t i = 0; i < detections.size(); ++i) {
+        detections[i].id = utils::DetectionId{static_cast<uint64_t>(i + 1)};
+    }
+}
 
 // Shared interface implemented by all 2D cone detection backends.
 class IConeDetector {

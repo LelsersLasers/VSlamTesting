@@ -181,7 +181,12 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
     std::vector<LocalConeObservation> observations;
     observations.reserve(detections.size());
 
-    for (const perception::ConeDetection& det : detections) {
+    for (size_t i = 0; i < detections.size(); ++i) {
+        const perception::ConeDetection& det = detections[i];
+        const utils::DetectionId det_id = det.id.is_valid()
+            ? det.id
+            : utils::DetectionId{static_cast<uint64_t>(i + 1)};
+
         // Project the bounding-box bottom-center pixel onto the flat ground plane.
         const cv::Point2f base_pt = det.base_center();
         Eigen::Vector3d ray_veh = Eigen::Vector3d::Zero();
@@ -216,26 +221,61 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
             this->uncertainty_config.min_pixel_sigma_v_px,
             this->uncertainty_config.bbox_fraction_sigma * static_cast<double>(det.bbox.height)
         );
+        const double sigma_u_px = raw_sigma_u * conf_scale;
+        const double sigma_v_px = raw_sigma_v * conf_scale;
 
         // Compute the closed-form 2x2 vehicle-frame position covariance matrix.
         const utils::Covariance2d ground_cov = compute_ground_covariance(
             ray_veh,
-            raw_sigma_u * conf_scale,
-            raw_sigma_v * conf_scale,
+            sigma_u_px,
+            sigma_v_px,
             this->r_veh_from_cam,
             this->calibration,
             this->uncertainty_config
         );
 
         observations.push_back(LocalConeObservation{
+            .detection_id = det_id,
             .position = ground_pos,
             .covariance = ground_cov,
             .color = det.color,
-            .confidence = det.confidence
+            .confidence = det.confidence,
+            .bbox = det.bbox,
+            .base_uv = base_pt,
+            .sigma_u_px = sigma_u_px,
+            .sigma_v_px = sigma_v_px
         });
     }
 
     return observations;
+}
+
+bool LocalConeMapper::project_ground_to_pixel(
+    const utils::Position2d& ground_pos,
+    cv::Point2f& out_uv
+) const noexcept {
+    // Compute 3D displacement vector from camera optical center to ground point $(X_g, Y_g, 0)$:
+    // $$ \mathbf{d}_v = \begin{bmatrix} X_g - X_{\text{cam}} \\ Y_g - Y_{\text{cam}} \\ -Z_{\text{cam}} \end{bmatrix}, \quad \mathbf{d}_c = R_{\text{veh}\leftarrow\text{cam}}^\top\, \mathbf{d}_v $$
+    const Eigen::Vector3d cam_pos_m = utils::siValue(this->calibration.position);
+    const Eigen::Vector2d ground_m = utils::siValue(ground_pos);
+    const Eigen::Vector3d disp_veh(
+        ground_m.x() - cam_pos_m.x(),
+        ground_m.y() - cam_pos_m.y(),
+        -cam_pos_m.z()
+    );
+
+    const Eigen::Vector3d ray_cam = this->r_veh_from_cam.transpose() * disp_veh;
+    if (ray_cam.z() <= 1.0e-4) {
+        return false;
+    }
+
+    const double u_px =
+        this->calibration.fx_px * (ray_cam.x() / ray_cam.z()) + this->calibration.cx_px;
+    const double v_px =
+        this->calibration.fy_px * (ray_cam.y() / ray_cam.z()) + this->calibration.cy_px;
+
+    out_uv = cv::Point2f(static_cast<float>(u_px), static_cast<float>(v_px));
+    return true;
 }
 
 } // namespace mapping

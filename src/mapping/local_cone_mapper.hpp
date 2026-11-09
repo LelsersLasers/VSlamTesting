@@ -7,6 +7,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "perception/cone_detector.hpp"
+#include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
 namespace mapping {
@@ -34,12 +35,18 @@ struct UncertaintyConfig {
     utils::Length max_range{utils::length(60.0)};
 };
 
-// Single cone observation in the local vehicle ground frame ($Z_v = 0$) with $2 \times 2$ covariance.
+// Single cone observation in the local vehicle ground frame ($Z_v = 0$) with $2 \times 2$ covariance
+// and preserved camera-frame pixel measurements.
 struct LocalConeObservation {
+    utils::DetectionId detection_id{};
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
     perception::ConeColor color{perception::ConeColor::Unknown};
     float confidence{0.0f};
+    cv::Rect bbox{};
+    cv::Point2f base_uv{0.0f, 0.0f};
+    double sigma_u_px{0.0};
+    double sigma_v_px{0.0};
 };
 
 // Loads camera intrinsics and extrinsics from a parsed YAML root node into mp-units quantities.
@@ -61,6 +68,12 @@ public:
     [[nodiscard]] std::vector<LocalConeObservation> project(
         const std::vector<perception::ConeDetection>& detections
     ) const;
+
+    // Back-projects a 2D ground position ($Z_v = 0$) into image pixel coordinates $(u, v)$.
+    [[nodiscard]] bool project_ground_to_pixel(
+        const utils::Position2d& ground_pos,
+        cv::Point2f& out_uv
+    ) const noexcept;
 
 private:
     CameraCalibration calibration;

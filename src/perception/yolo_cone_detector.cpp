@@ -302,6 +302,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         detections.push_back(candidates[idx]);
     }
 
+    assign_detection_ids(detections);
     return detections;
 }
 
