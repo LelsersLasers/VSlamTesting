@@ -43,17 +43,17 @@ static void draw_frame_panel(
     ImGui::EndChild();
 }
 
-// Builds the full-window 2x2 ImGui workspace with playback controls, detector selector, and four panels.
+// Builds the full-window 2x2 ImGui workspace with playback controls, detector selector,
+// tracking diagnostics, and four visualization panels.
 static void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
-    const std::vector<mapping::LocalConeObservation>& local_cones,
+    const VisionSnapshot& snapshot,
     const std::vector<std::string>& detector_names,
     const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
-    std::atomic<size_t>& detector_index,
-    double compute_ms
+    std::atomic<size_t>& detector_index
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -87,8 +87,18 @@ static void draw_workspace(
                 detector_index.store(i, std::memory_order_relaxed);
             }
         }
-        ImGui::SameLine(0.0f, 24.0f);
-        ImGui::Text("Compute Time: %.3f ms", compute_ms);
+        ImGui::SameLine(0.0f, 20.0f);
+        const tracking::TrackingDiagnostics& diag = snapshot.diagnostics;
+        ImGui::Text(
+            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Compute: %.2f ms",
+            static_cast<unsigned long long>(snapshot.frame_index),
+            diag.confirmed_tracks,
+            diag.tentative_tracks,
+            diag.coasting_count,
+            diag.matched_count,
+            diag.ambiguous_count,
+            snapshot.compute_ms
+        );
         ImGui::Separator();
 
         // Split workspace into a symmetric 2x2 grid.
@@ -113,18 +123,19 @@ static void draw_workspace(
             ImVec2(0.0f, row_height)
         );
 
-        // Bottom row: 3. Cone Detections (left) and 4. Local Cone Map (right).
+        // Bottom row: 3. Cone Detections & Tracking (left) and 4. Local Tracked Cone Map (right).
         draw_frame_panel(
             "DetectionsFramePanel",
-            "3. Cone Detections (Bounding Boxes + Ground Base Keypoints)",
+            "3. Cone Detections & Temporal Tracking (Track IDs + Innovation + Ambiguity)",
             detections_tex,
             ImVec2(col_width, 0.0f)
         );
         ImGui::SameLine();
         draw_local_map_panel(
             "LocalMapPanel",
-            "4. Local Cone Map (Top-Down 2D + Uncertainty)",
-            local_cones,
+            "4. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
+            snapshot.tracks,
+            snapshot.associations,
             calibration,
             ImVec2(0.0f, 0.0f)
         );
@@ -157,32 +168,21 @@ Viewer::~Viewer() {
     this->stop();
 }
 
-void Viewer::update_frames(
-    const cv::Mat& original_bgr,
-    const cv::Mat& masked_bgr,
-    const cv::Mat& detections_bgr,
-    const std::vector<mapping::LocalConeObservation>& local_cones,
-    double compute_ms
-) {
-    if (original_bgr.empty() || masked_bgr.empty() || detections_bgr.empty()) {
+void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
+    if (snapshot.original_bgr.empty() ||
+        snapshot.masked_bgr.empty() ||
+        snapshot.detections_bgr.empty()) {
         return;
     }
 
-    // Store latest per-frame perception compute latency in milliseconds.
-    this->latest_compute_ms.store(compute_ms, std::memory_order_relaxed);
+    // Clone BGR Mats outside the lock so the pipeline thread can reuse its working buffers.
+    snapshot.original_bgr = snapshot.original_bgr.clone();
+    snapshot.masked_bgr = snapshot.masked_bgr.clone();
+    snapshot.detections_bgr = snapshot.detections_bgr.clone();
 
-    // Clone BGR frames outside the lock so the pipeline thread can mutate its working Mats.
-    cv::Mat original_copy = original_bgr.clone();
-    cv::Mat masked_copy = masked_bgr.clone();
-    cv::Mat detections_copy = detections_bgr.clone();
-
-    // Swap latest BGR frame buffers and local cone observations under lock.
-    std::scoped_lock lock(this->frame_mutex);
-    this->latest_original_bgr = std::move(original_copy);
-    this->latest_masked_bgr = std::move(masked_copy);
-    this->latest_detections_bgr = std::move(detections_copy);
-    this->latest_local_cones = local_cones;
-    ++this->frame_sequence;
+    std::scoped_lock lock(this->snapshot_mutex);
+    snapshot.sequence = this->latest_snapshot.sequence + 1;
+    this->latest_snapshot = std::move(snapshot);
 }
 
 size_t Viewer::active_detector_index() const noexcept {
@@ -205,33 +205,29 @@ void Viewer::stop() {
     }
 }
 
-void Viewer::sync_frame_textures(
+void Viewer::sync_snapshot(
     FrameTexture& original_tex,
     FrameTexture& masked_tex,
     FrameTexture& detections_tex,
-    std::vector<mapping::LocalConeObservation>& local_cones
+    VisionSnapshot& active_snapshot
 ) {
-    cv::Mat local_original_bgr;
-    cv::Mat local_masked_bgr;
-    cv::Mat local_detections_bgr;
     {
-        // Copy shallow cv::Mat headers and local cones under lock when sequence advances.
-        std::scoped_lock lock(this->frame_mutex);
-        if (this->frame_sequence == original_tex.sequence || this->latest_original_bgr.empty()) {
+        // Copy snapshot metadata, tracks, and shallow cv::Mat headers under lock when sequence advances.
+        std::scoped_lock lock(this->snapshot_mutex);
+        if (this->latest_snapshot.sequence == active_snapshot.sequence ||
+            this->latest_snapshot.original_bgr.empty()) {
             return;
         }
-        local_original_bgr = this->latest_original_bgr;
-        local_masked_bgr = this->latest_masked_bgr;
-        local_detections_bgr = this->latest_detections_bgr;
-        local_cones = this->latest_local_cones;
-        original_tex.sequence = this->frame_sequence;
-        masked_tex.sequence = this->frame_sequence;
-        detections_tex.sequence = this->frame_sequence;
+        active_snapshot = this->latest_snapshot;
+        original_tex.sequence = active_snapshot.sequence;
+        masked_tex.sequence = active_snapshot.sequence;
+        detections_tex.sequence = active_snapshot.sequence;
     }
+
     // Upload BGR pixel data directly to GPU textures after releasing the mutex.
-    upload_bgr_to_texture(original_tex, local_original_bgr);
-    upload_bgr_to_texture(masked_tex, local_masked_bgr);
-    upload_bgr_to_texture(detections_tex, local_detections_bgr);
+    upload_bgr_to_texture(original_tex, active_snapshot.original_bgr);
+    upload_bgr_to_texture(masked_tex, active_snapshot.masked_bgr);
+    upload_bgr_to_texture(detections_tex, active_snapshot.detections_bgr);
 }
 
 void Viewer::render_loop(std::stop_token stop_token) {
@@ -246,27 +242,26 @@ void Viewer::render_loop(std::stop_token stop_token) {
     FrameTexture original_tex = create_frame_texture();
     FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
-    std::vector<mapping::LocalConeObservation> local_cones;
+    VisionSnapshot active_snapshot{};
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        this->sync_frame_textures(
+        this->sync_snapshot(
             original_tex,
             masked_tex,
             detections_tex,
-            local_cones
+            active_snapshot
         );
         draw_workspace(
             original_tex,
             masked_tex,
             detections_tex,
-            local_cones,
+            active_snapshot,
             this->detector_names,
             this->calibration,
             this->paused,
-            this->detector_index,
-            this->latest_compute_ms.load(std::memory_order_relaxed)
+            this->detector_index
         );
         present_frame(window);
     }

@@ -88,10 +88,4 @@ public:
 // Maps a ConeColor enum value to a short human-readable string label.
 [[nodiscard]] const char* cone_color_to_label(ConeColor color) noexcept;
 
-// Returns a copy of frame_bgr annotated with bounding boxes, base keypoints, and labels.
-[[nodiscard]] cv::Mat draw_cone_detections(
-    const cv::Mat& frame_bgr,
-    const std::vector<ConeDetection>& detections
-);
-
 } // namespace perception

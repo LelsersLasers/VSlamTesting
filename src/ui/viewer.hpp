@@ -9,14 +9,13 @@
 #include <thread>
 #include <vector>
 
-#include <opencv2/core.hpp>
-
 #include "mapping/local_cone_mapper.hpp"
 #include "ui/gl_helpers.hpp"
+#include "ui/vision_snapshot.hpp"
 
 namespace ui {
 
-// Dedicated background render-thread UI displaying video frames and the local 2D cone map.
+// Dedicated background render-thread UI displaying video frames, temporal tracks, and the local 2D cone map.
 class Viewer {
 public:
     // Launches the background GLFW/OpenGL3/ImGui render thread with detector names and camera calibration.
@@ -33,14 +32,8 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    // Publishes BGR frames and local cones to the render thread.
-    void update_frames(
-        const cv::Mat& original_bgr,
-        const cv::Mat& masked_bgr,
-        const cv::Mat& detections_bgr,
-        const std::vector<mapping::LocalConeObservation>& local_cones,
-        double compute_ms
-    );
+    // Publishes an immutable per-frame VisionSnapshot to the render thread.
+    void publish_vision_snapshot(VisionSnapshot snapshot);
 
     // Returns the index of the currently selected cone detector from the UI radio buttons.
     [[nodiscard]] size_t active_detector_index() const noexcept;
@@ -58,12 +51,12 @@ private:
     // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published BGR frames and copies local cones when sequence advances.
-    void sync_frame_textures(
+    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot when sequence advances.
+    void sync_snapshot(
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
         FrameTexture& detections_tex,
-        std::vector<mapping::LocalConeObservation>& local_cones
+        VisionSnapshot& active_snapshot
     );
 
     std::vector<std::string> detector_names;
@@ -71,13 +64,8 @@ private:
     std::atomic<bool> running{true};
     std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};
-    std::atomic<double> latest_compute_ms{0.0};
-    std::mutex frame_mutex;
-    cv::Mat latest_original_bgr;
-    cv::Mat latest_masked_bgr;
-    cv::Mat latest_detections_bgr;
-    std::vector<mapping::LocalConeObservation> latest_local_cones;
-    uint64_t frame_sequence{0};
+    std::mutex snapshot_mutex;
+    VisionSnapshot latest_snapshot{};
 
     std::jthread render_thread;
 };
