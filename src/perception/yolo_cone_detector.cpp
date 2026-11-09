@@ -28,23 +28,14 @@ static ConeColor map_fsoco_class_id(int32_t class_id) noexcept {
     }
 }
 
-// Computes the Intersection-over-Union (IoU) ratio between two 2D rectangles.
+// Computes the Intersection-over-Union ratio:
+// $$ \text{IoU}(A, B) = \frac{|A \cap B|}{|A| + |B| - |A \cap B|} $$
 static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
-    // Compute overlap rectangle coordinates.
-    const int32_t x1 = std::max(a.x, b.x);
-    const int32_t y1 = std::max(a.y, b.y);
-    const int32_t x2 = std::min(a.x + a.width, b.x + b.width);
-    const int32_t y2 = std::min(a.y + a.height, b.y + b.height);
-
-    // Return 0 when boxes do not overlap.
-    const int32_t inter_w = std::max(0, x2 - x1);
-    const int32_t inter_h = std::max(0, y2 - y1);
-    const int32_t inter_area = inter_w * inter_h;
+    const int32_t inter_area = (a & b).area();
     if (inter_area <= 0) {
         return 0.0f;
     }
 
-    // Divide intersection area by union area.
     const int32_t union_area = a.area() + b.area() - inter_area;
     if (union_area <= 0) {
         return 0.0f;
@@ -135,7 +126,8 @@ void YoloConeDetector::preprocess_letterbox(
     int32_t& out_pad_x,
     int32_t& out_pad_y
 ) {
-    // Compute uniform scale factor and symmetric gray border padding for letterboxing.
+    // Compute uniform letterbox scale factor and centered padding:
+    // $$ s = \min\left(\frac{S}{W}, \frac{S}{H}\right), \quad p_x = \left\lfloor \frac{S - \text{round}(W s)}{2} \right\rfloor, \quad p_y = \left\lfloor \frac{S - \text{round}(H s)}{2} \right\rfloor $$
     const int32_t target_size = this->config.input_size;
     out_scale = std::min(
         static_cast<float>(target_size) / static_cast<float>(frame_bgr.cols),
@@ -165,7 +157,8 @@ void YoloConeDetector::preprocess_letterbox(
         cv::INTER_LINEAR
     );
 
-    // Convert packed BGR [0..255] pixels into planar NCHW RGB [0.0..1.0] floats.
+    // Convert packed BGR [0..255] pixels into planar NCHW RGB [0.0..1.0] floats:
+    // $$ I_{\text{NCHW}}(c, y, x) = \frac{1}{255}\, I_{\text{BGR}}(y, x, 2 - c) $$
     const size_t plane_size =
         static_cast<size_t>(target_size) * static_cast<size_t>(target_size);
     float* r_plane = this->input_tensor_values.data();
@@ -263,7 +256,8 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
             continue;
         }
 
-        // Unpad and unscale box center/size back to original frame coordinates.
+        // Unpad and unscale box center/size back to original frame coordinates:
+        // $$ c_x = \frac{\hat{c}_x - p_x}{s}, \quad c_y = \frac{\hat{c}_y - p_y}{s}, \quad w = \frac{\hat{w}}{s}, \quad h = \frac{\hat{h}}{s} $$
         const float cx =
             (out_data[0 * num_anchors + i] - static_cast<float>(pad_x)) / scale;
         const float cy =
@@ -271,12 +265,16 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         const float w = out_data[2 * num_anchors + i] / scale;
         const float h = out_data[3 * num_anchors + i] / scale;
 
+        // Preserve unclamped sub-pixel bottom-center coordinates for ground projection:
+        // $$ \mathbf{p}_b = \left(c_x,\; c_y + \frac{h}{2}\right) $$
+        const cv::Point2f base_uv(cx, cy + 0.5f * h);
+
         const int32_t x = static_cast<int32_t>(std::lround(cx - 0.5f * w));
         const int32_t y = static_cast<int32_t>(std::lround(cy - 0.5f * h));
         const int32_t width = std::max(1, static_cast<int32_t>(std::lround(w)));
         const int32_t height = std::max(1, static_cast<int32_t>(std::lround(h)));
 
-        // Clamp bounding box to the valid image bounds.
+        // Clamp integer bounding box to the valid image bounds for UI drawing.
         const cv::Rect clamped_box =
             cv::Rect(x, y, width, height) &
             cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
@@ -286,6 +284,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
 
         candidates.push_back(ConeDetection{
             .bbox = clamped_box,
+            .base_uv = base_uv,
             .color = map_fsoco_class_id(best_class),
             .confidence = best_score
         });

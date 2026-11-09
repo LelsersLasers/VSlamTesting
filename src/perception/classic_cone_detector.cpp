@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #include <opencv2/imgproc.hpp>
@@ -17,7 +18,7 @@ struct ColorBlob {
     bool merged{false};
 };
 
-// Extracts contours from a color mask and merges vertically split top/bottom cone halves.
+// Extracts contours from a color mask and iteratively merges vertically split cone segments.
 static std::vector<ColorBlob> extract_and_pair_blobs(
     const cv::Mat& binary_mask,
     int32_t horizon_y,
@@ -55,7 +56,7 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
         return a.rect.y < b.rect.y;
     });
 
-    // Pair vertically aligned top-tip and bottom-base blobs split by the middle stripe.
+    // Iteratively chain vertically aligned segments (supporting 1-stripe small and 2-stripe big cones).
     std::vector<ColorBlob> paired_blobs;
     paired_blobs.reserve(raw_blobs.size());
 
@@ -65,32 +66,60 @@ static std::vector<ColorBlob> extract_and_pair_blobs(
         }
         cv::Rect combined_rect = raw_blobs[i].rect;
         double combined_area = raw_blobs[i].area;
+        int32_t last_segment_width = combined_rect.width;
 
-        // Search for a wider base blob directly beneath the current tip blob.
-        for (size_t j = i + 1; j < raw_blobs.size(); ++j) {
-            if (raw_blobs[j].merged) {
-                continue;
+        // Repeatedly search for the closest wider segment directly beneath the current merged box.
+        while (true) {
+            size_t best_j = raw_blobs.size();
+            int32_t best_dist = std::numeric_limits<int32_t>::max();
+
+            for (size_t j = i + 1; j < raw_blobs.size(); ++j) {
+                if (raw_blobs[j].merged) {
+                    continue;
+                }
+                const cv::Rect& cand = raw_blobs[j].rect;
+                const int32_t top_cx = combined_rect.x + combined_rect.width / 2;
+                const int32_t bot_cx = cand.x + cand.width / 2;
+                const int32_t dx = std::abs(top_cx - bot_cx);
+                const int32_t vertical_gap = cand.y - (combined_rect.y + combined_rect.height);
+                const int32_t max_gap = std::max(
+                    14,
+                    static_cast<int32_t>(static_cast<float>(combined_rect.height) * 1.8f)
+                );
+                const int32_t max_dx = std::max(combined_rect.width, cand.width) / 2 + 4;
+
+                if (vertical_gap >= -4 &&
+                    vertical_gap <= max_gap &&
+                    dx <= max_dx &&
+                    cand.width >= last_segment_width) {
+                    const int32_t dist = std::max(0, vertical_gap) + dx;
+                    if (dist < best_dist) {
+                        best_dist = dist;
+                        best_j = j;
+                    }
+                }
             }
-            const cv::Rect& cand = raw_blobs[j].rect;
-            const int32_t top_cx = combined_rect.x + combined_rect.width / 2;
-            const int32_t bot_cx = cand.x + cand.width / 2;
-            const int32_t vertical_gap = cand.y - (combined_rect.y + combined_rect.height);
-            const int32_t max_gap = std::max(
-                14,
-                static_cast<int32_t>(static_cast<float>(combined_rect.height) * 1.8f)
-            );
-            const int32_t max_dx = std::max(combined_rect.width, cand.width) / 2 + 4;
 
-            // Merge the two blobs if they align horizontally and the bottom half is wider.
-            if (vertical_gap >= -4 &&
-                vertical_gap <= max_gap &&
-                std::abs(top_cx - bot_cx) <= max_dx &&
-                cand.width >= combined_rect.width) {
-                combined_rect = combined_rect | cand;
-                combined_area += raw_blobs[j].area;
-                raw_blobs[j].merged = true;
+            if (best_j == raw_blobs.size()) {
                 break;
             }
+
+            const cv::Rect& cand = raw_blobs[best_j].rect;
+            const int32_t vertical_gap = std::max(
+                0,
+                cand.y - (combined_rect.y + combined_rect.height)
+            );
+
+            // Estimate unsegmented white stripe area bridged between upper and lower segments:
+            // $$ A_{\text{stripe}} = \frac{w_{\text{top}} + w_{\text{bot}}}{2} \max(0, \Delta y) $$
+            const double stripe_area =
+                0.5 * static_cast<double>(last_segment_width + cand.width) *
+                static_cast<double>(vertical_gap);
+
+            combined_rect = combined_rect | cand;
+            combined_area += raw_blobs[best_j].area + stripe_area;
+            last_segment_width = cand.width;
+            raw_blobs[best_j].merged = true;
         }
 
         paired_blobs.push_back(ColorBlob{
@@ -174,6 +203,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
 
     std::vector<ConeDetection> detections;
     const int32_t active_h = std::max(1, frame_bgr.rows - this->config.horizon_y);
+    const float res_scale = static_cast<float>(frame_bgr.rows) / 1080.0f;
 
     for (auto& channel : channels) {
         // Suppress speckle noise with morphological opening, then bridge small vertical gaps.
@@ -190,7 +220,7 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
             this->kernel_close
         );
 
-        // Extract contours and merge vertically split cone halves across the stripe.
+        // Extract contours and merge vertically split cone segments across stripes.
         const std::vector<ColorBlob> blobs = extract_and_pair_blobs(
             channel.mask,
             this->config.horizon_y,
@@ -206,7 +236,8 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
                 continue;
             }
 
-            // Enforce upright cone height-to-width aspect ratio bounds.
+            // Enforce upright cone height-to-width aspect ratio:
+            // $$ r_{\text{aspect}} = \frac{h}{w} \in [r_{\min}, r_{\max}] $$
             const float aspect =
                 static_cast<float>(rect.height) / static_cast<float>(rect.width);
             if (aspect < this->config.min_aspect_ratio ||
@@ -214,7 +245,8 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
                 continue;
             }
 
-            // Enforce triangular fill ratio within the bounding rectangle.
+            // Enforce triangular fill ratio within the bounding rectangle:
+            // $$ r_{\text{fill}} = \frac{A_{\text{blob}}}{w \cdot h} \in [f_{\min}, f_{\max}] $$
             const float box_area = static_cast<float>(rect.width * rect.height);
             const float fill_ratio = static_cast<float>(blob.area) / box_area;
             if (fill_ratio < this->config.min_fill_ratio ||
@@ -222,20 +254,36 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
                 continue;
             }
 
-            // Reject boxes whose pixel height is inconsistent with their vertical perspective position.
+            // Enforce resolution-scaled perspective height bounds as a linear function of vertical coordinate:
+            // $$ y_n = \frac{y + h - y_{\text{horizon}}}{H - y_{\text{horizon}}}, \quad h_{\min}(y_n) = s_{\text{res}}(7 + 45 y_n), \quad h_{\max}(y_n) = s_{\text{res}}(28 + 250 y_n) $$
             const float norm_y = static_cast<float>(
                 rect.y + rect.height - this->config.horizon_y
             ) / static_cast<float>(active_h);
-            const float max_expected_h = 28.0f + norm_y * 250.0f;
-            const float min_expected_h = 7.0f + norm_y * 45.0f;
+            const float max_expected_h = res_scale * (28.0f + norm_y * 250.0f);
+            const float min_expected_h = res_scale * (7.0f + norm_y * 45.0f);
             const float h_px = static_cast<float>(rect.height);
             if (h_px > max_expected_h || h_px < min_expected_h) {
                 continue;
             }
 
+            // Distinguish BigOrange gate cones (0.505 m) from small Orange cones (0.325 m) by perspective height.
+            ConeColor detected_color = channel.color;
+            if (detected_color == ConeColor::Orange) {
+                const float big_orange_min_h = res_scale * (16.0f + norm_y * 135.0f);
+                if (h_px >= big_orange_min_h) {
+                    detected_color = ConeColor::BigOrange;
+                }
+            }
+
+            const cv::Point2f base_uv(
+                static_cast<float>(rect.x) + 0.5f * static_cast<float>(rect.width),
+                static_cast<float>(rect.y + rect.height)
+            );
+
             detections.push_back(ConeDetection{
                 .bbox = rect,
-                .color = channel.color,
+                .base_uv = base_uv,
+                .color = detected_color,
                 .confidence = std::min(0.99f, fill_ratio * 1.4f)
             });
         }
