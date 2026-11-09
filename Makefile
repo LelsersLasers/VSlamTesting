@@ -3,7 +3,7 @@ TARGET := vslam
 ROI_TARGET := roi_generator
 CALIB_TARGET := camera_calibrator
 
-.PHONY: all build run roi calibrate clean
+.PHONY: all build run test roi calibrate clean
 
 all: build
 
@@ -13,6 +13,9 @@ build:
 
 run: build
 	./$(BUILD_DIR)/$(TARGET)
+
+test: build
+	ctest --test-dir $(BUILD_DIR) --output-on-failure -V
 
 roi: build
 	./$(BUILD_DIR)/$(ROI_TARGET)

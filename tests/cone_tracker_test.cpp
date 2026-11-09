@@ -1,0 +1,373 @@
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <print>
+#include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <Eigen/Core>
+#include <opencv2/videoio.hpp>
+#include <yaml-cpp/yaml.h>
+
+#include "mapping/local_cone_mapper.hpp"
+#include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
+#include "tracking/cone_tracker.hpp"
+#include "tracking/hungarian.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace {
+
+int32_t g_failures = 0;
+
+void check(bool condition, const char* expr, int32_t line) {
+    if (!condition) {
+        std::println(stderr, "[FAIL] Line {}: {}", line, expr);
+        ++g_failures;
+    }
+}
+
+#define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
+
+mapping::CameraCalibration make_test_calibration() {
+    mapping::CameraCalibration cal;
+    cal.fx_px = 960.0;
+    cal.fy_px = 960.0;
+    cal.cx_px = 960.0;
+    cal.cy_px = 540.0;
+    cal.hfov = utils::degAngle(90.0);
+    cal.position = utils::pos3d(0.45, -0.04, 1.29);
+    cal.roll = utils::degAngle(0.0);
+    cal.pitch = utils::degAngle(16.95);
+    cal.yaw = utils::degAngle(-3.5);
+    return cal;
+}
+
+mapping::LocalConeObservation make_obs(
+    uint64_t det_id,
+    double x_m,
+    double y_m,
+    perception::ConeColor color,
+    double sigma_x_m = 0.15,
+    double sigma_y_m = 0.10,
+    float confidence = 0.90f
+) {
+    Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+    cov(0, 0) = sigma_x_m * sigma_x_m;
+    cov(1, 1) = sigma_y_m * sigma_y_m;
+
+    return mapping::LocalConeObservation{
+        .detection_id = utils::DetectionId{det_id},
+        .position = utils::pos2d(x_m, y_m),
+        .covariance = utils::cov2d(cov),
+        .color = color,
+        .confidence = confidence,
+        .bbox = cv::Rect(400, 400, 30, 50),
+        .base_uv = cv::Point2f(415.0f, 450.0f),
+        .sigma_u_px = 2.0,
+        .sigma_v_px = 2.5
+    };
+}
+
+void test_strong_ids() {
+    static_assert(!std::is_same_v<utils::DetectionId, utils::TrackId>);
+    static_assert(!std::is_same_v<utils::TrackId, utils::LandmarkId>);
+    static_assert(!std::is_same_v<utils::DetectionId, utils::LandmarkId>);
+
+    const utils::TrackId invalid_id = utils::TrackId::invalid();
+    const utils::TrackId valid_id{42};
+    EXPECT_TRUE(!invalid_id.is_valid());
+    EXPECT_TRUE(valid_id.is_valid());
+    EXPECT_TRUE(valid_id != invalid_id);
+    EXPECT_TRUE(std::format("T#{}", valid_id) == "T#42");
+}
+
+void test_ground_to_pixel_roundtrip() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    const mapping::LocalConeMapper mapper(cal);
+
+    std::vector<perception::ConeDetection> dets = {
+        perception::ConeDetection{
+            .id = utils::DetectionId{1},
+            .bbox = cv::Rect(600, 520, 40, 70),
+            .base_uv = cv::Point2f(620.0f, 590.0f),
+            .color = perception::ConeColor::Blue,
+            .confidence = 0.92f
+        }
+    };
+
+    const std::vector<mapping::LocalConeObservation> obs = mapper.project(dets);
+    EXPECT_TRUE(obs.size() == 1);
+    if (!obs.empty()) {
+        EXPECT_TRUE(obs[0].detection_id == utils::DetectionId{1});
+        EXPECT_TRUE(obs[0].sigma_u_px > 0.0);
+        EXPECT_TRUE(obs[0].sigma_v_px > 0.0);
+
+        cv::Point2f reprojected_uv{};
+        const bool ok = mapper.project_ground_to_pixel(obs[0].position, reprojected_uv);
+        EXPECT_TRUE(ok);
+        EXPECT_TRUE(std::abs(reprojected_uv.x - 620.0f) < 1.0e-2f);
+        EXPECT_TRUE(std::abs(reprojected_uv.y - 590.0f) < 1.0e-2f);
+    }
+}
+
+void test_track_confirmation_and_identity_retention() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    tracking::ConeTracker tracker(cal);
+    const utils::Duration dt = utils::duration(1.0 / 24.0);
+
+    // Simulate a left-boundary Blue cone and right-boundary Yellow cone approaching at 6 m/s.
+    utils::TrackId blue_id{};
+    utils::TrackId yellow_id{};
+
+    for (int32_t frame = 0; frame < 6; ++frame) {
+        const double x_m = 12.0 - 6.0 * (static_cast<double>(frame) / 24.0);
+        const std::vector<mapping::LocalConeObservation> obs = {
+            make_obs(1, x_m,  1.8, perception::ConeColor::Blue),
+            make_obs(2, x_m, -1.8, perception::ConeColor::Yellow)
+        };
+
+        const tracking::TrackingResult res = tracker.update(obs, dt);
+        EXPECT_TRUE(res.tracks.size() == 2);
+        EXPECT_TRUE(res.observation_associations.size() == 2);
+
+        if (frame == 0) {
+            EXPECT_TRUE(res.diagnostics.tentative_tracks == 2);
+            EXPECT_TRUE(res.diagnostics.confirmed_tracks == 0);
+            blue_id = res.observation_associations[0].track_id.value_or(utils::TrackId{});
+            yellow_id = res.observation_associations[1].track_id.value_or(utils::TrackId{});
+            EXPECT_TRUE(blue_id.is_valid());
+            EXPECT_TRUE(yellow_id.is_valid());
+            EXPECT_TRUE(blue_id != yellow_id);
+        } else {
+            EXPECT_TRUE(res.observation_associations[0].status == tracking::AssociationStatus::Matched);
+            EXPECT_TRUE(res.observation_associations[1].status == tracking::AssociationStatus::Matched);
+            EXPECT_TRUE(res.observation_associations[0].track_id == blue_id);
+            EXPECT_TRUE(res.observation_associations[1].track_id == yellow_id);
+        }
+
+        if (frame >= 2) {
+            EXPECT_TRUE(res.diagnostics.confirmed_tracks == 2);
+            EXPECT_TRUE(res.diagnostics.tentative_tracks == 0);
+        }
+    }
+}
+
+void test_color_and_covariance_gating() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    tracking::ConeTracker tracker(cal);
+    const utils::Duration dt = utils::duration(1.0 / 24.0);
+
+    // Confirm a Blue cone track over 3 frames.
+    utils::TrackId confirmed_blue_id{};
+    for (int32_t f = 0; f < 3; ++f) {
+        const double x_m = 10.0 - 0.20 * static_cast<double>(f);
+        const tracking::TrackingResult res = tracker.update(
+            {make_obs(1, x_m, 1.5, perception::ConeColor::Blue)},
+            dt
+        );
+        confirmed_blue_id = res.tracks.front().id;
+    }
+
+    // Frame 4: Place a confident Yellow cone at the predicted position of the Blue track,
+    // plus an out-of-gate Blue cone 8 meters away.
+    const tracking::TrackingResult res = tracker.update(
+        {
+            make_obs(1, 9.4, 1.5, perception::ConeColor::Yellow, 0.12, 0.10, 0.95f),
+            make_obs(2, 17.5, -2.5, perception::ConeColor::Blue, 0.12, 0.10, 0.95f)
+        },
+        dt
+    );
+
+    // Neither observation should hijack the confirmed Blue track.
+    for (const tracking::ObservationAssociation& assoc : res.observation_associations) {
+        EXPECT_TRUE(assoc.status == tracking::AssociationStatus::NewTrack);
+        EXPECT_TRUE(assoc.track_id != confirmed_blue_id);
+    }
+}
+
+void test_ambiguous_match_rejection() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    tracking::ConeTracker tracker(cal);
+    const utils::Duration dt = utils::duration(1.0 / 24.0);
+
+    // Establish a confirmed Blue track moving at -4.8 m/s along X_v (0.20 m per frame).
+    for (int32_t f = 0; f < 3; ++f) {
+        const double x_m = 10.0 - 0.20 * static_cast<double>(f);
+        (void)tracker.update({make_obs(1, x_m, 1.5, perception::ConeColor::Blue)}, dt);
+    }
+
+    // Frame 4: Present two distinct Blue observations symmetrically straddling the predicted
+    // position (9.4, 1.5) at y = 1.5 +/- 0.16 m with identical covariances.
+    const tracking::TrackingResult res = tracker.update(
+        {
+            make_obs(1, 9.4, 1.66, perception::ConeColor::Blue, 0.20, 0.20),
+            make_obs(2, 9.4, 1.34, perception::ConeColor::Blue, 0.20, 0.20)
+        },
+        dt
+    );
+
+    EXPECT_TRUE(res.diagnostics.ambiguous_count == 2);
+    EXPECT_TRUE(res.diagnostics.matched_count == 0);
+    EXPECT_TRUE(res.diagnostics.new_tracks_count == 0);
+    EXPECT_TRUE(res.tracks.size() == 1);
+    EXPECT_TRUE(
+        res.tracks[0].last_status == tracking::AssociationStatus::AmbiguousRejected
+    );
+    for (const tracking::ObservationAssociation& assoc : res.observation_associations) {
+        EXPECT_TRUE(assoc.status == tracking::AssociationStatus::AmbiguousRejected);
+    }
+}
+
+void test_occlusion_recovery_and_fov_exit() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    tracking::ConeTracker tracker(cal);
+    const utils::Duration dt = utils::duration(1.0 / 24.0);
+
+    // Confirm a cone over 3 frames moving at -4.8 m/s (-0.20 m/frame).
+    utils::TrackId original_id{};
+    for (int32_t f = 0; f < 3; ++f) {
+        const double x_m = 8.0 - 0.20 * static_cast<double>(f);
+        const tracking::TrackingResult res = tracker.update(
+            {make_obs(1, x_m, 1.2, perception::ConeColor::Blue)},
+            dt
+        );
+        original_id = res.tracks.front().id;
+    }
+
+    // Miss 1 frame -> track stays Confirmed in Coasting status.
+    const tracking::TrackingResult miss1 = tracker.update({}, dt);
+    EXPECT_TRUE(miss1.tracks.size() == 1);
+    EXPECT_TRUE(miss1.tracks[0].id == original_id);
+    EXPECT_TRUE(miss1.tracks[0].state == tracking::TrackState::Confirmed);
+    EXPECT_TRUE(miss1.tracks[0].last_status == tracking::AssociationStatus::Coasting);
+
+    // Miss a 2nd frame -> track transitions to Lost while remaining in tracker memory.
+    const tracking::TrackingResult miss2 = tracker.update({}, dt);
+    EXPECT_TRUE(miss2.tracks.size() == 1);
+    EXPECT_TRUE(miss2.tracks[0].id == original_id);
+    EXPECT_TRUE(miss2.tracks[0].state == tracking::TrackState::Lost);
+
+    // Re-detect the cone on frame 6 near its predicted position -> recovers original TrackId and Confirmed state!
+    const double pred_x = utils::siValue(utils::x(miss2.tracks[0].position)) - 0.18;
+    const tracking::TrackingResult recovered = tracker.update(
+        {make_obs(1, pred_x, 1.2, perception::ConeColor::Blue, 0.25, 0.20)},
+        dt
+    );
+    EXPECT_TRUE(recovered.tracks.size() == 1);
+    EXPECT_TRUE(recovered.tracks[0].id == original_id);
+    EXPECT_TRUE(recovered.tracks[0].state == tracking::TrackState::Confirmed);
+    EXPECT_TRUE(recovered.tracks[0].last_status == tracking::AssociationStatus::Matched);
+
+    // Spawn a tentative track right in front of the camera that immediately passes behind X_cam.
+    (void)tracker.update(
+        {make_obs(2, 0.72, 0.2, perception::ConeColor::Yellow)},
+        dt
+    );
+    const tracking::TrackingResult after_fov_exit = tracker.update({}, dt);
+    EXPECT_TRUE(after_fov_exit.diagnostics.out_of_fov_count >= 1);
+}
+
+void test_video_sequence_tracking() {
+    const std::string video_path = "input/bcn_trackdrive/video.mp4";
+    const std::string config_path = "input/bcn_trackdrive/camera_config.yaml";
+    if (!std::filesystem::exists(video_path) ||
+        !std::filesystem::exists(config_path) ||
+        !std::filesystem::exists("models/yolov9t_fsoco.onnx")) {
+        std::println("Skipping video sequence check (input files not found in cwd).");
+        return;
+    }
+
+    const YAML::Node config_root = YAML::LoadFile(config_path);
+    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    const perception::RoiMask roi_mask(roi_config);
+    const mapping::CameraCalibration camera_cal =
+        mapping::load_camera_calibration(config_root);
+    const mapping::LocalConeMapper local_mapper(camera_cal);
+    perception::YoloConeDetector detector;
+    tracking::ConeTracker tracker(camera_cal);
+
+    cv::VideoCapture cap(video_path);
+    EXPECT_TRUE(cap.isOpened());
+    const double fps = std::max(1.0, cap.get(cv::CAP_PROP_FPS));
+    const utils::Duration dt = utils::duration(1.0 / fps);
+
+    // Evaluate 120 consecutive frames covering initial acceleration, straightaway, and first corner entry.
+    constexpr int32_t num_eval_frames = 120;
+    cv::Mat frame;
+    size_t total_observations = 0;
+    size_t total_matches = 0;
+    size_t total_ambiguous = 0;
+    size_t occlusion_recoveries = 0;
+    std::unordered_set<utils::TrackId> confirmed_track_ids;
+    std::unordered_map<utils::TrackId, uint32_t> prev_missed_frames;
+
+    for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const tracking::TrackingResult res = tracker.update(obs, dt);
+
+        total_observations += obs.size();
+        total_matches += res.diagnostics.matched_count;
+        total_ambiguous += res.diagnostics.ambiguous_count;
+
+        for (const tracking::ConeTrack& t : res.tracks) {
+            const Eigen::Vector2d pos_m = utils::siValue(t.position);
+            EXPECT_TRUE(std::isfinite(pos_m.x()) && std::isfinite(pos_m.y()));
+
+            if (t.state == tracking::TrackState::Confirmed) {
+                confirmed_track_ids.insert(t.id);
+            }
+            if (t.missed_frames == 0 && prev_missed_frames[t.id] > 0) {
+                ++occlusion_recoveries;
+            }
+            prev_missed_frames[t.id] = t.missed_frames;
+        }
+    }
+
+    const double match_ratio = (total_observations > 0)
+        ? (static_cast<double>(total_matches) / static_cast<double>(total_observations))
+        : 0.0;
+
+    std::println(
+        "[Video Sequence Check] {} frames | {} obs | {} matched ({:.1f}%) | {} confirmed unique tracks | {} occlusion recoveries | {} ambiguous flagged",
+        num_eval_frames,
+        total_observations,
+        total_matches,
+        100.0 * match_ratio,
+        confirmed_track_ids.size(),
+        occlusion_recoveries,
+        total_ambiguous
+    );
+
+    EXPECT_TRUE(total_observations > 500);
+    EXPECT_TRUE(confirmed_track_ids.size() >= 15);
+    EXPECT_TRUE(match_ratio > 0.75);
+}
+
+} // namespace
+
+int main() {
+    test_strong_ids();
+    test_ground_to_pixel_roundtrip();
+    test_track_confirmation_and_identity_retention();
+    test_color_and_covariance_gating();
+    test_ambiguous_match_rejection();
+    test_occlusion_recovery_and_fov_exit();
+    test_video_sequence_tracking();
+
+    if (g_failures > 0) {
+        std::println(stderr, "{} test check(s) failed.", g_failures);
+        return 1;
+    }
+    std::println("All temporal cone tracking unit and video sequence tests passed.");
+    return 0;
+}

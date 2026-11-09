@@ -10,8 +10,6 @@ set(CXX_IMPLICIT_INCLUDES ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
 list(FILTER CXX_IMPLICIT_INCLUDES EXCLUDE REGEX "lib/gcc/")
 set(CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES ${CXX_IMPLICIT_INCLUDES})
 
-file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(imgui REQUIRED)
@@ -21,18 +19,37 @@ find_package(yaml-cpp REQUIRED)
 find_package(onnxruntime REQUIRED)
 find_package(mp-units REQUIRED)
 
-add_executable(${PROJECT_NAME} ${SOURCES})
-target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
-target_link_libraries(${PROJECT_NAME} PRIVATE
+file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/*.cpp"
+)
+file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
+)
+
+add_library(vslam_core STATIC ${CORE_SOURCES})
+target_include_directories(vslam_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(vslam_core PUBLIC
     ${OpenCV_LIBS}
     Eigen3::Eigen
-    imgui::imgui
-    glfw
-    OpenGL::GL
     yaml-cpp::yaml-cpp
     onnxruntime::onnxruntime
     mp-units::mp-units
+)
+
+add_executable(${PROJECT_NAME}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+    ${UI_SOURCES}
+)
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    vslam_core
+    imgui::imgui
+    glfw
+    OpenGL::GL
 )
 
 add_executable(roi_generator
@@ -50,14 +67,20 @@ target_link_libraries(roi_generator PRIVATE
 
 add_executable(camera_calibrator
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/camera_calibrator/main.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"
 )
 target_include_directories(camera_calibrator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(camera_calibrator PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
-target_link_libraries(camera_calibrator PRIVATE
-    ${OpenCV_LIBS}
-    Eigen3::Eigen
-    onnxruntime::onnxruntime
-    mp-units::mp-units
+target_link_libraries(camera_calibrator PRIVATE vslam_core)
+
+enable_testing()
+add_executable(cone_tracker_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/cone_tracker_test.cpp"
+)
+target_include_directories(cone_tracker_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(cone_tracker_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(cone_tracker_test PRIVATE vslam_core)
+add_test(
+    NAME cone_tracker_test
+    COMMAND cone_tracker_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
