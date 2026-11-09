@@ -53,6 +53,12 @@ template <mp_units::Quantity Q>
     return vector.numerical_value_in(Q::unit).norm() * Q::unit;
 }
 
+// Returns the Euclidean distance $\|\mathbf{a} - \mathbf{b}\|_2$ between two vector quantities of the same unit.
+template <mp_units::Quantity Q>
+[[nodiscard]] auto distance(const Q& a, const Q& b) {
+    return (a.numerical_value_in(Q::unit) - b.numerical_value_in(Q::unit)).norm() * Q::unit;
+}
+
 // Extracts a scalar component at index from an Eigen vector quantity with its unit preserved.
 template <mp_units::Quantity Q>
 [[nodiscard]] auto component(const Q& vector, Eigen::Index index) {

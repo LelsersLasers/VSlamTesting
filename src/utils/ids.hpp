@@ -26,10 +26,11 @@ struct StrongId {
     friend constexpr auto operator<=>(StrongId, StrongId) = default;
 };
 
-// Distinct identifier types for per-frame detections, temporal tracks, and persistent map landmarks.
+// Distinct identifier types for per-frame detections, temporal tracks, persistent map landmarks, and trajectory poses.
 using DetectionId = StrongId<struct DetectionIdTag>;
 using TrackId     = StrongId<struct TrackIdTag>;
 using LandmarkId  = StrongId<struct LandmarkIdTag>;
+using PoseId      = StrongId<struct PoseIdTag>;
 
 } // namespace utils
 
