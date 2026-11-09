@@ -45,6 +45,44 @@ namespace {
     return threshold / mahalanobis_dist;
 }
 
+// Decoupled vehicle-frame longitudinal and lateral measurement variances $(\sigma_{x,i}^2, \sigma_{y,i}^2)$:
+// $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2, \quad \sigma_{y,i}^2 = \sigma_{y,\text{floor}}^2 + (\sigma_{\text{bearing}}\, \bar{x}_i)^2 $$
+struct DecoupledVariances {
+    double var_x_m2{1.0};
+    double var_y_m2{1.0};
+    double mean_x_m{1.0};
+};
+
+[[nodiscard]] DecoupledVariances compute_decoupled_variances(
+    const ConeCorrespondence& corr,
+    const RegistrationConfig& config
+) noexcept {
+    const Eigen::Vector2d p_m = utils::siValue(corr.curr_observation.position);
+    const Eigen::Vector2d q_m = utils::siValue(corr.prev_observation.position);
+    const Eigen::Matrix2d cov_p = utils::siValue(corr.curr_observation.covariance);
+    const Eigen::Matrix2d cov_q = utils::siValue(corr.prev_observation.covariance);
+
+    const double floor_x_m = utils::siValue(config.longitudinal_sigma_floor);
+    const double floor_y_m = utils::siValue(config.lateral_sigma_floor);
+    const double mean_x_m = std::max(1.0, 0.5 * (p_m.x() + q_m.x()));
+
+    const double var_x_m2 = std::max(
+        1.0e-6,
+        cov_p(0, 0) + cov_q(0, 0) + floor_x_m * floor_x_m
+    );
+    const double bearing_sigma_m = config.lateral_bearing_sigma_rad * mean_x_m;
+    const double var_y_m2 = std::max(
+        1.0e-6,
+        floor_y_m * floor_y_m + bearing_sigma_m * bearing_sigma_m
+    );
+
+    return DecoupledVariances{
+        .var_x_m2 = var_x_m2,
+        .var_y_m2 = var_y_m2,
+        .mean_x_m = mean_x_m
+    };
+}
+
 // Evaluates the non-holonomic circular-arc kinematic residual and Jacobian:
 // $$ r_{\text{nh}}(\Delta x, \Delta y, \Delta\psi) = \Delta y - \frac{1}{2}\,\Delta x\,\Delta\psi, \quad J_{\text{nh}} = \begin{bmatrix} -\frac{1}{2}\Delta\psi & 1 & -\frac{1}{2}\Delta x \end{bmatrix} $$
 struct NonHolonomicConstraintEval {
@@ -82,18 +120,22 @@ struct ConsensusHypothesis {
 [[nodiscard]] ConsensusHypothesis score_pose_hypothesis(
     const std::vector<ConeCorrespondence>& correspondences,
     const geometry::Pose2d& candidate_pose,
-    double mahalanobis_gate
+    const RegistrationConfig& config
 ) {
     ConsensusHypothesis hyp;
     hyp.pose = candidate_pose;
     hyp.inliers.reserve(correspondences.size());
 
+    const double mahalanobis_gate = config.consensus_mahalanobis_gate;
     const double gate_sq = mahalanobis_gate * mahalanobis_gate;
     double total_cost = 0.0;
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
-        const Se2ResidualEvaluation eval =
-            evaluate_se2_residual_and_jacobian(correspondences[i], candidate_pose);
+        const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
+            correspondences[i],
+            candidate_pose,
+            config
+        );
         const double d2 = eval.mahalanobis_distance * eval.mahalanobis_distance;
         if (eval.mahalanobis_distance <= mahalanobis_gate) {
             hyp.inliers.push_back(i);
@@ -126,7 +168,7 @@ struct ConsensusHypothesis {
 
     ConsensusHypothesis best_hyp;
 
-    // Evaluate all well-separated 2-point minimal subsets from the top-weighted pool.
+    // Evaluate all well-separated 2-point minimal subsets from the top-weighted pool using non-holonomic SE(2).
     for (size_t idx_a = 0; idx_a < pool_size; ++idx_a) {
         const size_t i = ranked_indices[idx_a];
         const Eigen::Vector2d p_i = utils::siValue(correspondences[i].curr_observation.position);
@@ -153,7 +195,7 @@ struct ConsensusHypothesis {
             ConsensusHypothesis cand = score_pose_hypothesis(
                 correspondences,
                 *pair_pose,
-                config.consensus_mahalanobis_gate
+                config
             );
             const bool better =
                 (cand.inliers.size() > best_hyp.inliers.size()) ||
@@ -165,13 +207,13 @@ struct ConsensusHypothesis {
         }
     }
 
-    // Also evaluate the full-set non-holonomic solution as a candidate hypothesis.
+    // Also evaluate the full-set decoupled non-holonomic solution as a candidate hypothesis.
     if (const std::optional<geometry::Pose2d> full_pose =
             solve_nonholonomic_se2(correspondences, {}, config)) {
         ConsensusHypothesis full_cand = score_pose_hypothesis(
             correspondences,
             *full_pose,
-            config.consensus_mahalanobis_gate
+            config
         );
         const bool better =
             (full_cand.inliers.size() > best_hyp.inliers.size()) ||
@@ -291,20 +333,20 @@ ExtractedCorrespondences extract_correspondences(
             continue;
         }
 
-        const double trace_m2 =
-            utils::siValue(prev_obs.covariance).trace() +
-            utils::siValue(curr_obs.covariance).trace();
-        const double state_factor =
-            (track.state == tracking::TrackState::Confirmed) ? 1.0 : 0.65;
-        const double weight = state_factor / std::max(1.0e-4, trace_m2);
-
-        result.correspondences.push_back(ConeCorrespondence{
+        ConeCorrespondence corr{
             .track_id = track.id,
             .track_state = track.state,
             .prev_observation = prev_obs,
             .curr_observation = curr_obs,
-            .weight = weight
-        });
+            .weight = 1.0
+        };
+        const DecoupledVariances vars = compute_decoupled_variances(corr, config);
+        const double state_factor =
+            (track.state == tracking::TrackState::Confirmed) ? 1.0 : 0.65;
+        corr.weight =
+            state_factor / std::max(1.0e-4, vars.var_x_m2 + vars.var_y_m2);
+
+        result.correspondences.push_back(std::move(corr));
     }
 
     return result;
@@ -387,7 +429,7 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
 std::optional<geometry::Pose2d> solve_nonholonomic_se2(
     const std::vector<ConeCorrespondence>& correspondences,
     const std::vector<size_t>& subset_indices,
-    const RegistrationConfig& /*config*/
+    const RegistrationConfig& config
 ) {
     std::vector<size_t> active_indices;
     if (subset_indices.empty()) {
@@ -401,7 +443,7 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         return std::nullopt;
     }
 
-    // 1. Estimate yaw step $\Delta\psi$ from lateral displacements $q_{i,y} - p_{i,y} \approx \bar{x}_i\,\Delta\psi$:
+    // 1. Estimate yaw step $\Delta\psi$ from decoupled lateral displacements $q_{i,y} - p_{i,y} \approx \bar{x}_i\,\Delta\psi$:
     // $$ \Delta\psi = \frac{\sum_{i} w_{y,i}\,\bar{x}_i\,(q_{i,y} - p_{i,y})}{\sum_{i} w_{y,i}\,\bar{x}_i^2} $$
     double sum_wy_xx = 0.0;
     double sum_wy_xy = 0.0;
@@ -411,13 +453,11 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         const ConeCorrespondence& c = correspondences[idx];
         const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
-        const Eigen::Matrix2d cov_p = utils::siValue(c.curr_observation.covariance);
-        const Eigen::Matrix2d cov_q = utils::siValue(c.prev_observation.covariance);
-        const double mean_x_m = std::max(1.0, 0.5 * (p_m.x() + q_m.x()));
-        const double w_y = 1.0 / std::max(1.0e-4, cov_p(1, 1) + cov_q(1, 1));
+        const DecoupledVariances vars = compute_decoupled_variances(c, config);
+        const double w_y = 1.0 / vars.var_y_m2;
 
-        sum_wy_xx += w_y * mean_x_m * mean_x_m;
-        sum_wy_xy += w_y * mean_x_m * (q_m.y() - p_m.y());
+        sum_wy_xx += w_y * vars.mean_x_m * vars.mean_x_m;
+        sum_wy_xy += w_y * vars.mean_x_m * (q_m.y() - p_m.y());
         mean_p += p_m;
     }
     mean_p /= static_cast<double>(active_indices.size());
@@ -444,9 +484,8 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         const ConeCorrespondence& c = correspondences[idx];
         const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
-        const Eigen::Matrix2d cov_p = utils::siValue(c.curr_observation.covariance);
-        const Eigen::Matrix2d cov_q = utils::siValue(c.prev_observation.covariance);
-        const double w_x = 1.0 / std::max(1.0e-4, cov_p(0, 0) + cov_q(0, 0));
+        const DecoupledVariances vars = compute_decoupled_variances(c, config);
+        const double w_x = 1.0 / vars.var_x_m2;
         const double rotated_px = cs * p_m.x() - sn * p_m.y();
 
         sum_wx += w_x;
@@ -467,7 +506,8 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
 
 Se2ResidualEvaluation evaluate_se2_residual_and_jacobian(
     const ConeCorrespondence& corr,
-    const geometry::Pose2d& relative_pose
+    const geometry::Pose2d& relative_pose,
+    const RegistrationConfig& config
 ) noexcept {
     const Eigen::Vector2d p_m = utils::siValue(corr.curr_observation.position);
     const Eigen::Vector2d q_m = utils::siValue(corr.prev_observation.position);
@@ -483,20 +523,16 @@ Se2ResidualEvaluation evaluate_se2_residual_and_jacobian(
     // Residual $\mathbf{r}_i = R(\Delta\psi)\,\mathbf{p}_i + \Delta\mathbf{t} - \mathbf{q}_i$.
     const Eigen::Vector2d residual_m = r_mat * p_m + t_m - q_m;
 
-    // Combined anisotropic residual covariance $S_i = R(\Delta\psi)\,\Sigma_{p,i}\,R(\Delta\psi)^\top + \Sigma_{q,i}$.
-    const Eigen::Matrix2d cov_p = utils::siValue(corr.curr_observation.covariance);
-    const Eigen::Matrix2d cov_q = utils::siValue(corr.prev_observation.covariance);
-    Eigen::Matrix2d s_cov = (r_mat * cov_p * r_mat.transpose() + cov_q).eval();
-    s_cov.diagonal().array() += 1.0e-6;
+    // Decoupled vehicle-frame covariance $S_i = \text{diag}(\sigma_{x,i}^2, \sigma_{y,i}^2)$ avoiding
+    // off-diagonal radial-depth projection bias on wide-angle camera bearings.
+    const DecoupledVariances vars = compute_decoupled_variances(corr, config);
+    Eigen::Matrix2d s_cov = Eigen::Matrix2d::Zero();
+    s_cov(0, 0) = vars.var_x_m2;
+    s_cov(1, 1) = vars.var_y_m2;
 
-    const double det = s_cov(0, 0) * s_cov(1, 1) - s_cov(0, 1) * s_cov(1, 0);
-    Eigen::Matrix2d s_inv = Eigen::Matrix2d::Identity();
-    if (det > 1.0e-12) {
-        s_inv(0, 0) =  s_cov(1, 1) / det;
-        s_inv(1, 1) =  s_cov(0, 0) / det;
-        s_inv(0, 1) = -s_cov(0, 1) / det;
-        s_inv(1, 0) = -s_cov(1, 0) / det;
-    }
+    Eigen::Matrix2d s_inv = Eigen::Matrix2d::Zero();
+    s_inv(0, 0) = 1.0 / vars.var_x_m2;
+    s_inv(1, 1) = 1.0 / vars.var_y_m2;
 
     // Analytical Jacobian $J_i = \frac{\partial \mathbf{r}_i}{\partial (\Delta x, \Delta y, \Delta\psi)}$:
     // $$ J_i = \begin{bmatrix} 1 & 0 & -p_{i,x}\sin\Delta\psi - p_{i,y}\cos\Delta\psi \\ 0 & 1 & p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi \end{bmatrix} $$
@@ -537,8 +573,11 @@ geometry::Pose2d refine_weighted_se2(
         double cost = 0.0;
         const double delta = config.huber_threshold;
         for (size_t idx : active_indices) {
-            const Se2ResidualEvaluation eval =
-                evaluate_se2_residual_and_jacobian(correspondences[idx], pose);
+            const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
+                correspondences[idx],
+                pose,
+                config
+            );
             const double d = eval.mahalanobis_distance;
             if (d <= delta) {
                 cost += 0.5 * d * d;
@@ -561,8 +600,11 @@ geometry::Pose2d refine_weighted_se2(
         Eigen::Vector3d g_vec = Eigen::Vector3d::Zero();
 
         for (size_t idx : active_indices) {
-            const Se2ResidualEvaluation eval =
-                evaluate_se2_residual_and_jacobian(correspondences[idx], current_pose);
+            const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
+                correspondences[idx],
+                current_pose,
+                config
+            );
             const double gamma =
                 huber_weight(eval.mahalanobis_distance, config.huber_threshold);
             const Eigen::Matrix<double, 3, 2> jt_sinv =
@@ -634,7 +676,7 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 2. Fit closed-form non-holonomic SE(2) initial estimate on the consensus inlier set.
+    // 2. Fit closed-form decoupled non-holonomic SE(2) initial estimate on the consensus inlier set.
     const std::optional<geometry::Pose2d> initial_pose =
         solve_nonholonomic_se2(correspondences, consensus.inliers, config);
     if (!initial_pose.has_value()) {
@@ -643,7 +685,7 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 3. Refine using anisotropic observation covariances, Huber loss, and non-holonomic constraint.
+    // 3. Refine using decoupled anisotropic observation covariances, Huber loss, and non-holonomic constraint.
     const geometry::Pose2d refined_pose = refine_weighted_se2(
         correspondences,
         consensus.inliers,
@@ -660,8 +702,11 @@ RegistrationResult estimate_relative_pose(
     double sum_sq_residual_m2 = 0.0;
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
-        const Se2ResidualEvaluation eval =
-            evaluate_se2_residual_and_jacobian(correspondences[i], refined_pose);
+        const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
+            correspondences[i],
+            refined_pose,
+            config
+        );
         if (eval.mahalanobis_distance <= config.inlier_mahalanobis_gate) {
             final_inliers.push_back(i);
             result.inlier_track_ids.push_back(correspondences[i].track_id);

@@ -53,7 +53,14 @@ struct RegistrationConfig {
     utils::Length max_pair_distance_mismatch{utils::length(1.20)};
     utils::Length min_spatial_spread{utils::length(0.40)};
 
-    // Circular-arc kinematic constraint tightness on $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$.
+    // Decoupled vehicle-frame measurement noise model parameters:
+    // - longitudinal_sigma_floor: physical cone base depth floor added in quadrature to $\Sigma_{xx}$
+    // - lateral_sigma_floor: physical cone base centroid lateral floor ($\sim 15\%$ of cone width)
+    // - lateral_bearing_sigma_rad: angular pixel bearing uncertainty ($\sim 2\,\text{px} / f_x$) scaling with range $\bar{x}$
+    // - nonholonomic_lateral_sigma: circular-arc kinematic constraint tightness on $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$
+    utils::Length longitudinal_sigma_floor{utils::length(0.05)};
+    utils::Length lateral_sigma_floor{utils::length(0.035)};
+    double lateral_bearing_sigma_rad{0.002};
     utils::Length nonholonomic_lateral_sigma{utils::length(0.005)};
 
     double consensus_mahalanobis_gate{3.2};
@@ -135,11 +142,12 @@ struct RegistrationResult {
 );
 
 // Evaluates the 2D residual $\mathbf{r}_i(\Delta T) = R(\Delta\psi)\,\mathbf{p}_i + \Delta\mathbf{t} - \mathbf{q}_i$,
-// rotated combined covariance $S_i = R(\Delta\psi)\,\Sigma_{p,i}\,R(\Delta\psi)^\top + \Sigma_{q,i}$,
+// decoupled vehicle-frame covariance $S_i = \text{diag}(\sigma_{x,i}^2, \sigma_{y,i}^2)$,
 // and $2 \times 3$ analytical Jacobian $J_i = \frac{\partial \mathbf{r}_i}{\partial (\Delta x, \Delta y, \Delta\psi)}$.
 [[nodiscard]] Se2ResidualEvaluation evaluate_se2_residual_and_jacobian(
     const ConeCorrespondence& corr,
-    const geometry::Pose2d& relative_pose
+    const geometry::Pose2d& relative_pose,
+    const RegistrationConfig& config = {}
 ) noexcept;
 
 // Refines an initial SE(2) relative pose using anisotropic observation covariances and Huber robust loss.

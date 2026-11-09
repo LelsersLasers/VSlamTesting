@@ -513,9 +513,11 @@ void test_video_sequence_odometry() {
         max_speed_mps
     );
 
-    EXPECT_TRUE(accepted_registrations >= 100);
-    EXPECT_TRUE(tracking_frames >= 90);
-    EXPECT_TRUE(final_x_m > 15.0);
+    EXPECT_TRUE(accepted_registrations >= 110);
+    EXPECT_TRUE(tracking_frames >= 110);
+    EXPECT_TRUE(final_y_m > 18.0);
+    EXPECT_TRUE(final_yaw_deg > 90.0);
+    EXPECT_TRUE(utils::norm(final_node.world_from_vehicle.translation) > utils::length(20.0));
     EXPECT_TRUE(max_speed_mps > 4.0 && max_speed_mps < 25.0);
 
     // 2. Evaluate a mid-lap cornering segment (frames 300..380) to verify yaw rate and corner tracking.
