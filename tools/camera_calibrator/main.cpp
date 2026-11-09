@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <numbers>
 #include <print>
 #include <string>
 #include <vector>
@@ -41,11 +40,11 @@ struct ComputedCameraMetrics {
 
 // Camera intrinsics and extrinsics derived once a horizontal field of view is specified.
 struct HfovDerivedMetrics {
-    utils::DegAngle hfov_deg{utils::degAngle(0.0)};
-    utils::DegAngle vfov_deg{utils::degAngle(0.0)};
+    utils::Angle hfov{utils::angle(0.0)};
+    utils::Angle vfov{utils::angle(0.0)};
     double fx_px{0.0};
     double fy_px{0.0};
-    utils::DegAngle pitch_deg{utils::degAngle(0.0)};
+    utils::Angle pitch{utils::angle(0.0)};
     utils::Length z_m{utils::length(0.0)};
 };
 
@@ -64,7 +63,19 @@ static std::string resolve_model_path() {
     return "models/yolov9t_fsoco.onnx";
 }
 
-// Fits the perspective scale relation h = k * (v_b - v_hor) without assuming focal length.
+// Resolves the default test video path from either the repository root or a subdirectory.
+static std::string resolve_video_path(int32_t argc, char** argv) {
+    if (argc > 1) {
+        return argv[1];
+    }
+    if (std::filesystem::exists("input/bcn_trackdrive/video.mp4")) {
+        return "input/bcn_trackdrive/video.mp4";
+    }
+    return "../../input/bcn_trackdrive/video.mp4";
+}
+
+// Fits the perspective scale relation without assuming focal length:
+// $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad k = \frac{H_{\text{cone}}}{Z_{\text{cam}} \cos\theta} $$
 static ComputedCameraMetrics compute_camera_metrics(
     int32_t width_px,
     int32_t height_px,
@@ -82,7 +93,7 @@ static ComputedCameraMetrics compute_camera_metrics(
         return out;
     }
 
-    // Perform 2-pass least-squares regression of h_i = k * v_i + c using relative error gating.
+    // Perform 2-pass least-squares regression of $h_i = k v_i + c$ using relative error gating.
     std::vector<uint8_t> inlier_mask(samples.size(), 1);
     double slope_k = 0.25;
     double intercept_c = -60.0;
@@ -115,7 +126,7 @@ static ComputedCameraMetrics compute_camera_metrics(
         slope_k = std::max(1.0e-4, sol(0));
         intercept_c = sol(1);
 
-        // Reject outliers whose relative height error exceeds 25%.
+        // Reject outliers whose relative height error $|h_i - \hat{h}_i| / \hat{h}_i$ exceeds 25%.
         size_t new_inliers = 0;
         double sq_err_sum = 0.0;
         for (size_t i = 0; i < samples.size(); ++i) {
@@ -134,7 +145,8 @@ static ComputedCameraMetrics compute_camera_metrics(
         }
     }
 
-    // Horizon row is where cone pixel height vanishes: slope_k * v_hor + c = 0.
+    // Horizon row is where cone pixel height vanishes:
+    // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}}\cos\theta = \frac{H_{\text{cone}}}{k} $$
     out.slope_dh_dv = slope_k;
     out.horizon_y_px = -intercept_c / slope_k;
     out.z_cos_pitch = SMALL_CONE_HEIGHT / slope_k;
@@ -142,35 +154,33 @@ static ComputedCameraMetrics compute_camera_metrics(
     return out;
 }
 
-// Evaluates focal length, vertical FOV, pitch angle, and camera height for a given HFOV.
+// Evaluates focal length, vertical FOV, pitch angle, and camera height for a given HFOV:
+// $$ f_x = f_y = \frac{c_x}{\tan(\text{HFOV}/2)}, \quad \text{VFOV} = 2\arctan\left(\frac{c_y}{f_y}\right), \quad \theta = \arctan\left(\frac{c_y - v_{\text{horizon}}}{f_y}\right), \quad Z_{\text{cam}} = \frac{Z_{\text{cam}}\cos\theta}{\cos\theta} $$
 static HfovDerivedMetrics derive_metrics_for_hfov(
     const ComputedCameraMetrics& base,
-    utils::DegAngle hfov_deg
+    utils::Angle hfov
 ) {
     HfovDerivedMetrics d;
-    d.hfov_deg = hfov_deg;
+    d.hfov = hfov;
 
-    const utils::Angle hfov_rad = hfov_deg;
-    d.fx_px = base.cx_px / std::tan(0.5 * utils::siValue(hfov_rad));
+    d.fx_px = base.cx_px / std::tan(0.5 * utils::siValue(hfov));
     d.fy_px = d.fx_px;
 
-    const double vfov_rad = 2.0 * std::atan(base.cy_px / d.fy_px);
-    d.vfov_deg = utils::degAngle(vfov_rad * 180.0 / std::numbers::pi);
+    d.vfov = utils::angle(2.0 * std::atan(base.cy_px / d.fy_px));
 
     const double pitch_rad = std::atan((base.cy_px - base.horizon_y_px) / d.fy_px);
-    d.pitch_deg = utils::degAngle(pitch_rad * 180.0 / std::numbers::pi);
+    d.pitch = utils::angle(pitch_rad);
     d.z_m = base.z_cos_pitch / std::cos(pitch_rad);
     return d;
 }
 
 // Standalone tool that computes camera parameters programmatically from a track video.
 int main(int argc, char** argv) {
-    const std::string video_path =
-        (argc > 1) ? argv[1] : "../../input/bcn_trackdrive/video.mp4";
+    const std::string video_path = resolve_video_path(argc, argv);
     const int32_t max_sampled_frames =
         (argc > 2) ? std::max(5, std::stoi(argv[2])) : 35;
     const bool has_user_hfov = (argc > 3);
-    const utils::DegAngle user_hfov_deg =
+    const utils::Angle user_hfov =
         has_user_hfov ? utils::degAngle(std::stod(argv[3])) : utils::degAngle(0.0);
 
     cv::VideoCapture cap(video_path);
@@ -271,9 +281,9 @@ int main(int argc, char** argv) {
     std::println("  z*cos(pitch) : {:.3f} m", utils::siValue(m.z_cos_pitch));
 
     // Decompose horizon_y and z*cos(pitch) into pitch_deg and z_m as a function of HFOV.
-    const std::vector<utils::DegAngle> hfov_list = has_user_hfov
-        ? std::vector<utils::DegAngle>{user_hfov_deg}
-        : std::vector<utils::DegAngle>{
+    const std::vector<utils::Angle> hfov_list = has_user_hfov
+        ? std::vector<utils::Angle>{user_hfov}
+        : std::vector<utils::Angle>{
             utils::degAngle(80.0),
             utils::degAngle(90.0),
             utils::degAngle(100.0),
@@ -282,14 +292,14 @@ int main(int argc, char** argv) {
 
     std::println("\nFocal-Length Dependent Values (by Horizontal FOV):");
     std::println("  {:>8}  {:>9}  {:>8}  {:>9}  {:>7}", "hfov_deg", "fx = fy", "vfov_deg", "pitch_deg", "z_m");
-    for (const utils::DegAngle hfov : hfov_list) {
+    for (const utils::Angle hfov : hfov_list) {
         const HfovDerivedMetrics d = derive_metrics_for_hfov(m, hfov);
         std::println(
             "  {:>8.1f}  {:>9.1f}  {:>8.1f}  {:>9.2f}  {:>7.2f}",
-            utils::siValue(d.hfov_deg),
+            utils::degValue(d.hfov),
             d.fx_px,
-            utils::siValue(d.vfov_deg),
-            utils::siValue(d.pitch_deg),
+            utils::degValue(d.vfov),
+            utils::degValue(d.pitch),
             utils::siValue(d.z_m)
         );
     }
