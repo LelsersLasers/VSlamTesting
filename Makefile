@@ -1,7 +1,9 @@
 BUILD_DIR := build
 TARGET := vslam
+ROI_TARGET := roi_generator
+CALIB_TARGET := camera_calibrator
 
-.PHONY: all build run clean
+.PHONY: all build run roi calibrate clean
 
 all: build
 
@@ -11,6 +13,12 @@ build:
 
 run: build
 	./$(BUILD_DIR)/$(TARGET)
+
+roi: build
+	./$(BUILD_DIR)/$(ROI_TARGET)
+
+calibrate: build
+	./$(BUILD_DIR)/$(CALIB_TARGET)
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -23,6 +23,7 @@ find_package(mp-units REQUIRED)
 
 add_executable(${PROJECT_NAME} ${SOURCES})
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 target_link_libraries(${PROJECT_NAME} PRIVATE
     ${OpenCV_LIBS}
     Eigen3::Eigen
@@ -30,6 +31,33 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     glfw
     OpenGL::GL
     yaml-cpp::yaml-cpp
+    onnxruntime::onnxruntime
+    mp-units::mp-units
+)
+
+add_executable(roi_generator
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/roi_generator/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
+)
+target_include_directories(roi_generator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(roi_generator PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(roi_generator PRIVATE
+    ${OpenCV_LIBS}
+    imgui::imgui
+    glfw
+    OpenGL::GL
+)
+
+add_executable(camera_calibrator
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/camera_calibrator/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"
+)
+target_include_directories(camera_calibrator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(camera_calibrator PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(camera_calibrator PRIVATE
+    ${OpenCV_LIBS}
+    Eigen3::Eigen
     onnxruntime::onnxruntime
     mp-units::mp-units
 )

@@ -16,12 +16,9 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
-struct FrameTexture {
-    uint32_t id{0};
-    int32_t width{0};
-    int32_t height{0};
-};
+#include "ui/gl_helpers.hpp"
 
+// Interactive polygon editor state for authoring ego-vehicle ROI masks.
 struct EditorState {
     std::vector<cv::Point> points{};
     int32_t frame_index{0};
@@ -30,115 +27,7 @@ struct EditorState {
     bool dirty_render{true};
 };
 
-static void glfw_error_callback(int32_t error, const char* description) {
-    std::println(stderr, "[GLFW Error {}]: {}", error, description);
-}
-
-static GLFWwindow* init_window() {
-    glfwSetErrorCallback(glfw_error_callback);
-    glfwInitHint(GLFW_WAYLAND_LIBDECOR, GLFW_WAYLAND_DISABLE_LIBDECOR);
-    if (!glfwInit()) {
-        std::println(stderr, "[roi_generator] Failed to initialize GLFW");
-        return nullptr;
-    }
-
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(
-        1400,
-        900,
-        "ROI Ego Mask Generator",
-        nullptr,
-        nullptr
-    );
-    if (window == nullptr) {
-        std::println(stderr, "[roi_generator] Failed to create GLFW window");
-        glfwTerminate();
-        return nullptr;
-    }
-
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
-    return window;
-}
-
-static void init_imgui(GLFWwindow* window) {
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    ImGui::StyleColorsDark();
-
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 330");
-}
-
-static FrameTexture create_frame_texture() {
-    FrameTexture tex;
-    glGenTextures(1, &tex.id);
-    glBindTexture(GL_TEXTURE_2D, tex.id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    return tex;
-}
-
-static void destroy_frame_texture(FrameTexture& tex) {
-    if (tex.id != 0) {
-        glDeleteTextures(1, &tex.id);
-        tex.id = 0;
-    }
-}
-
-static void upload_rgba_to_texture(FrameTexture& tex, const cv::Mat& rgba) {
-    if (rgba.empty()) {
-        return;
-    }
-
-    glBindTexture(GL_TEXTURE_2D, tex.id);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (rgba.cols != tex.width || rgba.rows != tex.height) {
-        tex.width = rgba.cols;
-        tex.height = rgba.rows;
-        glTexImage2D(
-            GL_TEXTURE_2D,
-            0,
-            GL_RGBA,
-            tex.width,
-            tex.height,
-            0,
-            GL_RGBA,
-            GL_UNSIGNED_BYTE,
-            rgba.data
-        );
-    } else {
-        glTexSubImage2D(
-            GL_TEXTURE_2D,
-            0,
-            0,
-            0,
-            tex.width,
-            tex.height,
-            GL_RGBA,
-            GL_UNSIGNED_BYTE,
-            rgba.data
-        );
-    }
-    glBindTexture(GL_TEXTURE_2D, 0);
-}
-
-static ImVec2 compute_aspect_fit_size(float tex_w, float tex_h, ImVec2 avail) {
-    if (tex_w <= 0.0f || tex_h <= 0.0f || avail.x <= 0.0f || avail.y <= 0.0f) {
-        return ImVec2(0.0f, 0.0f);
-    }
-    const float scale = std::min(avail.x / tex_w, avail.y / tex_h);
-    return ImVec2(tex_w * scale, tex_h * scale);
-}
-
+// Prints the current ego-vehicle polygon vertices in YAML format to stdout.
 static void print_points_to_terminal(const std::vector<cv::Point>& points) {
     std::println("ego_polygon:");
     for (const cv::Point& pt : points) {
@@ -151,6 +40,8 @@ static void print_points_to_terminal(const std::vector<cv::Point>& points) {
     std::println("");
 }
 
+// Removes the polygon vertex minimizing squared Euclidean distance to click_pt:
+// $$ i^* = \arg\min_i \left((x_i - x_c)^2 + (y_i - y_c)^2\right) $$
 static void remove_nearest_point(
     std::vector<cv::Point>& points,
     cv::Point click_pt
@@ -175,10 +66,15 @@ static void remove_nearest_point(
     points.erase(points.begin() + static_cast<ptrdiff_t>(best_idx));
 }
 
-static cv::Mat render_annotated_rgba(
+// Renders the current polygon overlay and vertex handles onto a copy of base_bgr.
+static cv::Mat render_annotated_bgr(
     const cv::Mat& base_bgr,
     const EditorState& state
 ) {
+    if (base_bgr.empty()) {
+        return {};
+    }
+
     cv::Mat canvas = base_bgr.clone();
 
     if (state.points.size() >= 3) {
@@ -190,6 +86,8 @@ static cv::Mat render_annotated_rgba(
                 cv::Scalar(0, 0, 0)
             );
         } else {
+            // Alpha-blend translucent red fill over the masked polygon region:
+            // $$ I_{\text{out}} = \alpha I_{\text{overlay}} + (1 - \alpha) I_{\text{canvas}}, \quad \alpha = 0.4 $$
             cv::Mat overlay = canvas.clone();
             cv::fillPoly(
                 overlay,
@@ -219,10 +117,10 @@ static cv::Mat render_annotated_rgba(
         );
     }
 
-    for (size_t i = 0; i < state.points.size(); ++i) {
+    for (const cv::Point& pt : state.points) {
         cv::circle(
             canvas,
-            state.points[i],
+            pt,
             6,
             cv::Scalar(0, 255, 0),
             cv::FILLED,
@@ -230,7 +128,7 @@ static cv::Mat render_annotated_rgba(
         );
         cv::circle(
             canvas,
-            state.points[i],
+            pt,
             6,
             cv::Scalar(0, 0, 0),
             1,
@@ -238,18 +136,22 @@ static cv::Mat render_annotated_rgba(
         );
     }
 
-    cv::Mat rgba;
-    cv::cvtColor(canvas, rgba, cv::COLOR_BGR2RGBA);
-    return rgba;
+    return canvas;
 }
 
+// Maps mouse clicks on the aspect-fitted image widget back to video pixel coordinates:
+// $$ u = \text{clamp}\left(\text{round}\left(\frac{u_m - u_{\min}}{W_{\text{img}}} W_{\text{tex}}\right), 0, W_{\text{tex}} - 1\right) $$
 static void handle_canvas_clicks(
     EditorState& state,
-    const FrameTexture& tex,
+    const ui::FrameTexture& tex,
     ImVec2 img_min,
     ImVec2 img_size
 ) {
-    if (!ImGui::IsItemHovered() || img_size.x <= 0.0f || img_size.y <= 0.0f) {
+    if (!ImGui::IsItemHovered() ||
+        img_size.x <= 0.0f ||
+        img_size.y <= 0.0f ||
+        tex.width <= 0 ||
+        tex.height <= 0) {
         return;
     }
 
@@ -260,12 +162,12 @@ static void handle_canvas_clicks(
     const int32_t px_x = std::clamp(
         static_cast<int32_t>(std::lround(norm_x * static_cast<float>(tex.width))),
         int32_t{0},
-        tex.width
+        tex.width - 1
     );
     const int32_t px_y = std::clamp(
         static_cast<int32_t>(std::lround(norm_y * static_cast<float>(tex.height))),
         int32_t{0},
-        tex.height
+        tex.height - 1
     );
 
     ImGui::SetTooltip("Pixel: [%d, %d]", px_x, px_y);
@@ -284,6 +186,7 @@ static void handle_canvas_clicks(
     }
 }
 
+// Draws the top toolbar with frame scrubber and polygon editing actions.
 static bool draw_controls_bar(EditorState& state) {
     bool frame_changed = false;
 
@@ -328,9 +231,10 @@ static bool draw_controls_bar(EditorState& state) {
     return frame_changed;
 }
 
+// Draws the full-window ROI generator ImGui workspace.
 static bool draw_workspace(
     EditorState& state,
-    const FrameTexture& tex
+    const ui::FrameTexture& tex
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -350,7 +254,7 @@ static bool draw_workspace(
 
         if (tex.width > 0 && tex.height > 0) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
-            const ImVec2 img_size = compute_aspect_fit_size(
+            const ImVec2 img_size = ui::compute_aspect_fit_size(
                 static_cast<float>(tex.width),
                 static_cast<float>(tex.height),
                 avail
@@ -371,29 +275,7 @@ static bool draw_workspace(
     return frame_changed;
 }
 
-static void present_frame(GLFWwindow* window) {
-    ImGui::Render();
-    int32_t display_w = 0;
-    int32_t display_h = 0;
-    glfwGetFramebufferSize(window, &display_w, &display_h);
-    glViewport(0, 0, display_w, display_h);
-    glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    glfwSwapBuffers(window);
-}
-
-static void shutdown_ui(GLFWwindow* window, FrameTexture& tex) {
-    destroy_frame_texture(tex);
-
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
-
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
+// Resolves the default test video path from either the repository root or a subdirectory.
 static std::string resolve_video_path(int32_t argc, char** argv) {
     if (argc > 1) {
         return argv[1];
@@ -404,6 +286,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
     return "../../input/bcn_trackdrive/video.mp4";
 }
 
+// Seeks the video capture to frame_index and decodes a single BGR frame.
 static bool load_frame_at_index(
     cv::VideoCapture& cap,
     int32_t frame_index,
@@ -428,13 +311,13 @@ int32_t main(int32_t argc, char** argv) {
         return 1;
     }
 
-    GLFWwindow* window = init_window();
+    GLFWwindow* window = ui::init_window(1400, 900, "ROI Ego Mask Generator");
     if (window == nullptr) {
         return 1;
     }
 
-    init_imgui(window);
-    FrameTexture tex = create_frame_texture();
+    ui::init_imgui(window);
+    ui::FrameTexture tex = ui::create_frame_texture();
 
     EditorState state;
     state.total_frames = std::max(
@@ -445,9 +328,9 @@ int32_t main(int32_t argc, char** argv) {
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
 
-        if (state.dirty_render) {
-            const cv::Mat rgba = render_annotated_rgba(current_frame, state);
-            upload_rgba_to_texture(tex, rgba);
+        if (state.dirty_render && !current_frame.empty()) {
+            const cv::Mat annotated_bgr = render_annotated_bgr(current_frame, state);
+            ui::upload_bgr_to_texture(tex, annotated_bgr);
             state.dirty_render = false;
         }
 
@@ -460,7 +343,7 @@ int32_t main(int32_t argc, char** argv) {
             );
         }
 
-        present_frame(window);
+        ui::present_frame(window);
     }
 
     if (!state.points.empty()) {
@@ -468,6 +351,7 @@ int32_t main(int32_t argc, char** argv) {
         print_points_to_terminal(state.points);
     }
 
-    shutdown_ui(window, tex);
+    ui::destroy_frame_texture(tex);
+    ui::shutdown_imgui_and_window(window);
     return 0;
 }
