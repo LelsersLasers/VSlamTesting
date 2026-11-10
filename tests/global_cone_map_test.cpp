@@ -25,6 +25,7 @@
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "ui/slam_snapshot.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -285,6 +286,11 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     EXPECT_TRUE(lm.observation_history.back().pose_id == utils::PoseId{7});
     EXPECT_TRUE(lm.observation_history.back().detection_id == utils::DetectionId{99});
     EXPECT_TRUE(lm.observation_history.back().local_observation.sigma_u_px > 0.0);
+
+    const ui::SlamSnapshot snap =
+        ui::build_slam_snapshot(7, 0.8, odom_f7, {new_track}, res_f7);
+    EXPECT_TRUE(snap.landmarks.size() == 1);
+    EXPECT_TRUE(snap.map_diagnostics.confirmed_landmarks == 1);
 }
 
 void test_probabilistic_fusion_and_covariance_distinction() {

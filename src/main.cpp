@@ -13,6 +13,7 @@
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include "mapping/global_cone_map.hpp"
 #include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/classic_cone_detector.hpp"
@@ -43,6 +44,7 @@ int main(int argc, char** argv) {
     const mapping::LocalConeMapper local_mapper(camera_cal);
     tracking::ConeTracker cone_tracker(camera_cal);
     odometry::MonocularOdometry monocular_odometry(camera_cal);
+    mapping::GlobalConeMap global_cone_map(camera_cal);
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
                 if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
                     cone_tracker.reset();
                     monocular_odometry.reset();
+                    global_cone_map.reset();
                 }
                 should_process = true;
             } else {
@@ -114,9 +117,10 @@ int main(int argc, char** argv) {
                 }
             }
         } else if (!frame.empty() && det_idx != last_det_idx) {
-            // Reset temporal tracker and odometry when switching detectors while paused or at EOF.
+            // Reset temporal tracker, odometry, and global map when switching detectors while paused or at EOF.
             cone_tracker.reset();
             monocular_odometry.reset();
+            global_cone_map.reset();
             should_process = true;
         }
 
@@ -143,19 +147,22 @@ int main(int argc, char** argv) {
             const double vision_ms =
                 std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
 
-            // Estimate monocular relative SE(2) pose and propagate world trajectory.
-            const auto odom_start = std::chrono::steady_clock::now();
+            // Estimate monocular relative SE(2) pose, propagate world trajectory, and update persistent global cone map.
+            const auto slam_start = std::chrono::steady_clock::now();
             const odometry::OdometryResult odom_res =
                 monocular_odometry.update(tracking_res.tracks, frame_dt);
-            const auto odom_end = std::chrono::steady_clock::now();
-            const double odom_ms =
-                std::chrono::duration<double, std::milli>(odom_end - odom_start).count();
+            const mapping::GlobalMapResult map_res =
+                global_cone_map.update(tracking_res.tracks, odom_res);
+            const auto slam_end = std::chrono::steady_clock::now();
+            const double slam_ms =
+                std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
 
             ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
                 frame_index,
-                odom_ms,
+                slam_ms,
                 odom_res,
-                tracking_res.tracks
+                tracking_res.tracks,
+                map_res
             );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.

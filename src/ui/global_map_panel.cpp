@@ -46,6 +46,11 @@ struct WorldViewportTransform {
 
     expand_bounds(snapshot.odometry.trajectory_min);
     expand_bounds(snapshot.odometry.trajectory_max);
+    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
+        if (lm.is_active()) {
+            expand_bounds(lm.position);
+        }
+    }
     for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
         if (cone.is_registration_inlier ||
             cone.state == tracking::TrackState::Confirmed) {
@@ -217,6 +222,227 @@ void draw_world_cones(
     }
 }
 
+// Draws persistent global landmarks (Confirmed, Tentative, Rejected) with their fused marginal
+// covariance ellipses, single-observation covariance comparison for active matches, and status labels.
+void draw_persistent_landmarks(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const SlamSnapshot& snapshot
+) {
+    if (snapshot.landmarks.empty()) {
+        draw_world_cones(draw_list, viewport, snapshot.current_world_cones);
+        return;
+    }
+
+    const ImVec2 vehicle_px =
+        viewport.to_screen(snapshot.odometry.current_pose.translation);
+
+    // Pass 1: Render Rejected landmarks underneath with a muted red 'X' and faint ellipse.
+    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Rejected) {
+            continue;
+        }
+
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.marginal_covariance),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            IM_COL32(175, 75, 75, 16),
+            IM_COL32(205, 95, 95, 75),
+            1.0f
+        );
+
+        const ImVec2 pt_px = viewport.to_screen(lm.position);
+        constexpr float cross_r = 3.5f;
+        const ImU32 rej_col = IM_COL32(225, 95, 95, 185);
+        draw_list->AddLine(
+            ImVec2(pt_px.x - cross_r, pt_px.y - cross_r),
+            ImVec2(pt_px.x + cross_r, pt_px.y + cross_r),
+            rej_col,
+            1.5f
+        );
+        draw_list->AddLine(
+            ImVec2(pt_px.x - cross_r, pt_px.y + cross_r),
+            ImVec2(pt_px.x + cross_r, pt_px.y - cross_r),
+            rej_col,
+            1.5f
+        );
+
+        const std::string label = std::format("L#{} [REJ]", lm.id.value);
+        draw_list->AddText(
+            ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
+            IM_COL32(215, 115, 115, 170),
+            label.c_str()
+        );
+    }
+
+    // Pass 2: Render Tentative landmarks with hollow rings, marginal covariance ellipses, and 'L#<id>?' labels.
+    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Tentative) {
+            continue;
+        }
+
+        const bool observed_now = (lm.last_observed_frame == snapshot.frame_index);
+        if (observed_now) {
+            draw_list->AddLine(
+                vehicle_px,
+                viewport.to_screen(lm.position),
+                cone_color_to_imgui(lm.color, 55),
+                1.0f
+            );
+        }
+
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.marginal_covariance),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            cone_color_to_imgui(lm.color, 26),
+            cone_color_to_imgui(lm.color, 155),
+            1.2f
+        );
+
+        const ImVec2 pt_px = viewport.to_screen(lm.position);
+        draw_list->AddCircle(
+            pt_px,
+            4.6f,
+            cone_color_to_imgui(lm.color, 235),
+            16,
+            1.8f
+        );
+        draw_list->AddCircleFilled(
+            pt_px,
+            1.8f,
+            cone_color_to_imgui(lm.color, 220),
+            10
+        );
+
+        const std::string label =
+            std::format("L#{}? ({})", lm.id.value, lm.observation_count);
+        draw_list->AddText(
+            ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
+            IM_COL32(235, 215, 155, 215),
+            label.c_str()
+        );
+    }
+
+    // Pass 3: Render Confirmed landmarks with solid markers, white rings, marginal covariance ellipses,
+    // and faint single-observation covariance ellipses when actively observed in the current frame.
+    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Confirmed) {
+            continue;
+        }
+
+        const bool observed_now = (lm.last_observed_frame == snapshot.frame_index);
+        const ImVec2 pt_px = viewport.to_screen(lm.position);
+
+        if (observed_now) {
+            draw_list->AddLine(
+                vehicle_px,
+                pt_px,
+                cone_color_to_imgui(lm.color, 75),
+                1.1f
+            );
+            draw_covariance_ellipse(
+                draw_list,
+                viewport,
+                lm.position,
+                utils::siValue(lm.latest_observation_covariance),
+                GLOBAL_MAP_ELLIPSE_SIGMA,
+                IM_COL32(0, 0, 0, 0),
+                cone_color_to_imgui(lm.color, 75),
+                0.9f
+            );
+        }
+
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.marginal_covariance),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            cone_color_to_imgui(lm.color, 48),
+            cone_color_to_imgui(lm.color, 225),
+            1.6f
+        );
+
+        draw_list->AddCircleFilled(
+            pt_px,
+            4.8f,
+            cone_color_to_imgui(lm.color, 250),
+            16
+        );
+        draw_list->AddCircle(
+            pt_px,
+            5.5f,
+            IM_COL32(245, 250, 255, observed_now ? 235 : 175),
+            16,
+            1.2f
+        );
+
+        const std::string label = std::format("L#{}", lm.id.value);
+        draw_list->AddText(
+            ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
+            IM_COL32(235, 242, 252, 235),
+            label.c_str()
+        );
+    }
+}
+
+// Draws a compact legend in the top-right corner of the global map canvas showing LandmarkStatus symbols and counts.
+void draw_landmark_status_legend(
+    ImDrawList* draw_list,
+    ImVec2 canvas_min,
+    ImVec2 canvas_max,
+    const mapping::GlobalMapDiagnostics& diag
+) {
+    constexpr float box_w = 158.0f;
+    constexpr float box_h = 66.0f;
+    const float x0 = canvas_max.x - box_w - 10.0f;
+    const float y0 = canvas_min.y + 10.0f;
+
+    draw_list->AddRectFilled(
+        ImVec2(x0, y0),
+        ImVec2(x0 + box_w, y0 + box_h),
+        IM_COL32(16, 20, 28, 215),
+        4.0f
+    );
+    draw_list->AddRect(
+        ImVec2(x0, y0),
+        ImVec2(x0 + box_w, y0 + box_h),
+        IM_COL32(60, 72, 88, 180),
+        4.0f
+    );
+
+    const float marker_x = x0 + 14.0f;
+    const float text_x = x0 + 28.0f;
+
+    // Row 1: Confirmed
+    const float y_conf = y0 + 14.0f;
+    draw_list->AddCircleFilled(ImVec2(marker_x, y_conf), 4.2f, IM_COL32(65, 165, 255, 250), 14);
+    draw_list->AddCircle(ImVec2(marker_x, y_conf), 5.0f, IM_COL32(245, 250, 255, 225), 14, 1.2f);
+    const std::string conf_str = std::format("Confirmed ({})", diag.confirmed_landmarks);
+    draw_list->AddText(ImVec2(text_x, y_conf - 7.0f), IM_COL32(235, 242, 252, 235), conf_str.c_str());
+
+    // Row 2: Tentative
+    const float y_tent = y0 + 33.0f;
+    draw_list->AddCircle(ImVec2(marker_x, y_tent), 4.2f, IM_COL32(255, 215, 70, 235), 14, 1.8f);
+    draw_list->AddCircleFilled(ImVec2(marker_x, y_tent), 1.6f, IM_COL32(255, 215, 70, 220), 10);
+    const std::string tent_str = std::format("Tentative ({})", diag.tentative_landmarks);
+    draw_list->AddText(ImVec2(text_x, y_tent - 7.0f), IM_COL32(235, 215, 155, 225), tent_str.c_str());
+
+    // Row 3: Rejected
+    const float y_rej = y0 + 52.0f;
+    constexpr float cr = 3.5f;
+    const ImU32 rej_col = IM_COL32(225, 95, 95, 200);
+    draw_list->AddLine(ImVec2(marker_x - cr, y_rej - cr), ImVec2(marker_x + cr, y_rej + cr), rej_col, 1.5f);
+    draw_list->AddLine(ImVec2(marker_x - cr, y_rej + cr), ImVec2(marker_x + cr, y_rej - cr), rej_col, 1.5f);
+    const std::string rej_str = std::format("Rejected ({})", diag.rejected_landmarks);
+    draw_list->AddText(ImVec2(text_x, y_rej - 7.0f), IM_COL32(215, 115, 115, 205), rej_str.c_str());
+}
 // Draws the historical vehicle trajectory colored by estimated speed, plus start marker.
 void draw_speed_colored_trajectory(
     ImDrawList* draw_list,
@@ -400,12 +626,15 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
     );
     ImGui::SameLine(0.0f, 18.0f);
     ImGui::Text(
-        "Inliers: %zu/%zu | RMS: %.2fm | Age: %llu fr (%.0f ms) | Odom: %.2f ms",
+        "Landmarks: %zuC/%zuT/%zuR (match: %zu, new: %zu) | Inliers: %zu/%zu | RMS: %.2fm | SLAM: %.2f ms",
+        snapshot.map_diagnostics.confirmed_landmarks,
+        snapshot.map_diagnostics.tentative_landmarks,
+        snapshot.map_diagnostics.rejected_landmarks,
+        snapshot.map_diagnostics.matched_count,
+        snapshot.map_diagnostics.new_landmarks_count,
         reg.inlier_count,
         reg.candidate_count,
         utils::siValue(reg.rms_residual),
-        static_cast<unsigned long long>(odom.frames_since_valid_pose),
-        1000.0 * utils::siValue(odom.data_age),
         snapshot.compute_ms
     );
 }
@@ -421,10 +650,12 @@ void draw_global_map_panel(
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::Text(
-            "%s — %zu trajectory poses, %zu active world cones",
+            "%s — %zu poses | Landmarks: %zu confirmed, %zu tentative, %zu rejected",
             title,
             trajectory.size(),
-            slam_snapshot.current_world_cones.size()
+            slam_snapshot.map_diagnostics.confirmed_landmarks,
+            slam_snapshot.map_diagnostics.tentative_landmarks,
+            slam_snapshot.map_diagnostics.rejected_landmarks
         );
         ImGui::Separator();
 
@@ -452,13 +683,19 @@ void draw_global_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
-            draw_world_cones(draw_list, tf.viewport, slam_snapshot.current_world_cones);
+            draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
             draw_speed_colored_trajectory(draw_list, tf.viewport, trajectory);
             draw_world_vehicle_pose(
                 draw_list,
                 tf.viewport,
                 slam_snapshot.odometry.current_pose,
                 slam_snapshot.odometry.current_pose_covariance
+            );
+            draw_landmark_status_legend(
+                draw_list,
+                canvas_min,
+                canvas_max,
+                slam_snapshot.map_diagnostics
             );
             draw_speed_legend(draw_list, canvas_max);
 
