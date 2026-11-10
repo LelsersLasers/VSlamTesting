@@ -49,18 +49,14 @@ namespace {
     return reg;
 }
 
-// Solves $A \Delta\mathbf{x} = \mathbf{rhs}$ using a pattern-analyzed SimplicialLDLT solver,
+// Solves $A \Delta\mathbf{x} = \mathbf{rhs}$ using a pre-analyzed SimplicialLDLT solver
+// (whose analyzePattern was called on a matrix with identical CSC sparsity structure),
 // falling back to rank-revealing SparseQR if LDLT encounters numerical indefiniteness.
-[[nodiscard]] std::optional<Eigen::VectorXd> solve_sparse_system(
+[[nodiscard]] std::optional<Eigen::VectorXd> solve_preanalyzed_sparse_system(
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>& ldlt,
-    bool& pattern_analyzed,
     const Eigen::SparseMatrix<double>& matrix,
     const Eigen::VectorXd& rhs
 ) {
-    if (!pattern_analyzed) {
-        ldlt.analyzePattern(matrix);
-        pattern_analyzed = true;
-    }
     ldlt.factorize(matrix);
     if (ldlt.info() == Eigen::Success) {
         Eigen::VectorXd sol = ldlt.solve(rhs);
@@ -87,8 +83,6 @@ namespace {
     const OptimizerConfig& config
 ) {
     OptimizationSummary summary;
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-    bool pattern_analyzed = false;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
         const LinearizedSystem sys = assemble_linear_system(graph, state);
@@ -106,8 +100,10 @@ namespace {
 
         const Eigen::SparseMatrix<double> reg_h =
             add_diagonal_floor(sys.hessian, config.gauss_newton_reg_floor);
+        Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
+        ldlt.analyzePattern(reg_h);
         const std::optional<Eigen::VectorXd> step =
-            solve_sparse_system(ldlt, pattern_analyzed, reg_h, -sys.gradient);
+            solve_preanalyzed_sparse_system(ldlt, reg_h, -sys.gradient);
         if (!step.has_value()) {
             summary.status = OptimizationStatus::LinearSolverFailure;
             return summary;
@@ -143,8 +139,6 @@ namespace {
     const OptimizerConfig& config
 ) {
     OptimizationSummary summary;
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-    bool pattern_analyzed = false;
 
     double lambda = std::clamp(config.initial_lambda, config.min_lambda, config.max_lambda);
     double nu = 2.0;
@@ -163,6 +157,11 @@ namespace {
             return summary;
         }
 
+        // Analyze the symbolic Cholesky elimination tree for this outer iteration's Hessian pattern;
+        // all inner LM trials only shift existing diagonal entries in-place.
+        Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
+        ldlt.analyzePattern(sys.hessian);
+
         bool step_accepted = false;
         for (uint32_t trial = 0; trial < config.max_lm_trials; ++trial) {
             const Eigen::SparseMatrix<double> damped_h = build_damped_hessian(
@@ -171,7 +170,7 @@ namespace {
                 config.diagonal_damping_floor
             );
             const std::optional<Eigen::VectorXd> step =
-                solve_sparse_system(ldlt, pattern_analyzed, damped_h, -sys.gradient);
+                solve_preanalyzed_sparse_system(ldlt, damped_h, -sys.gradient);
             if (!step.has_value()) {
                 lambda = std::min(config.max_lambda, lambda * nu);
                 nu *= 2.0;

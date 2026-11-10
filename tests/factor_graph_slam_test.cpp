@@ -1,19 +1,30 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <print>
 #include <random>
+#include <string>
 #include <vector>
 
 #include <Eigen/Core>
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
+#include <opencv2/videoio.hpp>
+#include <yaml-cpp/yaml.h>
 
 #include "geometry/frames.hpp"
+#include "mapping/global_cone_map.hpp"
+#include "mapping/local_cone_mapper.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
 #include "slam/factor.hpp"
 #include "slam/factor_graph.hpp"
 #include "slam/factors.hpp"
@@ -21,7 +32,9 @@
 #include "slam/marginal_covariance.hpp"
 #include "slam/optimizer.hpp"
 #include "slam/robust_loss.hpp"
+#include "slam/slam_backend.hpp"
 #include "slam/state.hpp"
+#include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -639,6 +652,290 @@ void test_exact_marginal_covariances_vs_dense_inverse() {
     EXPECT_TRUE(tail_cov->trace() > anchor_cov->trace() * 100.0);
 }
 
+void test_anti_double_counting_and_bridge_relative_pose_policy() {
+    // Construct 3 poses: P1 shares 3 wide-spread multi-view landmarks with P0,
+    // while P2 is a coasting bridge step with 0 shared landmarks.
+    const geometry::Pose2d gt_p0 = geometry::Pose2d::identity();
+    const geometry::Pose2d gt_p1{
+        .translation = utils::pos2d(2.0, 0.1),
+        .yaw = utils::angle(0.08)
+    };
+    const geometry::Pose2d gt_p2 = gt_p1.compose(geometry::Pose2d{
+        .translation = utils::pos2d(1.8, 0.0),
+        .yaw = utils::angle(0.04)
+    });
+
+    odometry::TrajectoryNode n0{
+        .pose_id = utils::PoseId{1},
+        .frame_index = 1,
+        .world_from_vehicle = gt_p0,
+        .pose_observable = true,
+        .inlier_count = 0
+    };
+    odometry::TrajectoryNode n1{
+        .pose_id = utils::PoseId{2},
+        .frame_index = 2,
+        .world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(2.25, -0.08),
+            .yaw = utils::angle(0.11)
+        },
+        .relative_motion = geometry::Pose2d{
+            .translation = utils::pos2d(2.25, -0.08),
+            .yaw = utils::angle(0.11)
+        },
+        .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+        .pose_observable = true,
+        .inlier_count = 3
+    };
+    odometry::TrajectoryNode n2{
+        .pose_id = utils::PoseId{3},
+        .frame_index = 3,
+        .world_from_vehicle = n1.world_from_vehicle.compose(geometry::Pose2d{
+            .translation = utils::pos2d(1.8, 0.0),
+            .yaw = utils::angle(0.04)
+        }),
+        .relative_motion = geometry::Pose2d{
+            .translation = utils::pos2d(1.8, 0.0),
+            .yaw = utils::angle(0.04)
+        },
+        .relative_covariance = 0.04 * Eigen::Matrix3d::Identity(),
+        .pose_observable = false,
+        .inlier_count = 0
+    };
+
+    const std::vector<utils::Position2d> gt_cones = {
+        utils::pos2d(6.0,  2.2),
+        utils::pos2d(6.5, -2.1),
+        utils::pos2d(9.5,  1.8)
+    };
+    const Eigen::Matrix2d obs_cov = 0.04 * Eigen::Matrix2d::Identity();
+
+    std::vector<mapping::GlobalLandmark> landmarks;
+    for (size_t i = 0; i < gt_cones.size(); ++i) {
+        mapping::GlobalLandmark lm;
+        lm.id = utils::LandmarkId{static_cast<uint64_t>(i + 1)};
+        lm.status = mapping::LandmarkStatus::Confirmed;
+        lm.position = gt_cones[i];
+        lm.marginal_covariance = utils::cov2d(obs_cov);
+
+        for (const auto& [pose_id, frame_idx, gt_pose] : {
+                 std::tuple{utils::PoseId{1}, uint64_t{1}, gt_p0},
+                 std::tuple{utils::PoseId{2}, uint64_t{2}, gt_p1}
+             }) {
+            mapping::LocalConeObservation local_obs;
+            local_obs.detection_id = utils::DetectionId{frame_idx * 10 + i};
+            local_obs.position = gt_pose.inverse_transform_point(gt_cones[i]);
+            local_obs.covariance = utils::cov2d(obs_cov);
+
+            lm.observation_history.push_back(mapping::LandmarkObservationRecord{
+                .pose_id = pose_id,
+                .frame_index = frame_idx,
+                .track_id = utils::TrackId{static_cast<uint64_t>(i + 1)},
+                .detection_id = local_obs.detection_id,
+                .local_observation = local_obs,
+                .world_position = gt_cones[i],
+                .world_observation_covariance = utils::cov2d(obs_cov)
+            });
+        }
+        lm.observation_count = 2;
+        landmarks.push_back(std::move(lm));
+    }
+
+    slam::SlamBackendConfig pure_cfg;
+    pure_cfg.cone_base_sigma_floor = utils::length(0.0);
+    pure_cfg.min_landmark_positional_sigma = utils::length(0.0);
+    pure_cfg.cross_ray_variance_fraction = 0.0;
+    pure_cfg.repeated_observation_information_gain = 1.0;
+    pure_cfg.huber_cone_threshold = 0.0;
+    pure_cfg.huber_relative_pose_threshold = 0.0;
+
+    // 1. Two-pose problem [P0, P1]: UnconstrainedPosesOnly must NOT add a RelativePoseFactor.
+    const std::vector<odometry::TrajectoryNode> two_poses = {n0, n1};
+    const slam::BuiltSlamProblem no_double_prob =
+        slam::build_slam_problem(two_poses, landmarks, pure_cfg);
+    EXPECT_TRUE(no_double_prob.relative_pose_factor_count == 0);
+    EXPECT_TRUE(no_double_prob.cone_factor_count == 6);
+
+    slam::SlamBackendConfig double_counted_cfg = pure_cfg;
+    double_counted_cfg.relative_pose_policy = slam::RelativePoseFactorPolicy::Always;
+    const slam::BuiltSlamProblem double_prob =
+        slam::build_slam_problem(two_poses, landmarks, double_counted_cfg);
+    EXPECT_TRUE(double_prob.relative_pose_factor_count == 1);
+
+    slam::State state_clean = no_double_prob.initial_state;
+    EXPECT_TRUE(slam::optimize(no_double_prob.graph, state_clean).succeeded());
+    const auto marg_clean = slam::compute_marginal_covariances(no_double_prob.graph, state_clean);
+    EXPECT_TRUE(marg_clean.has_value());
+
+    slam::State state_double = double_prob.initial_state;
+    EXPECT_TRUE(slam::optimize(double_prob.graph, state_double).succeeded());
+    const auto marg_double = slam::compute_marginal_covariances(double_prob.graph, state_double);
+    EXPECT_TRUE(marg_double.has_value());
+
+    // Without double counting, P1 converges to exact ground truth gt_p1; double counting pulls P1 toward drifted n1,
+    // and double counting artificially shrinks P1's marginal covariance trace below the true Fisher bound.
+    const Eigen::Vector2d clean_err =
+        utils::siValue(state_clean.pose(slam::pose_variable_id(n1.pose_id)).translation) -
+        utils::siValue(gt_p1.translation);
+    const Eigen::Vector2d double_err =
+        utils::siValue(state_double.pose(slam::pose_variable_id(n1.pose_id)).translation) -
+        utils::siValue(gt_p1.translation);
+    EXPECT_TRUE(clean_err.norm() < 1.0e-5);
+    EXPECT_TRUE(double_err.norm() > 0.05);
+
+    const Eigen::Matrix3d cov_p1_clean =
+        *marg_clean->pose_covariance(slam::pose_variable_id(n1.pose_id));
+    const Eigen::Matrix3d cov_p1_double =
+        *marg_double->pose_covariance(slam::pose_variable_id(n1.pose_id));
+    EXPECT_TRUE(cov_p1_double.trace() < 0.65 * cov_p1_clean.trace());
+
+    // 2. Three-pose problem [P0, P1, P2]: UnconstrainedPosesOnly adds exactly 1 RelativePoseFactor bridging (P1, P2).
+    const std::vector<odometry::TrajectoryNode> three_poses = {n0, n1, n2};
+    const slam::BuiltSlamProblem bridge_prob =
+        slam::build_slam_problem(three_poses, landmarks, pure_cfg);
+    EXPECT_TRUE(bridge_prob.relative_pose_factor_count == 1);
+
+    slam::SlamBackend backend(pure_cfg);
+    const slam::SlamBackendResult bridge_res = backend.update(three_poses, landmarks);
+    EXPECT_TRUE(bridge_res.diagnostics.optimized_this_frame);
+    const Eigen::Vector2d p2_err =
+        utils::siValue(bridge_res.current_pose.translation) -
+        utils::siValue(gt_p2.translation);
+    EXPECT_TRUE(p2_err.norm() < 1.0e-4);
+    EXPECT_TRUE(bridge_res.current_pose_covariance.allFinite());
+    EXPECT_TRUE(bridge_res.current_pose_covariance.trace() > cov_p1_clean.trace());
+}
+
+void test_video_sequence_factor_graph_slam() {
+    const std::string video_path =
+        std::filesystem::exists("input/bcn_trackdrive/video.mp4")
+            ? "input/bcn_trackdrive/video.mp4"
+            : "../input/bcn_trackdrive/video.mp4";
+    const std::string config_path =
+        std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
+            ? "input/bcn_trackdrive/camera_config.yaml"
+            : "../input/bcn_trackdrive/camera_config.yaml";
+    const std::string model_path =
+        std::filesystem::exists("models/yolov9t_fsoco.onnx")
+            ? "models/yolov9t_fsoco.onnx"
+            : "../models/yolov9t_fsoco.onnx";
+
+    if (!std::filesystem::exists(video_path) ||
+        !std::filesystem::exists(config_path) ||
+        !std::filesystem::exists(model_path)) {
+        std::println("Skipping video sequence SLAM test (assets not found).");
+        return;
+    }
+
+    const YAML::Node config_root = YAML::LoadFile(config_path);
+    const perception::RoiMask roi_mask(perception::load_roi_config(config_root));
+    const mapping::CameraCalibration cal = mapping::load_camera_calibration(config_root);
+    const mapping::LocalConeMapper local_mapper(cal);
+    perception::YoloConeDetector detector(
+        perception::YoloConeDetectorConfig{.model_path = model_path}
+    );
+
+    cv::VideoCapture cap(video_path);
+    EXPECT_TRUE(cap.isOpened());
+    const double fps = std::max(1.0, cap.get(cv::CAP_PROP_FPS));
+    const utils::Duration dt = utils::duration(1.0 / fps);
+
+    // 1. Run 100 frames of frontend-only trajectory + global map, then verify batch graph initialization + optimization
+    // strictly reduces observation inconsistency and produces valid pose/landmark marginal covariances.
+    tracking::ConeTracker batch_tracker(cal);
+    odometry::MonocularOdometry batch_odom(cal);
+    mapping::GlobalConeMap batch_map(cal);
+
+    cv::Mat frame;
+    for (int32_t f = 0; f < 100 && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const auto dets = detector.detect(masked);
+        const auto obs = local_mapper.project(dets);
+        const auto tr = batch_tracker.update(obs, dt);
+        const auto ores = batch_odom.update(tr.tracks, dt);
+        (void)batch_map.update(tr.tracks, ores);
+    }
+
+    slam::BuiltSlamProblem batch_problem =
+        slam::build_slam_problem(batch_odom.trajectory(), batch_map.landmarks());
+    EXPECT_TRUE(batch_problem.pose_variable_count == batch_odom.trajectory().size());
+    EXPECT_TRUE(batch_problem.landmark_variable_count >= 15);
+    EXPECT_TRUE(batch_problem.cone_factor_count >= 400);
+
+    slam::State batch_state = std::move(batch_problem.initial_state);
+    const slam::OptimizationSummary batch_summary =
+        slam::optimize(batch_problem.graph, batch_state);
+    EXPECT_TRUE(batch_summary.succeeded());
+    EXPECT_TRUE(batch_summary.final_cost < batch_summary.initial_cost);
+
+    const auto batch_marginals =
+        slam::compute_marginal_covariances(batch_problem.graph, batch_state);
+    EXPECT_TRUE(batch_marginals.has_value());
+
+    std::println(
+        "[Video Batch SLAM (f=0..100)] poses: {} | landmarks: {} | cone_factors: {} | rel_factors: {} | cost: {:.2f} -> {:.2f} ({} iters)",
+        batch_problem.pose_variable_count,
+        batch_problem.landmark_variable_count,
+        batch_problem.cone_factor_count,
+        batch_problem.relative_pose_factor_count,
+        batch_summary.initial_cost,
+        batch_summary.final_cost,
+        batch_summary.iterations
+    );
+
+    // 2. Run online SlamBackend + GlobalConeMap landmark sync on high-yaw cornering segment (f=300..380).
+    tracking::ConeTracker online_tracker(cal);
+    odometry::MonocularOdometry online_odom(cal);
+    mapping::GlobalConeMap online_map(cal);
+    slam::SlamBackend online_backend;
+
+    cap.set(cv::CAP_PROP_POS_FRAMES, 300.0);
+    double max_backend_ms = 0.0;
+    slam::SlamBackendResult last_slam_res{};
+
+    for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const auto dets = detector.detect(masked);
+        const auto obs = local_mapper.project(dets);
+        const auto tr = online_tracker.update(obs, dt);
+
+        odometry::OdometryResult ores = online_odom.update(tr.tracks, dt);
+        ores.current_pose = online_backend.predict_world_pose(ores);
+        const mapping::GlobalMapResult mres = online_map.update(tr.tracks, ores);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        last_slam_res = online_backend.update(online_odom.trajectory(), mres.landmarks);
+        online_map.sync_optimized_landmarks(last_slam_res.optimized_landmarks);
+        const auto t1 = std::chrono::steady_clock::now();
+
+        const double elapsed_ms =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        max_backend_ms = std::max(max_backend_ms, elapsed_ms);
+    }
+
+    EXPECT_TRUE(last_slam_res.optimized_trajectory.size() == 80);
+    EXPECT_TRUE(last_slam_res.optimized_landmarks.size() >= 12);
+    EXPECT_TRUE(last_slam_res.current_pose_covariance.allFinite());
+    EXPECT_TRUE(last_slam_res.current_pose_covariance.trace() > 0.0);
+
+    for (const mapping::OptimizedLandmarkEstimate& lm_est : last_slam_res.optimized_landmarks) {
+        const Eigen::Vector2d pos_m = utils::siValue(lm_est.position);
+        const Eigen::Matrix2d cov_m2 = utils::siValue(lm_est.marginal_covariance);
+        EXPECT_TRUE(pos_m.allFinite());
+        EXPECT_TRUE(cov_m2.allFinite());
+        EXPECT_TRUE(cov_m2(0, 0) > 0.0 && cov_m2(1, 1) > 0.0);
+    }
+
+    std::println(
+        "[Video Online Corner SLAM (f=300..380)] poses: {} | opt_landmarks: {} | cone_factors: {} | rel_factors: {} | max_backend_ms: {:.2f} ms",
+        last_slam_res.diagnostics.pose_variables,
+        last_slam_res.optimized_landmarks.size(),
+        last_slam_res.diagnostics.cone_factors,
+        last_slam_res.diagnostics.relative_pose_factors,
+        max_backend_ms
+    );
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +946,8 @@ int main() {
     test_joint_optimization_gauss_newton_and_levenberg_marquardt();
     test_robust_loss_outlier_rejection();
     test_exact_marginal_covariances_vs_dense_inverse();
+    test_anti_double_counting_and_bridge_relative_pose_policy();
+    test_video_sequence_factor_graph_slam();
 
     if (g_failures > 0) {
         std::println(stderr, "{} test check(s) failed.", g_failures);

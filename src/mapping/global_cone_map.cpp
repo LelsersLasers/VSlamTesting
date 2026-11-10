@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -29,31 +30,16 @@ struct LandmarkAssociationMatrices {
     Eigen::MatrixXd cost_matrix{};
 };
 
-// Enforces a rotationally invariant cross-ray variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$
-// and shared calibration variance floor $\lambda \ge \sigma_{\min}^2$ in the covariance eigenbasis.
+// Wraps the shared eigenbasis covariance conditioning helper with GlobalMapConfig parameters.
 [[nodiscard]] Eigen::Matrix2d condition_world_observation_covariance(
     const Eigen::Matrix2d& raw_cov,
     const GlobalMapConfig& config
 ) noexcept {
-    const Eigen::Matrix2d sym = 0.5 * (raw_cov + raw_cov.transpose());
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
-    if (solver.info() != Eigen::Success) {
-        return sym;
-    }
-
-    const double min_sigma_m = std::max(
-        1.0e-3,
-        utils::siValue(config.min_landmark_positional_sigma)
+    return condition_cone_covariance_2d(
+        raw_cov,
+        config.min_landmark_positional_sigma,
+        config.cross_ray_variance_fraction
     );
-    const double min_var_m2 = min_sigma_m * min_sigma_m;
-    const double cross_fraction = std::clamp(config.cross_ray_variance_fraction, 0.0, 1.0);
-
-    Eigen::Vector2d evals = solver.eigenvalues();
-    evals(1) = std::max(evals(1), min_var_m2);
-    evals(0) = std::max({evals(0), cross_fraction * evals(1), min_var_m2});
-
-    const Eigen::Matrix2d& evecs = solver.eigenvectors();
-    return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
 }
 
 // Computes the conditioned world-frame observation information matrix $\Lambda_{\text{meas}} = \Sigma_{\text{cond},w}^{-1}$.
@@ -906,6 +892,29 @@ void tally_landmark_status_counts(
 
 } // namespace
 
+Eigen::Matrix2d condition_cone_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length min_positional_sigma,
+    double cross_ray_variance_fraction
+) noexcept {
+    const Eigen::Matrix2d sym = 0.5 * (raw_cov_m2 + raw_cov_m2.transpose());
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
+    if (solver.info() != Eigen::Success) {
+        return sym;
+    }
+
+    const double min_sigma_m = std::max(1.0e-5, utils::siValue(min_positional_sigma));
+    const double min_var_m2 = min_sigma_m * min_sigma_m;
+    const double cross_fraction = std::clamp(cross_ray_variance_fraction, 0.0, 1.0);
+
+    Eigen::Vector2d evals = solver.eigenvalues();
+    evals(1) = std::max(evals(1), min_var_m2);
+    evals(0) = std::max({evals(0), cross_fraction * evals(1), min_var_m2});
+
+    const Eigen::Matrix2d& evecs = solver.eigenvectors();
+    return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
+}
+
 const char* landmark_status_to_label(LandmarkStatus status) noexcept {
     switch (status) {
         case LandmarkStatus::Tentative:
@@ -978,6 +987,45 @@ GlobalConeMap::GlobalConeMap(
 
 void GlobalConeMap::reset() noexcept {
     this->stored_landmarks.clear();
+}
+
+void GlobalConeMap::sync_optimized_landmarks(
+    std::span<const OptimizedLandmarkEstimate> optimized_landmarks
+) {
+    if (optimized_landmarks.empty() || this->stored_landmarks.empty()) {
+        return;
+    }
+
+    std::unordered_map<utils::LandmarkId, size_t> idx_by_id;
+    idx_by_id.reserve(this->stored_landmarks.size());
+    for (size_t i = 0; i < this->stored_landmarks.size(); ++i) {
+        if (this->stored_landmarks[i].is_active()) {
+            idx_by_id.emplace(this->stored_landmarks[i].id, i);
+        }
+    }
+
+    for (const OptimizedLandmarkEstimate& opt : optimized_landmarks) {
+        const auto it = idx_by_id.find(opt.id);
+        if (it == idx_by_id.end()) {
+            continue;
+        }
+        GlobalLandmark& lm = this->stored_landmarks[it->second];
+        const Eigen::Vector2d opt_pos_m = utils::siValue(opt.position);
+        const Eigen::Matrix2d opt_cov_m2 = utils::siValue(opt.marginal_covariance);
+        if (!opt_pos_m.allFinite() || !opt_cov_m2.allFinite()) {
+            continue;
+        }
+
+        lm.position = opt.position;
+        lm.marginal_covariance = opt.marginal_covariance;
+        lm.information_vector = lm.information_matrix * opt_pos_m;
+
+        if (lm.status == LandmarkStatus::Tentative &&
+            lm.observation_count >= this->config.min_observations_to_confirm &&
+            opt_cov_m2.trace() <= this->config.max_confirmation_variance_m2) {
+            lm.status = LandmarkStatus::Confirmed;
+        }
+    }
 }
 
 GlobalMapResult GlobalConeMap::update(

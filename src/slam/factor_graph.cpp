@@ -137,14 +137,11 @@ LinearizedSystem assemble_linear_system(
             for (Eigen::Index c = 0; c < var_dim; ++c) {
                 const auto global_col = static_cast<int32_t>(var_entry.col_offset + c);
                 for (Eigen::Index r = 0; r < res_dim; ++r) {
-                    const double val = sqrt_w * j_blk.matrix(r, c);
-                    if (val != 0.0) {
-                        j_triplets.emplace_back(
-                            static_cast<int32_t>(row_offset + r),
-                            global_col,
-                            val
-                        );
-                    }
+                    j_triplets.emplace_back(
+                        static_cast<int32_t>(row_offset + r),
+                        global_col,
+                        sqrt_w * j_blk.matrix(r, c)
+                    );
                 }
             }
         }

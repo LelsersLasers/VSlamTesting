@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <Eigen/Core>
@@ -159,6 +160,21 @@ struct GlobalMapResult {
     GlobalMapDiagnostics diagnostics{};
 };
 
+// Optimized world-frame landmark position and marginal covariance produced by the SLAM backend.
+struct OptimizedLandmarkEstimate {
+    utils::LandmarkId id{};
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d marginal_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+};
+
+// Enforces a rotationally invariant cross-ray variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$
+// and positional variance floor $\lambda \ge \sigma_{\min}^2$ in the $2 \times 2$ covariance eigenbasis.
+[[nodiscard]] Eigen::Matrix2d condition_cone_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length min_positional_sigma,
+    double cross_ray_variance_fraction
+) noexcept;
+
 // Maps a LandmarkStatus enum value to a short human-readable string label.
 [[nodiscard]] const char* landmark_status_to_label(LandmarkStatus status) noexcept;
 
@@ -197,6 +213,11 @@ public:
 
     // Clears all stored landmarks and resets counters while keeping LandmarkId assignment monotonic.
     void reset() noexcept;
+
+    // Synchronizes active landmarks with optimized positions and marginal covariances from the factor-graph backend.
+    void sync_optimized_landmarks(
+        std::span<const OptimizedLandmarkEstimate> optimized_landmarks
+    );
 
     // Returns the full list of stored landmarks (Tentative, Confirmed, and Rejected).
     [[nodiscard]] const std::vector<GlobalLandmark>& landmarks() const noexcept {
