@@ -72,18 +72,19 @@ void draw_associated_observation(
         (assoc.status == tracking::AssociationStatus::AmbiguousRejected);
     const bool is_confirmed =
         (assoc.track_state == tracking::TrackState::Confirmed);
+    const mapping::LocalConeObservation& obs = assoc.observation;
 
     const cv::Scalar box_color = is_ambiguous
         ? cv::Scalar(220, 40, 255)
-        : perception::cone_color_to_bgr(assoc.color);
+        : perception::cone_color_to_bgr(obs.color);
     const int32_t box_thickness = (is_ambiguous || is_confirmed) ? 2 : 1;
 
-    if (assoc.bbox.width > 0 && assoc.bbox.height > 0) {
-        cv::rectangle(canvas, assoc.bbox, box_color, box_thickness, cv::LINE_AA);
+    if (obs.bbox.width > 0 && obs.bbox.height > 0) {
+        cv::rectangle(canvas, obs.bbox, box_color, box_thickness, cv::LINE_AA);
     }
 
     // Draw predicted ground position back-projected into image space and innovation vector.
-    const cv::Point base_px = clamp_to_image(assoc.base_uv, canvas.cols, canvas.rows);
+    const cv::Point base_px = clamp_to_image(obs.base_uv, canvas.cols, canvas.rows);
     if (assoc.predicted_track_position.has_value()) {
         if (const std::optional<cv::Point2f> pred_uv =
                 local_mapper.project_ground_to_pixel(*assoc.predicted_track_position)) {
@@ -132,8 +133,8 @@ void draw_associated_observation(
     } else {
         label = std::format(
             "{} {:.2f}",
-            perception::cone_color_to_label(assoc.color),
-            assoc.confidence
+            perception::cone_color_to_label(obs.color),
+            obs.confidence
         );
     }
 
@@ -143,7 +144,7 @@ void draw_associated_observation(
     draw_badge_label(
         canvas,
         label,
-        cv::Point(assoc.bbox.x, std::max(16, assoc.bbox.y - 4)),
+        cv::Point(obs.bbox.x, std::max(16, obs.bbox.y - 4)),
         box_color,
         bg_col
     );
@@ -205,7 +206,7 @@ cv::Mat draw_tracking_overlay(
     projected_ids.reserve(tracking_result.observation_associations.size());
     for (const tracking::ObservationAssociation& assoc :
          tracking_result.observation_associations) {
-        projected_ids.insert(assoc.detection_id);
+        projected_ids.insert(assoc.observation.detection_id);
         draw_associated_observation(annotated, assoc, local_mapper);
     }
 

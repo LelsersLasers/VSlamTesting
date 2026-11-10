@@ -373,17 +373,12 @@ struct AssociationClassification {
 
     for (size_t j = 0; j < num_obs; ++j) {
         result.obs_associations[j] = ObservationAssociation{
-            .detection_id = observations[j].detection_id,
+            .observation = observations[j],
             .track_id = std::nullopt,
             .track_state = TrackState::Tentative,
             .status = AssociationStatus::NewTrack,
             .mahalanobis_distance = 0.0,
-            .observation_position = observations[j].position,
-            .predicted_track_position = std::nullopt,
-            .bbox = observations[j].bbox,
-            .base_uv = observations[j].base_uv,
-            .color = observations[j].color,
-            .confidence = observations[j].confidence
+            .predicted_track_position = std::nullopt
         };
     }
 
@@ -809,7 +804,7 @@ TrackingResult ConeTracker::update(
             assoc.status = AssociationStatus::Matched;
             assoc.mahalanobis_distance = best_maha;
             assoc.predicted_track_position = pred_track.predicted_position;
-            assoc.color = updated.color;
+            assoc.observation.color = updated.color;
 
             ++diag.matched_count;
             surviving_tracks.push_back(std::move(updated));

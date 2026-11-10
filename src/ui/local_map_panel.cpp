@@ -146,7 +146,7 @@ static void draw_ambiguous_observations(
         if (assoc.status != tracking::AssociationStatus::AmbiguousRejected) {
             continue;
         }
-        const ImVec2 pt_px = tf.to_screen(assoc.observation_position);
+        const ImVec2 pt_px = tf.to_screen(assoc.observation.position);
         draw_list->AddCircle(pt_px, 7.5f, amb_col, 16, 2.0f);
         draw_list->AddText(
             ImVec2(pt_px.x + 8.0f, pt_px.y - 7.0f),

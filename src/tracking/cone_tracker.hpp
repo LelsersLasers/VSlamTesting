@@ -103,17 +103,12 @@ struct ConeTrack {
 
 // Diagnostic record linking a single current-frame observation to its association outcome.
 struct ObservationAssociation {
-    utils::DetectionId detection_id{};
+    mapping::LocalConeObservation observation{};
     std::optional<utils::TrackId> track_id{};
     TrackState track_state{TrackState::Tentative};
     AssociationStatus status{AssociationStatus::NewTrack};
     double mahalanobis_distance{0.0};
-    utils::Position2d observation_position{utils::pos2d(0.0, 0.0)};
     std::optional<utils::Position2d> predicted_track_position{};
-    cv::Rect bbox{};
-    cv::Point2f base_uv{0.0f, 0.0f};
-    perception::ConeColor color{perception::ConeColor::Unknown};
-    float confidence{0.0f};
 };
 
 // Aggregate per-frame tracking and data association diagnostics.

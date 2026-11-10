@@ -208,15 +208,19 @@ OdometryResult MonocularOdometry::update(
 
     if (reg_res.is_accepted()) {
         // Accepted registration: update world pose, covariance, and smoothed velocities.
-        this->has_received_valid_update = true;
         this->consecutive_failures = 0;
         this->last_valid_frame = current_frame;
         this->last_valid_timestamp = this->elapsed_time;
         pose_observable = true;
 
-        this->current_state = (reg_res.status == RegistrationStatus::Success)
-            ? EstimatorState::Tracking
-            : EstimatorState::Degraded;
+        if (reg_res.status == RegistrationStatus::Success) {
+            this->has_received_valid_update = true;
+            this->current_state = EstimatorState::Tracking;
+        } else {
+            this->current_state = this->has_received_valid_update
+                ? EstimatorState::Degraded
+                : EstimatorState::Initializing;
+        }
 
         step_motion = reg_res.relative_pose;
         step_cov = reg_res.covariance;
