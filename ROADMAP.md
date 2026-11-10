@@ -41,14 +41,14 @@
 
 ## 3. Persistent global cone map
 
-- [ ] Initialize new global landmarks from local observations and estimated vehicle poses
-- [ ] Associate observations with existing landmarks, keeping track IDs separate from landmark IDs
-- [ ] Store each landmark's position, color evidence, observation history, and status
-- [ ] Propagate local observation and pose uncertainty into map estimates
-- [ ] Implement initial probabilistic fusion of repeated observations
-- [ ] Prevent premature landmark merges and handle duplicate / false landmarks
-- [ ] Render the persistent map, current pose, and landmark uncertainty ellipses
-- [ ] Show whether a landmark is tentative, confirmed, or rejected
+- [x] Initialize new global landmarks from local observations and estimated vehicle poses
+- [x] Associate observations with existing landmarks, keeping track IDs separate from landmark IDs
+- [x] Store each landmark's position, color evidence, observation history, and status
+- [x] Propagate local observation and pose uncertainty into map estimates
+- [x] Implement initial probabilistic fusion of repeated observations
+- [x] Prevent premature landmark merges and handle duplicate / false landmarks
+- [x] Render the persistent map, current pose, and landmark uncertainty ellipses
+- [x] Show whether a landmark is tentative, confirmed, or rejected
 
 **Done when:** cones remain at stable world positions as the car passes them, even though the initial trajectory may drift.
 
@@ -146,7 +146,7 @@ public:
 - [x] Propagate uncertainty through camera/ground-plane projection using Jacobians
 - [x] Include camera calibration and ground-plane assumption uncertainty where possible
 - [x] Account for anisotropic depth-vs-lateral uncertainty, especially for distant cones
-- [ ] Distinguish observation covariance from optimized landmark marginal covariance
+- [x] Distinguish observation covariance from optimized landmark marginal covariance
 - [x] Avoid treating repeated measurements with shared calibration errors as fully independent
 - [x] Require enough distinct, well-conditioned landmark correspondences before accepting a pose update
 - [x] Detect degenerate geometry, near-horizon projections, and weakly constrained motion
