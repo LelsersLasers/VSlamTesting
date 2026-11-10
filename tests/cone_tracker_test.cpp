@@ -116,6 +116,38 @@ void test_hungarian_solver() {
     const std::vector<tracking::AssignmentPair> m3 =
         tracking::solve_hungarian(cost_rect, 0.5);
     EXPECT_TRUE(m3.empty());
+
+    // 4. Gated association classifier: priority shielding, exemption mask, and Pass 4 gate blocking.
+    Eigen::MatrixXd maha(2, 3);
+    maha << 1.0, 2.2, 10.0,
+            1.2, 9.0, 10.0;
+    const std::vector<tracking::AssignmentPair> candidates = {
+        tracking::AssignmentPair{.row = 0, .col = 0, .cost = 1.0}
+    };
+    const std::vector<Eigen::Vector2d> col_pos = {
+        Eigen::Vector2d(10.0, 1.0),
+        Eigen::Vector2d(10.0, 1.5),
+        Eigen::Vector2d(15.0, -2.0)
+    };
+    // Row 0 has higher priority (1) than competing Row 1 (0), so Row 1 does not invalidate Row 0's match;
+    // Column 1 is outside ambiguous_mahalanobis_margin (1.0 + 0.6 < 2.2) so Row 0 matches Column 0,
+    // while Column 1 (maha 2.2 <= 3.5) is flagged in Pass 4 so it does not spawn a duplicate!
+    const std::vector<uint8_t> priorities = {1, 0};
+    const tracking::GatedAssociationResult gated = tracking::classify_gated_associations(
+        maha,
+        candidates,
+        col_pos,
+        priorities,
+        tracking::GatedAssociationConfig{
+            .mahalanobis_gate = 3.5,
+            .ambiguous_mahalanobis_margin = 0.60,
+            .min_ambiguous_col_separation_m = 0.15
+        }
+    );
+    EXPECT_TRUE(gated.row_matched_col[0] == 0);
+    EXPECT_TRUE(gated.col_matched_row[0] == 0);
+    EXPECT_TRUE(gated.col_ambiguous_row[1] == 0);
+    EXPECT_TRUE(!gated.col_matched_row[2].has_value() && !gated.col_ambiguous_row[2].has_value());
 }
 
 void test_ground_to_pixel_roundtrip() {
