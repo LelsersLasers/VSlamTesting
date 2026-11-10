@@ -154,6 +154,44 @@ Eigen::Matrix3d propagate_pose_covariance(
     return (j_a * cov_a * j_a.transpose() + j_b * cov_b * j_b.transpose()).eval();
 }
 
+utils::Position2d transform_point_with_jacobians(
+    const Pose2d& pose,
+    const utils::Position2d& local_pt,
+    Eigen::Matrix<double, 2, 3>& jacobian_pose,
+    Eigen::Matrix2d& jacobian_pt
+) noexcept {
+    const double psi = utils::siValue(pose.yaw);
+    const double c = std::cos(psi);
+    const double s = std::sin(psi);
+    const Eigen::Vector2d p_v = utils::siValue(local_pt);
+
+    jacobian_pose << 1.0, 0.0, -p_v.x() * s - p_v.y() * c,
+                     0.0, 1.0,  p_v.x() * c - p_v.y() * s;
+    jacobian_pt << c, -s,
+                   s,  c;
+
+    const Eigen::Vector2d p_w = jacobian_pt * p_v + utils::siValue(pose.translation);
+    return utils::pos2d(p_w);
+}
+
+utils::Covariance2d propagate_point_covariance(
+    const Pose2d& pose,
+    const Eigen::Matrix3d& pose_cov,
+    const utils::Position2d& local_pt,
+    const utils::Covariance2d& local_cov
+) noexcept {
+    Eigen::Matrix<double, 2, 3> j_pose;
+    Eigen::Matrix2d j_pt;
+    (void)transform_point_with_jacobians(pose, local_pt, j_pose, j_pt);
+
+    const Eigen::Matrix2d local_cov_m2 = utils::siValue(local_cov);
+    const Eigen::Matrix2d total_cov_m2 = (
+        j_pose * pose_cov * j_pose.transpose() +
+        j_pt * local_cov_m2 * j_pt.transpose()
+    ).eval();
+    return utils::cov2d(total_cov_m2);
+}
+
 CameraToVehicleTransform::CameraToVehicleTransform(
     const utils::Position3d& mount_position,
     utils::Angle roll,

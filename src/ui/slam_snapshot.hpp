@@ -50,9 +50,9 @@ struct SlamSnapshot {
     );
 
     const geometry::Pose2d& w_from_v = odom_res.current_pose;
-    const double psi = utils::siValue(w_from_v.yaw);
-    const double c = std::cos(psi);
-    const double s = std::sin(psi);
+    const Eigen::Matrix3d step_pose_cov = odom_res.latest_registration.is_accepted()
+        ? odom_res.latest_registration.covariance
+        : Eigen::Matrix3d::Zero();
 
     std::vector<WorldProjectedCone> world_cones;
     world_cones.reserve(tracks.size());
@@ -63,31 +63,19 @@ struct SlamSnapshot {
         }
 
         const utils::Position2d world_pos = w_from_v.transform_point(track.position);
-        const Eigen::Matrix2d obs_world_cov =
-            utils::siValue(w_from_v.transform_covariance(track.position_covariance()));
-
-        // Propagate current relative-pose uncertainty into the cone's world position covariance
-        // without double-counting the full-lap accumulated trajectory covariance (already shown on the vehicle pose):
-        // $$ J_{\text{pose}} = \begin{bmatrix} 1 & 0 & -x_v \sin\psi - y_v \cos\psi \\ 0 & 1 & x_v \cos\psi - y_v \sin\psi \end{bmatrix} $$
-        const Eigen::Vector2d p_v = utils::siValue(track.position);
-        Eigen::Matrix<double, 2, 3> j_pose;
-        j_pose << 1.0, 0.0, -p_v.x() * s - p_v.y() * c,
-                  0.0, 1.0,  p_v.x() * c - p_v.y() * s;
-
-        const Eigen::Matrix3d step_pose_cov = odom_res.latest_registration.is_accepted()
-            ? odom_res.latest_registration.covariance
-            : Eigen::Matrix3d::Zero();
-        const Eigen::Matrix2d total_world_cov = (
-            obs_world_cov +
-            j_pose * step_pose_cov * j_pose.transpose()
-        ).eval();
+        const utils::Covariance2d total_world_cov = geometry::propagate_point_covariance(
+            w_from_v,
+            step_pose_cov,
+            track.position,
+            track.position_covariance()
+        );
 
         world_cones.push_back(WorldProjectedCone{
             .track_id = track.id,
             .state = track.state,
             .color = track.color,
             .world_position = world_pos,
-            .world_covariance = utils::cov2d(total_world_cov),
+            .world_covariance = total_world_cov,
             .is_registration_inlier = inlier_ids.contains(track.id)
         });
     }

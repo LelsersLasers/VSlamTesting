@@ -83,6 +83,24 @@ struct Pose2d {
     const Eigen::Matrix3d& cov_b
 ) noexcept;
 
+// Transforms a 2D point $\mathbf{p}' = R(\psi)\,\mathbf{p} + \mathbf{t}$ and populates the analytical Jacobians
+// $J_{\text{pose}} = \frac{\partial \mathbf{p}'}{\partial (x, y, \psi)} \in \mathbb{R}^{2 \times 3}$ and $J_{\text{pt}} = \frac{\partial \mathbf{p}'}{\partial \mathbf{p}} = R(\psi) \in \mathbb{R}^{2 \times 2}$.
+[[nodiscard]] utils::Position2d transform_point_with_jacobians(
+    const Pose2d& pose,
+    const utils::Position2d& local_pt,
+    Eigen::Matrix<double, 2, 3>& jacobian_pose,
+    Eigen::Matrix2d& jacobian_pt
+) noexcept;
+
+// Propagates a $3 \times 3$ pose covariance and $2 \times 2$ local point covariance into a $2 \times 2$ target-frame point covariance:
+// $$ \Sigma' = J_{\text{pose}}\, \Sigma_{\text{pose}}\, J_{\text{pose}}^\top + J_{\text{pt}}\, \Sigma_{\text{pt}}\, J_{\text{pt}}^\top $$
+[[nodiscard]] utils::Covariance2d propagate_point_covariance(
+    const Pose2d& pose,
+    const Eigen::Matrix3d& pose_cov,
+    const utils::Position2d& local_pt,
+    const utils::Covariance2d& local_cov
+) noexcept;
+
 // Explicit 3D rigid transform $T_{\text{veh}\leftarrow\text{cam}} \in \text{SE}(3)$ between the OpenCV optical
 // camera frame ($\mathcal{F}_c$: $+X_c$ right, $+Y_c$ down, $+Z_c$ forward) and the ISO 8855 vehicle frame
 // ($\mathcal{F}_v$: $+X_v$ forward, $+Y_v$ left, $+Z_v$ up, origin on ground below rear axle).

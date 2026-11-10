@@ -78,6 +78,15 @@ struct LocalConeObservation {
 // Loads camera intrinsics and extrinsics from camera_config.yaml into mp-units quantities.
 [[nodiscard]] CameraCalibration load_camera_calibration(const std::string& yaml_path);
 
+// Returns true if a 2D ground position in the vehicle frame $\mathcal{F}_v$ lies inside the camera's forward field of view:
+// $$ X_v > X_{\text{cam}} + x_{\text{margin}}, \quad |\text{wrap}(\text{atan2}(Y_v - Y_{\text{cam}}, X_v - X_{\text{cam}}) - \psi_{\text{cam}})| \le \frac{\text{HFOV}}{2} + \psi_{\text{margin}} $$
+[[nodiscard]] bool is_within_camera_fov(
+    const utils::Position2d& vehicle_pos,
+    const CameraCalibration& calibration,
+    utils::Length min_x_margin = utils::length(0.25),
+    utils::Angle half_angle_margin = utils::degAngle(6.0)
+) noexcept;
+
 // Projects 2D cone detections onto the local vehicle ground plane and computes 2D uncertainty.
 class LocalConeMapper {
 public:

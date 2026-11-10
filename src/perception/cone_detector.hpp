@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -18,6 +19,28 @@ enum class ConeColor : uint8_t {
     BigOrange = 3,
     Unknown = 4
 };
+
+// Accumulated confidence-weighted evidence across the 4 known cone color classes (Blue, Yellow, Orange, BigOrange).
+using ColorEvidence = std::array<double, 4>;
+
+// Updated color evidence histogram and resolved dominant ConeColor.
+struct ColorEstimate {
+    ColorEvidence evidence{0.0, 0.0, 0.0, 0.0};
+    ConeColor dominant_color{ConeColor::Unknown};
+};
+
+// Returns true if color is either Orange or BigOrange.
+[[nodiscard]] constexpr bool is_orange_family(ConeColor color) noexcept {
+    return color == ConeColor::Orange || color == ConeColor::BigOrange;
+}
+
+// Accumulates confidence-weighted color evidence and resolves the dominant ConeColor.
+[[nodiscard]] ColorEstimate accumulate_color_evidence(
+    ColorEvidence evidence,
+    ConeColor current_color,
+    ConeColor obs_color,
+    double weight
+) noexcept;
 
 // 8-bit RGB color triplet shared by OpenCV and ImGui rendering.
 struct RgbColor {

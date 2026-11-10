@@ -19,12 +19,6 @@ namespace tracking {
 
 namespace {
 
-// Updated color evidence histogram and resolved dominant ConeColor.
-struct ColorEstimate {
-    std::array<double, 4> evidence{0.0, 0.0, 0.0, 0.0};
-    perception::ConeColor dominant_color{perception::ConeColor::Unknown};
-};
-
 // Gated Mahalanobis distance and combined assignment cost matrices for a tracking step.
 struct AssociationMatrices {
     Eigen::MatrixXd maha_matrix{};
@@ -39,33 +33,6 @@ struct AssociationClassification {
     std::vector<bool> obs_ambiguous{};
     std::vector<ObservationAssociation> obs_associations{};
 };
-
-// Accumulates confidence-weighted color evidence and resolves the dominant cone color.
-[[nodiscard]] ColorEstimate accumulate_color_evidence(
-    std::array<double, 4> evidence,
-    perception::ConeColor current_color,
-    perception::ConeColor obs_color,
-    float confidence,
-    const ConeTrackerConfig& config
-) noexcept {
-    const auto idx = static_cast<size_t>(std::to_underlying(obs_color));
-    if (idx < evidence.size()) {
-        evidence[idx] += std::max(
-            config.min_color_evidence_weight,
-            static_cast<double>(confidence)
-        );
-    }
-
-    const auto best_it = std::ranges::max_element(evidence);
-    const perception::ConeColor resolved_color = (*best_it > 0.0)
-        ? static_cast<perception::ConeColor>(std::distance(evidence.begin(), best_it))
-        : current_color;
-
-    return ColorEstimate{
-        .evidence = evidence,
-        .dominant_color = resolved_color
-    };
-}
 
 // Computes additive cost penalty for color compatibility, or std::nullopt when incompatible.
 [[nodiscard]] std::optional<double> compute_color_penalty(
@@ -82,12 +49,8 @@ struct AssociationClassification {
     }
 
     // Small orange and big orange gate cones share hue and can toggle near the height boundary.
-    const bool both_orange =
-        (track.color == perception::ConeColor::Orange ||
-         track.color == perception::ConeColor::BigOrange) &&
-        (obs.color == perception::ConeColor::Orange ||
-         obs.color == perception::ConeColor::BigOrange);
-    if (both_orange) {
+    if (perception::is_orange_family(track.color) &&
+        perception::is_orange_family(obs.color)) {
         return config.orange_variant_penalty;
     }
 
@@ -97,32 +60,6 @@ struct AssociationClassification {
         return std::nullopt;
     }
     return config.low_confidence_color_mismatch_penalty;
-}
-
-// Returns true if the predicted 2D ground position lies inside the camera's forward field of view:
-// $$ X_v > X_{\text{cam}} + x_{\text{margin}}, \quad |\text{wrap}(\text{atan2}(Y_v - Y_{\text{cam}}, X_v - X_{\text{cam}}) - \psi_{\text{cam}})| \le \frac{\text{HFOV}}{2} + \psi_{\text{margin}} $$
-[[nodiscard]] bool is_within_camera_fov(
-    const utils::Position2d& pos,
-    const mapping::CameraCalibration& calibration,
-    const ConeTrackerConfig& config
-) noexcept {
-    const utils::Length cam_x = utils::x(calibration.position);
-    const utils::Length cam_y = utils::y(calibration.position);
-    const utils::Length dx = utils::x(pos) - cam_x;
-    const utils::Length dy = utils::y(pos) - cam_y;
-
-    if (dx <= config.fov_min_x_margin) {
-        return false;
-    }
-
-    const double bearing_rad = std::atan2(utils::siValue(dy), utils::siValue(dx));
-    const double yaw_rad = utils::siValue(calibration.yaw);
-    const double angle_diff_rad =
-        std::remainder(bearing_rad - yaw_rad, 2.0 * std::numbers::pi);
-    const double half_fov_rad =
-        0.5 * utils::siValue(calibration.hfov) + utils::siValue(config.fov_half_angle_margin);
-
-    return std::abs(angle_diff_rad) <= half_fov_rad;
 }
 
 // Returns a new ConeTrack predicted forward by dt_s using a constant-velocity model:
@@ -553,12 +490,15 @@ struct AssociationClassification {
     updated.velocity = utils::vel2d(x_upd(2), x_upd(3));
     updated.latest_observation = obs;
 
-    const ColorEstimate color_est = accumulate_color_evidence(
+    const double color_weight = std::max(
+        config.min_color_evidence_weight,
+        static_cast<double>(obs.confidence)
+    );
+    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
         predicted_track.color_evidence,
         predicted_track.color,
         obs.color,
-        obs.confidence,
-        config
+        color_weight
     );
     updated.color_evidence = color_est.evidence;
     updated.color = color_est.dominant_color;
@@ -661,12 +601,15 @@ struct AssociationClassification {
     state_cov(2, 2) = vel_var;
     state_cov(3, 3) = vel_var;
 
-    const ColorEstimate color_est = accumulate_color_evidence(
+    const double color_weight = std::max(
+        config.min_color_evidence_weight,
+        static_cast<double>(obs.confidence)
+    );
+    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
         {0.0, 0.0, 0.0, 0.0},
         perception::ConeColor::Unknown,
         obs.color,
-        obs.confidence,
-        config
+        color_weight
     );
 
     return ConeTrack{
@@ -811,10 +754,11 @@ TrackingResult ConeTracker::update(
             continue;
         }
 
-        const bool in_fov = is_within_camera_fov(
+        const bool in_fov = mapping::is_within_camera_fov(
             pred_track.predicted_position,
             this->calibration,
-            this->config
+            this->config.fov_min_x_margin,
+            this->config.fov_half_angle_margin
         );
         if (!classification.track_ambiguous_maha[i].has_value() && !in_fov) {
             ++diag.out_of_fov_count;

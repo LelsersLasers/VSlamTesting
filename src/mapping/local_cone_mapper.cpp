@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <optional>
 
 #include <Eigen/Core>
@@ -222,6 +223,31 @@ CameraCalibration load_camera_calibration(const YAML::Node& root) {
 
 CameraCalibration load_camera_calibration(const std::string& yaml_path) {
     return load_camera_calibration(YAML::LoadFile(yaml_path));
+}
+
+bool is_within_camera_fov(
+    const utils::Position2d& vehicle_pos,
+    const CameraCalibration& calibration,
+    utils::Length min_x_margin,
+    utils::Angle half_angle_margin
+) noexcept {
+    const utils::Length cam_x = utils::x(calibration.position);
+    const utils::Length cam_y = utils::y(calibration.position);
+    const utils::Length dx = utils::x(vehicle_pos) - cam_x;
+    const utils::Length dy = utils::y(vehicle_pos) - cam_y;
+
+    if (dx <= min_x_margin) {
+        return false;
+    }
+
+    const double bearing_rad = std::atan2(utils::siValue(dy), utils::siValue(dx));
+    const double yaw_rad = utils::siValue(calibration.yaw);
+    const double angle_diff_rad =
+        std::remainder(bearing_rad - yaw_rad, 2.0 * std::numbers::pi);
+    const double half_fov_rad =
+        0.5 * utils::siValue(calibration.hfov) + utils::siValue(half_angle_margin);
+
+    return std::abs(angle_diff_rad) <= half_fov_rad;
 }
 
 LocalConeMapper::LocalConeMapper(
