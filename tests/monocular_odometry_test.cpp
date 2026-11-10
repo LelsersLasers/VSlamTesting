@@ -480,6 +480,11 @@ void test_degeneracy_and_observability_policies() {
                     std::abs(utils::siValue(*ores.smoothed_speed) - 4.8) < 0.25
                 );
             }
+            EXPECT_TRUE(ores.latest_node.has_value());
+            EXPECT_TRUE(utils::x(ores.trajectory_max) >= utils::x(ores.current_pose.translation));
+            const ui::SlamSnapshot snap =
+                ui::build_slam_snapshot(ores.frame_index, 0.5, ores, tr.tracks);
+            EXPECT_TRUE(snap.current_world_cones.size() == 4);
         }
     }
 }

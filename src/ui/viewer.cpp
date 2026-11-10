@@ -52,6 +52,7 @@ static void draw_workspace(
     const FrameTexture& detections_tex,
     const VisionSnapshot& vision_snapshot,
     const SlamSnapshot& slam_snapshot,
+    const std::vector<odometry::TrajectoryNode>& trajectory,
     const std::vector<std::string>& detector_names,
     const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
@@ -149,6 +150,7 @@ static void draw_workspace(
             "GlobalMapPanel",
             "5. Monocular Trajectory & Relative Pose Estimation (World Frame + Speed-Colored Path)",
             slam_snapshot,
+            trajectory,
             ImVec2(0.0f, 0.0f)
         );
     }
@@ -194,6 +196,13 @@ void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
 
 void Viewer::publish_slam_snapshot(SlamSnapshot snapshot) {
     std::scoped_lock lock(this->snapshot_mutex);
+    if (snapshot.odometry.frame_index <= 1) {
+        this->pending_trajectory_reset = true;
+        this->pending_trajectory_nodes.clear();
+    }
+    if (snapshot.odometry.latest_node.has_value()) {
+        this->pending_trajectory_nodes.push_back(*snapshot.odometry.latest_node);
+    }
     snapshot.sequence = this->next_slam_sequence++;
     this->latest_slam_snapshot = std::make_shared<const SlamSnapshot>(std::move(snapshot));
 }
@@ -223,7 +232,8 @@ void Viewer::sync_snapshots(
     FrameTexture& masked_tex,
     FrameTexture& detections_tex,
     std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
-    std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
+    std::shared_ptr<const SlamSnapshot>& active_slam_snapshot,
+    std::vector<odometry::TrajectoryNode>& active_trajectory
 ) {
     bool upload_textures = false;
     {
@@ -239,6 +249,16 @@ void Viewer::sync_snapshots(
         }
         if (this->latest_slam_snapshot->sequence != active_slam_snapshot->sequence) {
             active_slam_snapshot = this->latest_slam_snapshot;
+            if (this->pending_trajectory_reset) {
+                active_trajectory.clear();
+                this->pending_trajectory_reset = false;
+            }
+            active_trajectory.insert(
+                active_trajectory.end(),
+                this->pending_trajectory_nodes.begin(),
+                this->pending_trajectory_nodes.end()
+            );
+            this->pending_trajectory_nodes.clear();
         }
     }
 
@@ -266,6 +286,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
         std::make_shared<const VisionSnapshot>();
     std::shared_ptr<const SlamSnapshot> active_slam_snapshot =
         std::make_shared<const SlamSnapshot>();
+    std::vector<odometry::TrajectoryNode> active_trajectory{};
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
@@ -275,7 +296,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
             masked_tex,
             detections_tex,
             active_vision_snapshot,
-            active_slam_snapshot
+            active_slam_snapshot,
+            active_trajectory
         );
         draw_workspace(
             original_tex,
@@ -283,6 +305,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             detections_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
+            active_trajectory,
             this->detector_names,
             this->calibration,
             this->paused,

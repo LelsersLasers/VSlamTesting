@@ -25,7 +25,7 @@ struct WorldProjectedCone {
     bool is_registration_inlier{false};
 };
 
-// Immutable, versioned snapshot of monocular pose estimation and trajectory state
+// Immutable, versioned snapshot of monocular pose estimation state
 // published to the UI render thread independently of VisionSnapshot.
 struct SlamSnapshot {
     uint64_t sequence{0};
@@ -33,17 +33,15 @@ struct SlamSnapshot {
     double compute_ms{0.0};
 
     odometry::OdometryResult odometry{};
-    std::vector<odometry::TrajectoryNode> trajectory{};
     std::vector<WorldProjectedCone> current_world_cones{};
 };
 
 // Projects current vehicle-frame tracks into the world frame $\mathcal{F}_w$ with propagated pose + observation covariance,
-// and packages an immutable SlamSnapshot for the UI.
+// and packages an immutable SlamSnapshot for the UI without copying the full historical trajectory.
 [[nodiscard]] inline SlamSnapshot build_slam_snapshot(
     uint64_t frame_index,
     double compute_ms,
     const odometry::OdometryResult& odom_res,
-    std::vector<odometry::TrajectoryNode> trajectory,
     const std::vector<tracking::ConeTrack>& tracks
 ) {
     std::unordered_set<utils::TrackId> inlier_ids(
@@ -99,7 +97,6 @@ struct SlamSnapshot {
         .frame_index = frame_index,
         .compute_ms = compute_ms,
         .odometry = odom_res,
-        .trajectory = std::move(trajectory),
         .current_world_cones = std::move(world_cones)
     };
 }

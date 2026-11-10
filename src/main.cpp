@@ -89,9 +89,10 @@ int main(int argc, char** argv) {
     cv::Mat frame;
     uint64_t frame_index = 0;
     size_t last_det_idx = detectors.size();
+    bool video_eof = false;
     auto next_frame_time = std::chrono::steady_clock::now();
 
-    // Process video frames in real time until EOF or the user closes the UI window.
+    // Process video frames in real time and keep the UI open at EOF until the user closes the window.
     while (viewer.is_running()) {
         const bool paused = viewer.is_paused();
         const size_t det_idx = std::min(
@@ -100,18 +101,24 @@ int main(int argc, char** argv) {
         );
 
         bool should_process = false;
-        if (!paused || frame.empty()) {
-            if (!cap.read(frame)) {
-                break;
+        if (!video_eof && (!paused || frame.empty())) {
+            cv::Mat next_frame;
+            if (cap.read(next_frame)) {
+                frame = std::move(next_frame);
+                ++frame_index;
+                if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
+                    cone_tracker.reset();
+                    monocular_odometry.reset();
+                }
+                should_process = true;
+            } else {
+                video_eof = true;
+                if (frame.empty()) {
+                    break;
+                }
             }
-            ++frame_index;
-            if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
-                cone_tracker.reset();
-                monocular_odometry.reset();
-            }
-            should_process = true;
-        } else if (det_idx != last_det_idx) {
-            // Reset temporal tracker and odometry when switching detectors while paused.
+        } else if (!frame.empty() && det_idx != last_det_idx) {
+            // Reset temporal tracker and odometry when switching detectors while paused or at EOF.
             cone_tracker.reset();
             monocular_odometry.reset();
             should_process = true;
@@ -152,7 +159,6 @@ int main(int argc, char** argv) {
                 frame_index,
                 odom_ms,
                 odom_res,
-                monocular_odometry.trajectory(),
                 tracking_res.tracks
             );
 
@@ -183,7 +189,7 @@ int main(int argc, char** argv) {
         const auto frame_duration =
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
         const auto now = std::chrono::steady_clock::now();
-        if (paused) {
+        if (paused || video_eof) {
             next_frame_time = now + frame_duration;
         } else {
             next_frame_time = std::max(next_frame_time + frame_duration, now);

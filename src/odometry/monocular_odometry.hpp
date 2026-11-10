@@ -93,6 +93,9 @@ struct OdometryResult {
     utils::AngularSpeed yaw_rate_sigma{utils::angularSpeed(0.0)};
 
     utils::Length total_distance{utils::length(0.0)};
+    std::optional<TrajectoryNode> latest_node{};
+    utils::Position2d trajectory_min{utils::pos2d(0.0, 0.0)};
+    utils::Position2d trajectory_max{utils::pos2d(0.0, 0.0)};
 };
 
 // Maps an EstimatorState enum value to a short human-readable string label.
@@ -151,6 +154,8 @@ private:
     utils::Speed latest_speed_sigma{utils::speed(0.0)};
     utils::AngularSpeed latest_yaw_rate_sigma{utils::angularSpeed(0.0)};
     utils::Length accumulated_distance{utils::length(0.0)};
+    utils::Position2d min_trajectory_pos{utils::pos2d(0.0, 0.0)};
+    utils::Position2d max_trajectory_pos{utils::pos2d(0.0, 0.0)};
 };
 
 } // namespace odometry

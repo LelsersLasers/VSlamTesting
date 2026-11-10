@@ -44,9 +44,8 @@ struct WorldViewportTransform {
         }
     };
 
-    for (const odometry::TrajectoryNode& node : snapshot.trajectory) {
-        expand_bounds(node.world_from_vehicle.translation);
-    }
+    expand_bounds(snapshot.odometry.trajectory_min);
+    expand_bounds(snapshot.odometry.trajectory_max);
     for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
         if (cone.is_registration_inlier ||
             cone.state == tracking::TrackState::Confirmed) {
@@ -417,13 +416,14 @@ void draw_global_map_panel(
     const char* panel_id,
     const char* title,
     const SlamSnapshot& slam_snapshot,
+    const std::vector<odometry::TrajectoryNode>& trajectory,
     ImVec2 panel_size
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::Text(
             "%s — %zu trajectory poses, %zu active world cones",
             title,
-            slam_snapshot.trajectory.size(),
+            trajectory.size(),
             slam_snapshot.current_world_cones.size()
         );
         ImGui::Separator();
@@ -453,7 +453,7 @@ void draw_global_map_panel(
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
             draw_world_cones(draw_list, tf.viewport, slam_snapshot.current_world_cones);
-            draw_speed_colored_trajectory(draw_list, tf.viewport, slam_snapshot.trajectory);
+            draw_speed_colored_trajectory(draw_list, tf.viewport, trajectory);
             draw_world_vehicle_pose(
                 draw_list,
                 tf.viewport,

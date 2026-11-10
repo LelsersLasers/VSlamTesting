@@ -21,6 +21,7 @@ void draw_global_map_panel(
     const char* panel_id,
     const char* title,
     const SlamSnapshot& slam_snapshot,
+    const std::vector<odometry::TrajectoryNode>& trajectory,
     ImVec2 panel_size
 );
 

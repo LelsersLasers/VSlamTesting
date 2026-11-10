@@ -101,6 +101,8 @@ void MonocularOdometry::reset() noexcept {
     this->latest_speed_sigma = utils::speed(0.0);
     this->latest_yaw_rate_sigma = utils::angularSpeed(0.0);
     this->accumulated_distance = utils::length(0.0);
+    this->min_trajectory_pos = utils::pos2d(0.0, 0.0);
+    this->max_trajectory_pos = utils::pos2d(0.0, 0.0);
 }
 
 OdometryResult MonocularOdometry::update(
@@ -139,7 +141,10 @@ OdometryResult MonocularOdometry::update(
             .smoothed_yaw_rate = std::nullopt,
             .speed_sigma = utils::speed(0.0),
             .yaw_rate_sigma = utils::angularSpeed(0.0),
-            .total_distance = this->accumulated_distance
+            .total_distance = this->accumulated_distance,
+            .latest_node = std::nullopt,
+            .trajectory_min = this->min_trajectory_pos,
+            .trajectory_max = this->max_trajectory_pos
         };
     }
 
@@ -167,6 +172,8 @@ OdometryResult MonocularOdometry::update(
             .inlier_count = 0
         };
         this->trajectory_nodes.push_back(anchor_node);
+        this->min_trajectory_pos = anchor_node.world_from_vehicle.translation;
+        this->max_trajectory_pos = anchor_node.world_from_vehicle.translation;
 
         return OdometryResult{
             .frame_index = current_frame,
@@ -183,7 +190,10 @@ OdometryResult MonocularOdometry::update(
             .smoothed_yaw_rate = std::nullopt,
             .speed_sigma = utils::speed(0.0),
             .yaw_rate_sigma = utils::angularSpeed(0.0),
-            .total_distance = this->accumulated_distance
+            .total_distance = this->accumulated_distance,
+            .latest_node = anchor_node,
+            .trajectory_min = this->min_trajectory_pos,
+            .trajectory_max = this->max_trajectory_pos
         };
     }
 
@@ -349,6 +359,14 @@ OdometryResult MonocularOdometry::update(
         .inlier_count = reg_res.inlier_count
     };
     this->trajectory_nodes.push_back(node);
+    this->min_trajectory_pos = utils::vector2(
+        std::min(utils::x(this->min_trajectory_pos), next_world_pose.x()),
+        std::min(utils::y(this->min_trajectory_pos), next_world_pose.y())
+    );
+    this->max_trajectory_pos = utils::vector2(
+        std::max(utils::x(this->max_trajectory_pos), next_world_pose.x()),
+        std::max(utils::y(this->max_trajectory_pos), next_world_pose.y())
+    );
 
     const bool velocity_available =
         (this->current_state == EstimatorState::Tracking ||
@@ -374,7 +392,10 @@ OdometryResult MonocularOdometry::update(
             : std::nullopt,
         .speed_sigma = this->latest_speed_sigma,
         .yaw_rate_sigma = this->latest_yaw_rate_sigma,
-        .total_distance = this->accumulated_distance
+        .total_distance = this->accumulated_distance,
+        .latest_node = node,
+        .trajectory_min = this->min_trajectory_pos,
+        .trajectory_max = this->max_trajectory_pos
     };
 }
 
