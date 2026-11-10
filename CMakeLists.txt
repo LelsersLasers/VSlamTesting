@@ -23,35 +23,71 @@ find_package(yaml-cpp REQUIRED)
 find_package(onnxruntime REQUIRED)
 find_package(mp-units REQUIRED)
 
-file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/*.cpp"
+set(VSLAM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion)
+
+# 1. Pure geometric primitives and coordinate transforms (Eigen + mp-units only).
+add_library(vslam_geometry STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/frames.cpp"
 )
-file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
+target_include_directories(vslam_geometry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_geometry PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_geometry PUBLIC
+    Eigen3::Eigen
+    mp-units::mp-units
 )
 
-add_library(vslam_core STATIC ${CORE_SOURCES})
+# 2. Pure generic factor-graph SLAM solver (strictly independent of OpenCV, perception, UI, and frontend).
+add_library(vslam_slam STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/factor_graph.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/factors.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/jacobian_checker.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/marginal_covariance.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/optimizer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/robust_loss.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/state.cpp"
+)
+target_include_directories(vslam_slam PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_slam PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_slam PUBLIC
+    vslam_geometry
+)
+
+# 3. Frontend perception, tracking, odometry, mapping, and estimator orchestration.
+add_library(vslam_core STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/global_cone_map.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/local_cone_mapper.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/monocular_odometry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_registration.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/classic_cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/roi_mask.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/cone_tracker.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/hungarian.cpp"
+)
 target_include_directories(vslam_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(vslam_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(vslam_core PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_core PUBLIC
+    vslam_geometry
+    vslam_slam
     ${OpenCV_LIBS}
-    Eigen3::Eigen
     yaml-cpp::yaml-cpp
     onnxruntime::onnxruntime
-    mp-units::mp-units
 )
 
 add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
-    ${UI_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/map_canvas.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/tracking_overlay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewer.cpp"
 )
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(${PROJECT_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(${PROJECT_NAME} PRIVATE
     vslam_core
     imgui::imgui
@@ -64,7 +100,7 @@ add_executable(roi_generator
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
 )
 target_include_directories(roi_generator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(roi_generator PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(roi_generator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(roi_generator PRIVATE
     ${OpenCV_LIBS}
     imgui::imgui
@@ -76,7 +112,7 @@ add_executable(camera_calibrator
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/camera_calibrator/main.cpp"
 )
 target_include_directories(camera_calibrator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(camera_calibrator PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(camera_calibrator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(camera_calibrator PRIVATE vslam_core)
 
 enable_testing()
@@ -84,7 +120,7 @@ add_executable(cone_tracker_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/cone_tracker_test.cpp"
 )
 target_include_directories(cone_tracker_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(cone_tracker_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(cone_tracker_test PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(cone_tracker_test PRIVATE vslam_core)
 add_test(
     NAME cone_tracker_test
@@ -96,7 +132,7 @@ add_executable(monocular_odometry_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/monocular_odometry_test.cpp"
 )
 target_include_directories(monocular_odometry_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(monocular_odometry_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(monocular_odometry_test PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(monocular_odometry_test PRIVATE vslam_core)
 add_test(
     NAME monocular_odometry_test
@@ -108,7 +144,7 @@ add_executable(global_cone_map_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/global_cone_map_test.cpp"
 )
 target_include_directories(global_cone_map_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(global_cone_map_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(global_cone_map_test PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(global_cone_map_test PRIVATE vslam_core)
 add_test(
     NAME global_cone_map_test
@@ -120,7 +156,7 @@ add_executable(factor_graph_slam_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/factor_graph_slam_test.cpp"
 )
 target_include_directories(factor_graph_slam_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(factor_graph_slam_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_compile_options(factor_graph_slam_test PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(factor_graph_slam_test PRIVATE vslam_core)
 add_test(
     NAME factor_graph_slam_test

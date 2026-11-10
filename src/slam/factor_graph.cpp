@@ -24,10 +24,9 @@ Eigen::Index FactorGraph::total_residual_dim() const noexcept {
 double FactorGraph::evaluate_cost(const State& state) const {
     double total_cost = 0.0;
     Eigen::VectorXd residual;
-    JacobianBlocks unused_jacobians;
 
     for (const auto& factor : this->factors_) {
-        factor->evaluate(state, residual, unused_jacobians);
+        factor->evaluate(state, residual, nullptr);
         const double sq_norm = residual.squaredNorm();
         if (const RobustLoss* loss = factor->robust_loss(); loss != nullptr) {
             total_cost += 0.5 * loss->evaluate(sq_norm).rho;
@@ -45,15 +44,15 @@ LinearizationLayout build_linearization_layout(const State& state) {
     layout.index_by_id.reserve(state.size());
 
     Eigen::Index offset = 0;
-    for (const auto& [id, blk] : state.blocks()) {
-        const int32_t dim = blk->tangent_dim();
+    for (const State::VariableEntry& entry : state.entries()) {
+        const int32_t dim = entry.block().tangent_dim();
         const size_t entry_idx = layout.entries.size();
         layout.entries.push_back(VariableLayoutEntry{
-            .variable_id = id,
+            .variable_id = entry.id,
             .col_offset = offset,
             .tangent_dim = dim
         });
-        layout.index_by_id.emplace(id, entry_idx);
+        layout.index_by_id.emplace(entry.id, entry_idx);
         offset += static_cast<Eigen::Index>(dim);
     }
 

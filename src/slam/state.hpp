@@ -3,9 +3,11 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
+#include <variant>
+#include <vector>
 
 #include <Eigen/Core>
 
@@ -91,17 +93,44 @@ private:
     utils::Position2d value_;
 };
 
-// Value-semantic container owning typed optimization variable blocks indexed by VariableId.
+// Value-semantic container owning typed optimization variable blocks in sorted VariableId order.
+// Common SE(2) pose and 2D landmark blocks are stored inline without per-variable heap allocations,
+// while arbitrary polymorphic StateBlock subclasses remain supported via unique_ptr<StateBlock>.
 class State {
 public:
-    using BlockMap = std::map<utils::VariableId, std::unique_ptr<StateBlock>>;
+    using BlockStorage = std::variant<
+        Pose2dBlock,
+        Landmark2dBlock,
+        std::unique_ptr<StateBlock>
+    >;
+
+    struct VariableEntry {
+        utils::VariableId id{};
+        BlockStorage storage{Pose2dBlock{}};
+
+        VariableEntry() = default;
+        VariableEntry(utils::VariableId var_id, BlockStorage blk_storage) noexcept;
+        VariableEntry(const VariableEntry& other);
+        VariableEntry& operator=(const VariableEntry& other);
+        VariableEntry(VariableEntry&&) noexcept = default;
+        VariableEntry& operator=(VariableEntry&&) noexcept = default;
+        ~VariableEntry() = default;
+
+        [[nodiscard]] const StateBlock& block() const noexcept;
+        [[nodiscard]] StateBlock& block() noexcept;
+    };
 
     State() = default;
-    State(const State& other);
-    State& operator=(const State& other);
+    State(const State&) = default;
+    State& operator=(const State&) = default;
     State(State&&) noexcept = default;
     State& operator=(State&&) noexcept = default;
     ~State() = default;
+
+    // Pre-allocates contiguous capacity for expected variable blocks.
+    void reserve(size_t capacity) {
+        this->entries_.reserve(capacity);
+    }
 
     // Inserts or replaces a polymorphic StateBlock at the given VariableId.
     void insert(utils::VariableId id, std::unique_ptr<StateBlock> block);
@@ -114,17 +143,17 @@ public:
 
     // Returns the number of variable blocks in the state.
     [[nodiscard]] size_t size() const noexcept {
-        return this->blocks_.size();
+        return this->entries_.size();
     }
 
     // Returns true when no variable blocks are stored.
     [[nodiscard]] bool empty() const noexcept {
-        return this->blocks_.empty();
+        return this->entries_.empty();
     }
 
     // Removes all stored variable blocks.
     void clear() noexcept {
-        this->blocks_.clear();
+        this->entries_.clear();
     }
 
     // Returns the sum of tangent dimensions across all stored variable blocks.
@@ -137,36 +166,55 @@ public:
     // Accesses a concrete typed StateBlock subclass by ID.
     template <std::derived_from<StateBlock> BlockT>
     [[nodiscard]] const BlockT& at(utils::VariableId id) const {
-        const auto* typed = dynamic_cast<const BlockT*>(&this->block(id));
-        if (typed == nullptr) {
-            throw std::logic_error("VariableId requested with mismatched StateBlock type");
+        if constexpr (std::same_as<BlockT, Pose2dBlock>) {
+            return this->pose_block(id);
+        } else if constexpr (std::same_as<BlockT, Landmark2dBlock>) {
+            return this->landmark_block(id);
+        } else {
+            const auto* typed = dynamic_cast<const BlockT*>(&this->block(id));
+            if (typed == nullptr) {
+                throw std::logic_error("VariableId requested with mismatched StateBlock type");
+            }
+            return *typed;
         }
-        return *typed;
     }
 
     template <std::derived_from<StateBlock> BlockT>
     [[nodiscard]] BlockT& at(utils::VariableId id) {
-        auto* typed = dynamic_cast<BlockT*>(&this->block(id));
-        if (typed == nullptr) {
-            throw std::logic_error("VariableId requested with mismatched StateBlock type");
+        if constexpr (std::same_as<BlockT, Pose2dBlock>) {
+            return this->pose_block(id);
+        } else if constexpr (std::same_as<BlockT, Landmark2dBlock>) {
+            return this->landmark_block(id);
+        } else {
+            auto* typed = dynamic_cast<BlockT*>(&this->block(id));
+            if (typed == nullptr) {
+                throw std::logic_error("VariableId requested with mismatched StateBlock type");
+            }
+            return *typed;
         }
-        return *typed;
     }
 
-    // Convenience helpers for SE(2) poses and 2D landmarks.
+    // Zero-dynamic_cast helpers for SE(2) poses and 2D landmarks.
     void set_pose(utils::VariableId id, const geometry::Pose2d& pose);
     [[nodiscard]] const geometry::Pose2d& pose(utils::VariableId id) const;
 
     void set_landmark(utils::VariableId id, const utils::Position2d& position);
     [[nodiscard]] const utils::Position2d& landmark(utils::VariableId id) const;
 
-    // Provides ordered read-only iteration over (VariableId, unique_ptr<StateBlock>) pairs.
-    [[nodiscard]] const BlockMap& blocks() const noexcept {
-        return this->blocks_;
+    // Provides ordered read-only iteration over stored VariableEntry items in ascending VariableId order.
+    [[nodiscard]] std::span<const VariableEntry> entries() const noexcept {
+        return this->entries_;
     }
 
 private:
-    BlockMap blocks_{};
+    [[nodiscard]] const VariableEntry* find_entry(utils::VariableId id) const noexcept;
+    [[nodiscard]] VariableEntry* find_entry(utils::VariableId id) noexcept;
+    [[nodiscard]] const Pose2dBlock& pose_block(utils::VariableId id) const;
+    [[nodiscard]] Pose2dBlock& pose_block(utils::VariableId id);
+    [[nodiscard]] const Landmark2dBlock& landmark_block(utils::VariableId id) const;
+    [[nodiscard]] Landmark2dBlock& landmark_block(utils::VariableId id);
+
+    std::vector<VariableEntry> entries_{};
 };
 
 } // namespace slam

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <Eigen/OrderingMethods>
 #include <Eigen/SparseCholesky>
@@ -13,18 +15,61 @@ namespace slam {
 
 namespace {
 
-// Returns a copy of hessian with Marquardt diagonal damping $H_\lambda = H + \lambda\,\text{diag}(\max(d_{\min}, H_{ii}))$
-// added in place without altering the compressed sparsity pattern.
+using SparsePatternIndex = Eigen::SparseMatrix<double>::StorageIndex;
+
+// Tracks the CSC sparsity structure analyzed by SimplicialLDLT so outer iterations reuse the symbolic
+// elimination tree whenever the Hessian's compressed pattern is unchanged.
+struct AnalyzedPatternCache {
+    Eigen::Index cols{-1};
+    std::vector<SparsePatternIndex> outer_indices{};
+    std::vector<SparsePatternIndex> inner_indices{};
+
+    [[nodiscard]] bool matches(const Eigen::SparseMatrix<double>& mat) const noexcept {
+        if (this->cols != mat.cols()) {
+            return false;
+        }
+        const auto outer_len = static_cast<size_t>(mat.cols() + 1);
+        const auto nnz = static_cast<size_t>(mat.nonZeros());
+        if (this->outer_indices.size() != outer_len || this->inner_indices.size() != nnz) {
+            return false;
+        }
+        return std::memcmp(
+                   this->outer_indices.data(),
+                   mat.outerIndexPtr(),
+                   outer_len * sizeof(SparsePatternIndex)
+               ) == 0 &&
+               std::memcmp(
+                   this->inner_indices.data(),
+                   mat.innerIndexPtr(),
+                   nnz * sizeof(SparsePatternIndex)
+               ) == 0;
+    }
+
+    void record(const Eigen::SparseMatrix<double>& mat) {
+        this->cols = mat.cols();
+        const auto outer_len = static_cast<size_t>(mat.cols() + 1);
+        const auto nnz = static_cast<size_t>(mat.nonZeros());
+        this->outer_indices.assign(mat.outerIndexPtr(), mat.outerIndexPtr() + outer_len);
+        this->inner_indices.assign(mat.innerIndexPtr(), mat.innerIndexPtr() + nnz);
+    }
+};
+
+// Returns a copy of hessian with Marquardt diagonal damping $H_\lambda = H + \text{diag}(\mathbf{d}_\lambda)$,
+// where $d_{\lambda,i} = \lambda \max(d_{\min}, H_{ii})$, without altering the compressed sparsity pattern.
 [[nodiscard]] Eigen::SparseMatrix<double> build_damped_hessian(
     const Eigen::SparseMatrix<double>& hessian,
     double lambda,
-    double diag_floor
+    double diag_floor,
+    Eigen::VectorXd& damping_diag
 ) {
     Eigen::SparseMatrix<double> damped = hessian;
+    damping_diag.setZero(damped.cols());
     for (Eigen::Index col = 0; col < damped.outerSize(); ++col) {
         for (Eigen::SparseMatrix<double>::InnerIterator it(damped, col); it; ++it) {
             if (it.row() == col) {
-                it.valueRef() += lambda * std::max(diag_floor, it.value());
+                const double d_col = lambda * std::max(diag_floor, it.value());
+                damping_diag(col) = d_col;
+                it.valueRef() += d_col;
                 break;
             }
         }
@@ -49,8 +94,7 @@ namespace {
     return reg;
 }
 
-// Solves $A \Delta\mathbf{x} = \mathbf{rhs}$ using a pre-analyzed SimplicialLDLT solver
-// (whose analyzePattern was called on a matrix with identical CSC sparsity structure),
+// Solves $A \Delta\mathbf{x} = \mathbf{rhs}$ using a pre-analyzed SimplicialLDLT solver,
 // falling back to rank-revealing SparseQR if LDLT encounters numerical indefiniteness.
 [[nodiscard]] std::optional<Eigen::VectorXd> solve_preanalyzed_sparse_system(
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>& ldlt,
@@ -80,12 +124,15 @@ namespace {
 [[nodiscard]] OptimizationSummary run_gauss_newton(
     const FactorGraph& graph,
     State& state,
-    const OptimizerConfig& config
+    const OptimizerConfig& config,
+    LinearizedSystem* final_linearization
 ) {
     OptimizationSummary summary;
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
+    AnalyzedPatternCache pattern_cache;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
-        const LinearizedSystem sys = assemble_linear_system(graph, state);
+        LinearizedSystem sys = assemble_linear_system(graph, state);
         if (iter == 0) {
             summary.initial_cost = sys.cost;
         }
@@ -95,17 +142,25 @@ namespace {
 
         if (summary.final_gradient_inf_norm <= config.gradient_inf_tol) {
             summary.status = OptimizationStatus::ConvergedGradient;
+            if (final_linearization != nullptr) {
+                *final_linearization = std::move(sys);
+            }
             return summary;
         }
 
         const Eigen::SparseMatrix<double> reg_h =
             add_diagonal_floor(sys.hessian, config.gauss_newton_reg_floor);
-        Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-        ldlt.analyzePattern(reg_h);
+        if (!pattern_cache.matches(reg_h)) {
+            ldlt.analyzePattern(reg_h);
+            pattern_cache.record(reg_h);
+        }
         const std::optional<Eigen::VectorXd> step =
             solve_preanalyzed_sparse_system(ldlt, reg_h, -sys.gradient);
         if (!step.has_value()) {
             summary.status = OptimizationStatus::LinearSolverFailure;
+            if (final_linearization != nullptr) {
+                *final_linearization = std::move(sys);
+            }
             return summary;
         }
 
@@ -113,6 +168,9 @@ namespace {
         summary.final_step_norm = step->norm();
         if (summary.final_step_norm <= config.step_norm_tol) {
             summary.status = OptimizationStatus::ConvergedStepNorm;
+            if (final_linearization != nullptr) {
+                *final_linearization = std::move(sys);
+            }
             return summary;
         }
 
@@ -125,26 +183,36 @@ namespace {
         summary.final_cost = updated_cost;
         if (rel_change <= config.relative_cost_tol) {
             summary.status = OptimizationStatus::ConvergedRelativeCost;
+            if (final_linearization != nullptr) {
+                *final_linearization = assemble_linear_system(graph, state);
+            }
             return summary;
         }
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
+    if (final_linearization != nullptr) {
+        *final_linearization = assemble_linear_system(graph, state);
+    }
     return summary;
 }
 
 [[nodiscard]] OptimizationSummary run_levenberg_marquardt(
     const FactorGraph& graph,
     State& state,
-    const OptimizerConfig& config
+    const OptimizerConfig& config,
+    LinearizedSystem* final_linearization
 ) {
     OptimizationSummary summary;
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
+    AnalyzedPatternCache pattern_cache;
+    Eigen::VectorXd damping_diag;
 
     double lambda = std::clamp(config.initial_lambda, config.min_lambda, config.max_lambda);
     double nu = 2.0;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
-        const LinearizedSystem sys = assemble_linear_system(graph, state);
+        LinearizedSystem sys = assemble_linear_system(graph, state);
         if (iter == 0) {
             summary.initial_cost = sys.cost;
         }
@@ -154,20 +222,26 @@ namespace {
 
         if (summary.final_gradient_inf_norm <= config.gradient_inf_tol) {
             summary.status = OptimizationStatus::ConvergedGradient;
+            if (final_linearization != nullptr) {
+                *final_linearization = std::move(sys);
+            }
             return summary;
         }
 
-        // Analyze the symbolic Cholesky elimination tree for this outer iteration's Hessian pattern;
-        // all inner LM trials only shift existing diagonal entries in-place.
-        Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-        ldlt.analyzePattern(sys.hessian);
+        // Reuse symbolic Cholesky elimination tree across outer and inner iterations whenever sparsity matches.
+        if (!pattern_cache.matches(sys.hessian)) {
+            ldlt.analyzePattern(sys.hessian);
+            pattern_cache.record(sys.hessian);
+        }
 
         bool step_accepted = false;
+        bool any_linear_solve_succeeded = false;
         for (uint32_t trial = 0; trial < config.max_lm_trials; ++trial) {
             const Eigen::SparseMatrix<double> damped_h = build_damped_hessian(
                 sys.hessian,
                 lambda,
-                config.diagonal_damping_floor
+                config.diagonal_damping_floor,
+                damping_diag
             );
             const std::optional<Eigen::VectorXd> step =
                 solve_preanalyzed_sparse_system(ldlt, damped_h, -sys.gradient);
@@ -176,21 +250,30 @@ namespace {
                 nu *= 2.0;
                 continue;
             }
+            any_linear_solve_succeeded = true;
 
             summary.final_step_norm = step->norm();
             if (summary.final_step_norm <= config.step_norm_tol) {
-                ++summary.iterations;
-                summary.status = OptimizationStatus::ConvergedStepNorm;
-                return summary;
+                if (trial == 0) {
+                    ++summary.iterations;
+                    summary.status = OptimizationStatus::ConvergedStepNorm;
+                    if (final_linearization != nullptr) {
+                        *final_linearization = std::move(sys);
+                    }
+                    return summary;
+                }
+                // Step norm shrank only because lambda inflated across rejected trials at this state.
+                break;
             }
 
             State candidate = state;
             apply_state_increment(candidate, sys.layout, *step);
             const double candidate_cost = graph.evaluate_cost(candidate);
 
-            // Quadratic model decrease $\Delta m = -\Delta\mathbf{x}^\top \mathbf{g} - \frac{1}{2}\Delta\mathbf{x}^\top H \Delta\mathbf{x}$.
+            // Exact damped trust-region quadratic model decrease:
+            // $\Delta m = \frac{1}{2} \Delta\mathbf{x}^\top (\mathbf{d}_\lambda \odot \Delta\mathbf{x} - \mathbf{g})$.
             const double model_decrease =
-                -step->dot(sys.gradient) - 0.5 * step->dot(sys.hessian * (*step));
+                0.5 * step->dot(damping_diag.cwiseProduct(*step) - sys.gradient);
             const double actual_decrease = sys.cost - candidate_cost;
 
             if (actual_decrease > 0.0 && model_decrease > 0.0) {
@@ -209,6 +292,9 @@ namespace {
                 const double rel_decrease = actual_decrease / std::max(1.0, sys.cost);
                 if (rel_decrease <= config.relative_cost_tol) {
                     summary.status = OptimizationStatus::ConvergedRelativeCost;
+                    if (final_linearization != nullptr) {
+                        *final_linearization = assemble_linear_system(graph, state);
+                    }
                     return summary;
                 }
                 break;
@@ -223,14 +309,24 @@ namespace {
 
         if (!step_accepted) {
             ++summary.iterations;
-            summary.status = (summary.accepted_steps > 0)
-                ? OptimizationStatus::ConvergedRelativeCost
-                : OptimizationStatus::LinearSolverFailure;
+            if (summary.accepted_steps > 0) {
+                summary.status = OptimizationStatus::ConvergedRelativeCost;
+            } else if (any_linear_solve_succeeded) {
+                summary.status = OptimizationStatus::MaxIterationsReached;
+            } else {
+                summary.status = OptimizationStatus::LinearSolverFailure;
+            }
+            if (final_linearization != nullptr) {
+                *final_linearization = std::move(sys);
+            }
             return summary;
         }
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
+    if (final_linearization != nullptr) {
+        *final_linearization = assemble_linear_system(graph, state);
+    }
     return summary;
 }
 
@@ -257,10 +353,14 @@ const char* optimization_status_to_label(OptimizationStatus status) noexcept {
 OptimizationSummary optimize(
     const FactorGraph& graph,
     State& state,
-    const OptimizerConfig& config
+    const OptimizerConfig& config,
+    LinearizedSystem* final_linearization
 ) {
     if (graph.empty() || state.empty()) {
         const double cost = graph.evaluate_cost(state);
+        if (final_linearization != nullptr) {
+            *final_linearization = assemble_linear_system(graph, state);
+        }
         return OptimizationSummary{
             .status = OptimizationStatus::TrivialGraph,
             .iterations = 0,
@@ -273,9 +373,9 @@ OptimizationSummary optimize(
     }
 
     if (config.method == SolverMethod::GaussNewton) {
-        return run_gauss_newton(graph, state, config);
+        return run_gauss_newton(graph, state, config, final_linearization);
     }
-    return run_levenberg_marquardt(graph, state, config);
+    return run_levenberg_marquardt(graph, state, config, final_linearization);
 }
 
 } // namespace slam

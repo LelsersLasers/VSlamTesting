@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
 
 namespace geometry {
@@ -240,6 +241,86 @@ std::optional<double> mahalanobis_distance_2d(
 
     const double d2 = residual_m.transpose() * cov_inv * residual_m;
     return std::sqrt(std::max(0.0, d2));
+}
+
+Eigen::Matrix2d condition_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length min_positional_sigma,
+    double cross_axis_variance_fraction
+) noexcept {
+    const Eigen::Matrix2d sym = 0.5 * (raw_cov_m2 + raw_cov_m2.transpose());
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
+    if (solver.info() != Eigen::Success) {
+        return sym;
+    }
+
+    const double min_sigma_m = std::max(0.0, utils::siValue(min_positional_sigma));
+    const double min_var_m2 = min_sigma_m * min_sigma_m;
+    const double cross_fraction = std::clamp(cross_axis_variance_fraction, 0.0, 1.0);
+
+    Eigen::Vector2d evals = solver.eigenvalues();
+    evals(1) = std::max(evals(1), min_var_m2);
+    evals(0) = std::max({evals(0), cross_fraction * evals(1), min_var_m2});
+
+    const Eigen::Matrix2d& evecs = solver.eigenvectors();
+    return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
+}
+
+Eigen::Matrix2d decouple_vehicle_ray_covariance(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length longitudinal_sigma_floor,
+    utils::Length lateral_sigma_floor,
+    double uncorrelated_radial_lateral_weight
+) noexcept {
+    const double floor_x_m = std::max(0.0, utils::siValue(longitudinal_sigma_floor));
+    const double floor_y_m = std::max(0.0, utils::siValue(lateral_sigma_floor));
+    const double var_x_raw = std::max(1.0e-9, raw_cov_m2(0, 0));
+    const double cond_var_y = std::max(
+        1.0e-6,
+        raw_cov_m2(1, 1) - (raw_cov_m2(0, 1) * raw_cov_m2(1, 0)) / var_x_raw
+    );
+    const double radial_var_y = std::max(0.0, raw_cov_m2(1, 1) - cond_var_y);
+    const double radial_weight = std::max(0.0, uncorrelated_radial_lateral_weight);
+
+    Eigen::Matrix2d decoupled = Eigen::Matrix2d::Zero();
+    decoupled(0, 0) = std::max(1.0e-6, raw_cov_m2(0, 0) + floor_x_m * floor_x_m);
+    decoupled(1, 1) = std::max(
+        1.0e-6,
+        cond_var_y + radial_weight * radial_var_y + floor_y_m * floor_y_m
+    );
+    return decoupled;
+}
+
+double planar_arc_lateral_defect(
+    double dx_m,
+    double dy_m,
+    double dpsi_rad,
+    Eigen::Vector3d* local_jacobian
+) noexcept {
+    if (local_jacobian != nullptr) {
+        *local_jacobian = Eigen::Vector3d(-0.5 * dpsi_rad, 1.0, -0.5 * dx_m);
+    }
+    return dy_m - 0.5 * dx_m * dpsi_rad;
+}
+
+utils::Length compute_rms_point_spread(
+    std::span<const Eigen::Vector2d> points_m
+) noexcept {
+    if (points_m.size() < 2) {
+        return utils::length(0.0);
+    }
+
+    Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
+    for (const Eigen::Vector2d& pt : points_m) {
+        centroid += pt;
+    }
+    centroid /= static_cast<double>(points_m.size());
+
+    double sum_sq = 0.0;
+    for (const Eigen::Vector2d& pt : points_m) {
+        sum_sq += (pt - centroid).squaredNorm();
+    }
+    return utils::length(std::sqrt(sum_sq / static_cast<double>(points_m.size())));
 }
 
 CameraToVehicleTransform::CameraToVehicleTransform(

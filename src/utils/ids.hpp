@@ -33,6 +33,21 @@ using LandmarkId  = StrongId<struct LandmarkIdTag>;
 using PoseId      = StrongId<struct PoseIdTag>;
 using VariableId  = StrongId<struct VariableIdTag>;
 
+inline constexpr uint64_t LANDMARK_VARIABLE_TAG = uint64_t{1} << 62;
+
+// Maps a trajectory PoseId deterministically into the lower VariableId namespace.
+[[nodiscard]] constexpr VariableId pose_variable_id(PoseId pose_id) noexcept {
+    const uint64_t raw = pose_id.value & (~LANDMARK_VARIABLE_TAG);
+    return (pose_id.is_valid() && raw != 0) ? VariableId{raw} : VariableId::invalid();
+}
+
+// Maps a persistent LandmarkId deterministically into the high-bit tagged VariableId namespace.
+[[nodiscard]] constexpr VariableId landmark_variable_id(LandmarkId landmark_id) noexcept {
+    return landmark_id.is_valid()
+        ? VariableId{LANDMARK_VARIABLE_TAG | landmark_id.value}
+        : VariableId::invalid();
+}
+
 } // namespace utils
 
 namespace std {

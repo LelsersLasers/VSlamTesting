@@ -7,8 +7,6 @@
 #include <unordered_set>
 #include <utility>
 
-#include <Eigen/Eigenvalues>
-
 #include "tracking/hungarian.hpp"
 
 namespace mapping {
@@ -42,42 +40,6 @@ struct LandmarkAssociationMatrices {
     );
 }
 
-// Computes the conditioned world-frame observation information matrix $\Lambda_{\text{meas}} = \Sigma_{\text{cond},w}^{-1}$.
-[[nodiscard]] Eigen::Matrix2d compute_observation_information(
-    const Eigen::Matrix2d& raw_cov,
-    const GlobalMapConfig& config
-) noexcept {
-    return geometry::invert_2x2_spd(
-        condition_world_observation_covariance(raw_cov, config)
-    );
-}
-
-// Caps the eigenvalues of a 2x2 information matrix $\Lambda$ at $1 / \sigma_{\min}^2$ when computing
-// marginal covariance so repeated measurements with shared calibration errors cannot collapse uncertainty to zero.
-[[nodiscard]] Eigen::Matrix2d clamp_information_matrix(
-    const Eigen::Matrix2d& info_mat,
-    const GlobalMapConfig& config
-) noexcept {
-    const double min_sigma_m = std::max(
-        1.0e-3,
-        utils::siValue(config.min_landmark_positional_sigma)
-    );
-    const double max_info = 1.0 / (min_sigma_m * min_sigma_m);
-    constexpr double min_info = 1.0e-4;
-
-    const Eigen::Matrix2d sym = 0.5 * (info_mat + info_mat.transpose());
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
-    if (solver.info() != Eigen::Success) {
-        return sym;
-    }
-
-    Eigen::Vector2d evals = solver.eigenvalues();
-    evals(0) = std::clamp(evals(0), min_info, max_info);
-    evals(1) = std::clamp(evals(1), min_info, max_info);
-    const Eigen::Matrix2d& evecs = solver.eigenvectors();
-    return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
-}
-
 // Bounds the translational and yaw variances of a $3 \times 3$ pose covariance matrix,
 // dropping translation-yaw cross-terms so lever-arm anti-correlation does not artificially
 // shrink propagated world-frame landmark observation uncertainty.
@@ -104,29 +66,23 @@ struct LandmarkAssociationMatrices {
     return bounded;
 }
 
-// Extracts a bounded world-frame $3 \times 3$ pose covariance for measurement projection.
-// Vehicle-frame relative step covariances are bounded in the vehicle frame first and then rotated
-// into the world frame via $J_{\text{rot}} \Sigma_{\text{local}} J_{\text{rot}}^\top$, while a world-frame
-// fallback covariance is bounded directly without double-rotating.
+// Extracts a bounded world-frame $3 \times 3$ local pose covariance for cone-to-map association.
+// Uses bounded per-step relative covariance rotated into the world frame so shared global pose-landmark
+// drift relative to $T_0$ is not double-counted in the local innovation covariance.
 [[nodiscard]] Eigen::Matrix3d extract_bounded_world_pose_covariance(
     const odometry::OdometryResult& odometry,
     const GlobalMapConfig& config
 ) noexcept {
-    if (odometry.latest_registration.is_accepted()) {
-        const Eigen::Matrix3d bounded_local =
-            bound_pose_covariance(odometry.latest_registration.covariance, config);
+    if (odometry.latest_node.has_value()) {
         return geometry::rotate_pose_covariance_to_world(
             odometry.current_pose,
-            bounded_local
+            bound_pose_covariance(odometry.latest_node->relative_covariance, config)
         );
     }
-    if (odometry.latest_node.has_value() &&
-        !odometry.latest_node->relative_covariance.isZero(1.0e-12)) {
-        const Eigen::Matrix3d bounded_local =
-            bound_pose_covariance(odometry.latest_node->relative_covariance, config);
+    if (odometry.latest_registration.is_accepted()) {
         return geometry::rotate_pose_covariance_to_world(
             odometry.current_pose,
-            bounded_local
+            bound_pose_covariance(odometry.latest_registration.covariance, config)
         );
     }
     return bound_pose_covariance(odometry.current_pose_covariance, config);
@@ -376,9 +332,9 @@ struct LandmarkAssociationMatrices {
     return result;
 }
 
-// Probabilistically fuses a new world-frame observation into an existing landmark using cumulative
-// canonical information form with Huber robust downweighting for high-innovation measurements:
-// $$ w_{\text{eff}} = w_{\text{indep}} \cdot \min\!\left(1,\; \frac{k_{\text{Huber}}}{d_M}\right), \quad \Lambda_i^+ = \Lambda_i + w_{\text{eff}} \Lambda_{\text{meas}}, \quad \boldsymbol{\eta}_i^+ = \boldsymbol{\eta}_i + w_{\text{eff}} \Lambda_{\text{meas}}\mathbf{z}_w $$
+// Records an associated observation onto an existing landmark. When the landmark already holds an
+// authoritative factor-graph posterior (has_slam_posterior), its position and marginal_covariance are
+// preserved untouched until the next SLAM solve; otherwise a provisional 2x2 Bayes update refines it.
 void fuse_observation_into_landmark(
     GlobalLandmark& landmark,
     const LandmarkObservationRecord& obs_rec,
@@ -386,47 +342,44 @@ void fuse_observation_into_landmark(
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
-    const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
-    Eigen::Matrix2d meas_cov_m2 =
-        utils::siValue(obs_rec.world_observation_covariance);
+    if (!landmark.has_slam_posterior) {
+        const Eigen::Vector2d prior_pos_m = utils::siValue(landmark.position);
+        const Eigen::Matrix2d prior_cov_m2 = utils::siValue(landmark.marginal_covariance);
+        const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
 
-    // Account for accumulated dead-reckoning pose drift over the frames elapsed since this
-    // landmark was anchored so late close-range observations do not pull confirmed landmarks.
-    const uint64_t frame_span = (obs_rec.frame_index > landmark.created_frame)
-        ? std::min<uint64_t>(
-              config.max_drift_missed_frames,
-              obs_rec.frame_index - landmark.created_frame
-          )
-        : 0;
-    const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
-    meas_cov_m2.diagonal().array() +=
-        static_cast<double>(frame_span) * drift_sigma_m * drift_sigma_m;
+        const double base_gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
+        const double huber_weight =
+            (mahalanobis_dist > config.huber_mahalanobis_threshold && mahalanobis_dist > 1.0e-6)
+                ? (config.huber_mahalanobis_threshold / mahalanobis_dist)
+                : 1.0;
+        const double gain = base_gain * huber_weight;
 
-    const Eigen::Matrix2d meas_info =
-        compute_observation_information(meas_cov_m2, config);
+        Eigen::Matrix2d raw_meas_cov_m2 = utils::siValue(obs_rec.world_observation_covariance);
+        const uint64_t frame_span = (obs_rec.frame_index > landmark.created_frame)
+            ? std::min<uint64_t>(
+                  config.max_drift_missed_frames,
+                  obs_rec.frame_index - landmark.created_frame
+              )
+            : 0;
+        const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
+        raw_meas_cov_m2.diagonal().array() +=
+            static_cast<double>(frame_span) * drift_sigma_m * drift_sigma_m;
 
-    const double base_gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
-    const double huber_weight =
-        (mahalanobis_dist > config.huber_mahalanobis_threshold && mahalanobis_dist > 1.0e-6)
-            ? (config.huber_mahalanobis_threshold / mahalanobis_dist)
-            : 1.0;
-    const double gain = base_gain * huber_weight;
+        const Eigen::Matrix2d meas_cov_m2 =
+            condition_world_observation_covariance(raw_meas_cov_m2, config) / gain;
+        const Eigen::Matrix2d k_gain =
+            prior_cov_m2 * geometry::invert_2x2_spd(prior_cov_m2 + meas_cov_m2);
+        const Eigen::Vector2d fused_pos_m = prior_pos_m + k_gain * (z_w - prior_pos_m);
+        const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
+            (Eigen::Matrix2d::Identity() - k_gain) * prior_cov_m2,
+            config.min_landmark_positional_sigma
+        );
 
-    const Eigen::Matrix2d updated_info =
-        landmark.information_matrix + gain * meas_info;
-    const Eigen::Vector2d updated_eta =
-        landmark.information_vector + gain * (meas_info * z_w);
-    const Eigen::Vector2d fused_pos_m =
-        geometry::invert_2x2_spd(updated_info) * updated_eta;
+        landmark.position = utils::pos2d(fused_pos_m);
+        landmark.marginal_covariance = utils::cov2d(marginal_cov_m2);
+    }
 
-    const Eigen::Matrix2d clamped_info = clamp_information_matrix(updated_info, config);
-    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
-
-    landmark.position = utils::pos2d(fused_pos_m);
-    landmark.marginal_covariance = utils::cov2d(marginal_cov_m2);
     landmark.latest_observation_covariance = obs_rec.world_observation_covariance;
-    landmark.information_matrix = updated_info;
-    landmark.information_vector = updated_eta;
 
     const double color_weight = std::max(
         config.min_color_evidence_weight,
@@ -448,9 +401,10 @@ void fuse_observation_into_landmark(
     ++landmark.observation_count;
     landmark.expected_in_fov_misses = 0;
 
+    const double marginal_trace_m2 = utils::siValue(landmark.marginal_covariance).trace();
     if (landmark.status == LandmarkStatus::Tentative &&
         landmark.observation_count >= config.min_observations_to_confirm &&
-        marginal_cov_m2.trace() <= config.max_confirmation_variance_m2) {
+        marginal_trace_m2 <= config.max_confirmation_variance_m2) {
         landmark.status = LandmarkStatus::Confirmed;
         ++diag.newly_confirmed_count;
     }
@@ -462,14 +416,10 @@ void fuse_observation_into_landmark(
     const LandmarkObservationRecord& obs_rec,
     const GlobalMapConfig& config
 ) {
-    const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
-    const Eigen::Matrix2d meas_cov_m2 =
-        utils::siValue(obs_rec.world_observation_covariance);
-    const Eigen::Matrix2d initial_info =
-        compute_observation_information(meas_cov_m2, config);
-    const Eigen::Matrix2d clamped_info =
-        clamp_information_matrix(initial_info, config);
-    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
+    const Eigen::Matrix2d marginal_cov_m2 = condition_world_observation_covariance(
+        utils::siValue(obs_rec.world_observation_covariance),
+        config
+    );
 
     const double color_weight = std::max(
         config.min_color_evidence_weight,
@@ -494,8 +444,7 @@ void fuse_observation_into_landmark(
         .position = obs_rec.world_position,
         .marginal_covariance = utils::cov2d(marginal_cov_m2),
         .latest_observation_covariance = obs_rec.world_observation_covariance,
-        .information_matrix = initial_info,
-        .information_vector = initial_info * z_w,
+        .has_slam_posterior = false,
         .color = color_est.dominant_color,
         .color_evidence = color_est.evidence,
         .observation_history = {obs_rec},
@@ -603,21 +552,21 @@ void merge_duplicate_into_primary(
 ) {
     const bool was_tentative = (primary.status == LandmarkStatus::Tentative);
 
-    const Eigen::Matrix2d updated_info =
-        primary.information_matrix +
-        config.repeated_observation_information_gain * duplicate.information_matrix;
-    const Eigen::Vector2d updated_eta =
-        primary.information_vector +
-        config.repeated_observation_information_gain * duplicate.information_vector;
-    const Eigen::Vector2d fused_pos_m =
-        geometry::invert_2x2_spd(updated_info) * updated_eta;
+    const Eigen::Vector2d pos_p = utils::siValue(primary.position);
+    const Eigen::Vector2d pos_d = utils::siValue(duplicate.position);
+    const Eigen::Matrix2d cov_p = utils::siValue(primary.marginal_covariance);
+    const double gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
+    const Eigen::Matrix2d cov_d = utils::siValue(duplicate.marginal_covariance) / gain;
 
-    const Eigen::Matrix2d clamped_info = clamp_information_matrix(updated_info, config);
-    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
+    const Eigen::Matrix2d k_gain = cov_p * geometry::invert_2x2_spd(cov_p + cov_d);
+    const Eigen::Vector2d fused_pos_m = pos_p + k_gain * (pos_d - pos_p);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
+        (Eigen::Matrix2d::Identity() - k_gain) * cov_p,
+        config.min_landmark_positional_sigma
+    );
     primary.position = utils::pos2d(fused_pos_m);
     primary.marginal_covariance = utils::cov2d(marginal_cov_m2);
-    primary.information_matrix = updated_info;
-    primary.information_vector = updated_eta;
+    primary.has_slam_posterior = false;
 
     const perception::ColorEstimate merged_color = perception::merge_color_evidence(
         primary.color_evidence,
@@ -897,22 +846,11 @@ Eigen::Matrix2d condition_cone_covariance_2d(
     utils::Length min_positional_sigma,
     double cross_ray_variance_fraction
 ) noexcept {
-    const Eigen::Matrix2d sym = 0.5 * (raw_cov_m2 + raw_cov_m2.transpose());
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
-    if (solver.info() != Eigen::Success) {
-        return sym;
-    }
-
-    const double min_sigma_m = std::max(1.0e-5, utils::siValue(min_positional_sigma));
-    const double min_var_m2 = min_sigma_m * min_sigma_m;
-    const double cross_fraction = std::clamp(cross_ray_variance_fraction, 0.0, 1.0);
-
-    Eigen::Vector2d evals = solver.eigenvalues();
-    evals(1) = std::max(evals(1), min_var_m2);
-    evals(0) = std::max({evals(0), cross_fraction * evals(1), min_var_m2});
-
-    const Eigen::Matrix2d& evecs = solver.eigenvectors();
-    return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
+    return geometry::condition_covariance_2d(
+        raw_cov_m2,
+        std::max(utils::length(1.0e-5), min_positional_sigma),
+        cross_ray_variance_fraction
+    );
 }
 
 const char* landmark_status_to_label(LandmarkStatus status) noexcept {
@@ -1018,7 +956,7 @@ void GlobalConeMap::sync_optimized_landmarks(
 
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        lm.information_vector = lm.information_matrix * opt_pos_m;
+        lm.has_slam_posterior = true;
 
         if (lm.status == LandmarkStatus::Tentative &&
             lm.observation_count >= this->config.min_observations_to_confirm &&

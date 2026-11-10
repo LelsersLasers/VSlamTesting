@@ -45,14 +45,6 @@ namespace {
     return threshold / mahalanobis_dist;
 }
 
-// Computes the Schur-complement conditional lateral variance $\sigma_{y\mid x}^2 = \Sigma_{11} - \Sigma_{01}^2 / \Sigma_{00}$,
-// which strips correlated radial-depth variance while preserving pixel/confidence-scaled lateral variance.
-[[nodiscard]] double conditional_lateral_variance(const Eigen::Matrix2d& cov) noexcept {
-    const double var_x = std::max(1.0e-9, cov(0, 0));
-    const double schur_y = cov(1, 1) - (cov(0, 1) * cov(1, 0)) / var_x;
-    return std::max(1.0e-6, schur_y);
-}
-
 // Decoupled vehicle-frame longitudinal and lateral measurement variances $(\sigma_{x,i}^2, \sigma_{y,i}^2)$:
 // $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2 $$
 // $$ \sigma_{y,i}^2 = \sigma_{y\mid x,p}^2 + \sigma_{y\mid x,q}^2 + \alpha_{\text{rad}}\bigl(\sigma_{\text{rad},y,p}^2 + \sigma_{\text{rad},y,q}^2\bigr) + \sigma_{y,\text{floor}}^2 $$
@@ -68,33 +60,26 @@ struct DecoupledVariances {
 ) noexcept {
     const Eigen::Vector2d p_m = utils::siValue(corr.curr_observation.position);
     const Eigen::Vector2d q_m = utils::siValue(corr.prev_observation.position);
-    const Eigen::Matrix2d cov_p = utils::siValue(corr.curr_observation.covariance);
-    const Eigen::Matrix2d cov_q = utils::siValue(corr.prev_observation.covariance);
+    const Eigen::Matrix2d dec_p = geometry::decouple_vehicle_ray_covariance(
+        utils::siValue(corr.curr_observation.covariance),
+        utils::length(0.0),
+        utils::length(0.0),
+        config.uncorrelated_radial_lateral_weight
+    );
+    const Eigen::Matrix2d dec_q = geometry::decouple_vehicle_ray_covariance(
+        utils::siValue(corr.prev_observation.covariance),
+        utils::length(0.0),
+        utils::length(0.0),
+        config.uncorrelated_radial_lateral_weight
+    );
 
     const double floor_x_m = utils::siValue(config.longitudinal_sigma_floor);
     const double floor_y_m = utils::siValue(config.lateral_sigma_floor);
     const double mean_x_m = std::max(1.0, 0.5 * (p_m.x() + q_m.x()));
 
-    const double cond_y_p = conditional_lateral_variance(cov_p);
-    const double cond_y_q = conditional_lateral_variance(cov_q);
-    const double radial_y_p = std::max(0.0, cov_p(1, 1) - cond_y_p);
-    const double radial_y_q = std::max(0.0, cov_q(1, 1) - cond_y_q);
-    const double radial_weight = std::max(0.0, config.uncorrelated_radial_lateral_weight);
-
-    const double var_x_m2 = std::max(
-        1.0e-6,
-        cov_p(0, 0) + cov_q(0, 0) + floor_x_m * floor_x_m
-    );
-    const double var_y_m2 = std::max(
-        1.0e-6,
-        cond_y_p + cond_y_q +
-            radial_weight * (radial_y_p + radial_y_q) +
-            floor_y_m * floor_y_m
-    );
-
     return DecoupledVariances{
-        .var_x_m2 = var_x_m2,
-        .var_y_m2 = var_y_m2,
+        .var_x_m2 = dec_p(0, 0) + dec_q(0, 0) + floor_x_m * floor_x_m,
+        .var_y_m2 = dec_p(1, 1) + dec_q(1, 1) + floor_y_m * floor_y_m,
         .mean_x_m = mean_x_m
     };
 }
@@ -112,27 +97,32 @@ struct DecoupledVariances {
     return all_indices;
 }
 
+// Computes the spatial RMS spread of indexed current-frame observations around their centroid.
+[[nodiscard]] utils::Length compute_inlier_spatial_spread(
+    const std::vector<ConeCorrespondence>& correspondences,
+    const std::vector<size_t>& active_indices
+) {
+    if (active_indices.size() < 2) {
+        return utils::length(0.0);
+    }
+    std::vector<Eigen::Vector2d> points_m;
+    points_m.reserve(active_indices.size());
+    for (size_t idx : active_indices) {
+        points_m.push_back(utils::siValue(correspondences[idx].curr_observation.position));
+    }
+    return geometry::compute_rms_point_spread(points_m);
+}
+
 // Returns true when the current-frame positions in active_indices have non-zero spatial spread.
 [[nodiscard]] bool has_nondegenerate_point_spread(
     const std::vector<ConeCorrespondence>& correspondences,
     const std::vector<size_t>& active_indices
-) noexcept {
+) {
     if (active_indices.size() < 2) {
         return false;
     }
-    Eigen::Vector2d mean_p = Eigen::Vector2d::Zero();
-    for (size_t idx : active_indices) {
-        mean_p += utils::siValue(correspondences[idx].curr_observation.position);
-    }
-    mean_p /= static_cast<double>(active_indices.size());
-
-    double spread_p_sq = 0.0;
-    for (size_t idx : active_indices) {
-        const Eigen::Vector2d dp =
-            utils::siValue(correspondences[idx].curr_observation.position) - mean_p;
-        spread_p_sq += dp.squaredNorm();
-    }
-    return spread_p_sq > 1.0e-8;
+    const double rms_m = utils::siValue(compute_inlier_spatial_spread(correspondences, active_indices));
+    return static_cast<double>(active_indices.size()) * rms_m * rms_m > 1.0e-8;
 }
 
 // Evaluates the non-holonomic circular-arc kinematic residual and Jacobian:
@@ -155,9 +145,16 @@ struct NonHolonomicConstraintEval {
         utils::siValue(config.nonholonomic_lateral_sigma)
     );
 
+    Eigen::Vector3d jacobian = Eigen::Vector3d::Zero();
+    const double residual_m = geometry::planar_arc_lateral_defect(
+        dx_m,
+        dy_m,
+        dpsi_rad,
+        &jacobian
+    );
     return NonHolonomicConstraintEval{
-        .residual_m = dy_m - 0.5 * dx_m * dpsi_rad,
-        .jacobian = Eigen::Vector3d(-0.5 * dpsi_rad, 1.0, -0.5 * dx_m),
+        .residual_m = residual_m,
+        .jacobian = jacobian,
         .information_inv_m2 = 1.0 / (sigma_nh_m * sigma_nh_m)
     };
 }
@@ -277,34 +274,6 @@ struct ConsensusHypothesis {
     }
 
     return best_hyp;
-}
-
-// Computes the spatial RMS spread of inlier observations around their centroid:
-// $$ s = \sqrt{\frac{1}{|I|} \sum_{i \in I} \|\mathbf{p}_i - \bar{\mathbf{p}}\|_2^2} $$
-[[nodiscard]] utils::Length compute_inlier_spatial_spread(
-    const std::vector<ConeCorrespondence>& correspondences,
-    const std::vector<size_t>& inliers
-) noexcept {
-    if (inliers.size() < 2) {
-        return utils::length(0.0);
-    }
-
-    Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
-    for (size_t idx : inliers) {
-        centroid += utils::siValue(correspondences[idx].curr_observation.position);
-    }
-    centroid /= static_cast<double>(inliers.size());
-
-    double sum_sq_dist = 0.0;
-    for (size_t idx : inliers) {
-        const Eigen::Vector2d diff =
-            utils::siValue(correspondences[idx].curr_observation.position) - centroid;
-        sum_sq_dist += diff.squaredNorm();
-    }
-
-    const double rms_spread_m =
-        std::sqrt(sum_sq_dist / static_cast<double>(inliers.size()));
-    return utils::length(rms_spread_m);
 }
 
 // Computes shared calibration/chassis covariance floor so $N$ correlated measurements in the same frame

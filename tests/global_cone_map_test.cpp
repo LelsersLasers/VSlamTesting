@@ -256,6 +256,23 @@ void test_point_transform_and_covariance_propagation_jacobians() {
             0.9f
         ).has_value()
     );
+
+    // Verify shared geometry helpers and typed VariableId tag guards.
+    static_assert(!utils::pose_variable_id(utils::PoseId::invalid()).is_valid());
+    static_assert(!utils::pose_variable_id(utils::PoseId{utils::LANDMARK_VARIABLE_TAG}).is_valid());
+    static_assert(!utils::landmark_variable_id(utils::LandmarkId::invalid()).is_valid());
+    static_assert(utils::pose_variable_id(utils::PoseId{7}) != utils::landmark_variable_id(utils::LandmarkId{7}));
+
+    Eigen::Vector3d arc_jac = Eigen::Vector3d::Zero();
+    const double arc_res = geometry::planar_arc_lateral_defect(2.0, 0.15, 0.10, &arc_jac);
+    EXPECT_TRUE(std::abs(arc_res - 0.05) < 1.0e-12);
+    EXPECT_TRUE((arc_jac - Eigen::Vector3d(-0.05, 1.0, -1.0)).norm() < 1.0e-12);
+
+    const std::vector<Eigen::Vector2d> spread_pts = {
+        Eigen::Vector2d(-1.0, 0.0),
+        Eigen::Vector2d(1.0, 0.0)
+    };
+    EXPECT_TRUE(std::abs(utils::siValue(geometry::compute_rms_point_spread(spread_pts)) - 1.0) < 1.0e-12);
 }
 
 void test_landmark_initialization_and_separate_track_landmark_ids() {

@@ -1,0 +1,256 @@
+#include "estimator/slam_backend.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "slam/marginal_covariance.hpp"
+#include "utils/ids.hpp"
+
+namespace estimator {
+
+SlamBackend::SlamBackend(const SlamBackendConfig& config)
+    : config_(config) {}
+
+void SlamBackend::reset() noexcept {
+    this->warm_start_state_.clear();
+    this->latest_result_ = SlamBackendResult{};
+}
+
+geometry::Pose2d SlamBackend::predict_world_pose(
+    const odometry::OdometryResult& odometry_result
+) const noexcept {
+    if (this->latest_result_.optimized_trajectory.empty() ||
+        odometry_result.frame_index <= 1 ||
+        !odometry_result.latest_node.has_value()) {
+        return odometry_result.current_pose;
+    }
+
+    return this->latest_result_.current_pose.compose(
+        odometry_result.latest_node->relative_motion
+    );
+}
+
+odometry::OdometryResult SlamBackend::predict_odometry(
+    const odometry::OdometryResult& raw_odometry
+) const noexcept {
+    if (this->latest_result_.optimized_trajectory.empty() ||
+        raw_odometry.frame_index <= 1 ||
+        !raw_odometry.latest_node.has_value()) {
+        return raw_odometry;
+    }
+
+    odometry::OdometryResult predicted = raw_odometry;
+    const odometry::TrajectoryNode& step = *raw_odometry.latest_node;
+    predicted.current_pose =
+        this->latest_result_.current_pose.compose(step.relative_motion);
+    predicted.current_pose_covariance = geometry::propagate_pose_covariance(
+        this->latest_result_.current_pose,
+        this->latest_result_.current_pose_covariance,
+        step.relative_motion,
+        step.relative_covariance
+    );
+    return predicted;
+}
+
+SlamBackendResult SlamBackend::update(
+    const std::vector<odometry::TrajectoryNode>& trajectory,
+    const std::vector<mapping::GlobalLandmark>& landmarks
+) {
+    if (trajectory.empty()) {
+        this->reset();
+        return this->latest_result_;
+    }
+
+    const uint64_t latest_frame = trajectory.back().frame_index;
+    const uint64_t cadence = std::max<uint64_t>(1, this->config_.optimize_every_n_frames);
+    bool reobserved_long_term_landmark = false;
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (!lm.is_active() ||
+            lm.last_observed_frame != latest_frame ||
+            lm.observation_history.size() < 2) {
+            continue;
+        }
+        const size_t n = lm.observation_history.size();
+        const uint64_t prev_obs_frame = lm.observation_history[n - 2].frame_index;
+        const uint64_t curr_obs_frame = lm.observation_history[n - 1].frame_index;
+        if (curr_obs_frame > prev_obs_frame + this->config_.reobservation_min_frame_gap) {
+            reobserved_long_term_landmark = true;
+            break;
+        }
+    }
+
+    const bool should_optimize =
+        this->latest_result_.optimized_trajectory.empty() ||
+        trajectory.size() <= 2 ||
+        reobserved_long_term_landmark ||
+        (latest_frame % cadence == 0);
+
+    if (!should_optimize &&
+        this->latest_result_.optimized_trajectory.size() + 1 == trajectory.size()) {
+        // Propagate the newest odometry step smoothly onto the latest optimized trajectory between graph solves.
+        odometry::TrajectoryNode appended = trajectory.back();
+        const odometry::TrajectoryNode& prev_opt =
+            this->latest_result_.optimized_trajectory.back();
+        appended.world_from_vehicle =
+            prev_opt.world_from_vehicle.compose(appended.relative_motion);
+        appended.pose_covariance = geometry::propagate_pose_covariance(
+            prev_opt.world_from_vehicle,
+            prev_opt.pose_covariance,
+            appended.relative_motion,
+            appended.relative_covariance
+        );
+
+        const utils::VariableId appended_var = utils::pose_variable_id(appended.pose_id);
+        if (appended_var.is_valid()) {
+            this->warm_start_state_.set_pose(appended_var, appended.world_from_vehicle);
+        }
+        this->latest_result_.optimized_trajectory.push_back(appended);
+        this->latest_result_.current_pose = appended.world_from_vehicle;
+        this->latest_result_.current_pose_covariance = appended.pose_covariance;
+        this->latest_result_.trajectory_min = utils::vector2(
+            std::min(utils::x(this->latest_result_.trajectory_min), appended.world_from_vehicle.x()),
+            std::min(utils::y(this->latest_result_.trajectory_min), appended.world_from_vehicle.y())
+        );
+        this->latest_result_.trajectory_max = utils::vector2(
+            std::max(utils::x(this->latest_result_.trajectory_max), appended.world_from_vehicle.x()),
+            std::max(utils::y(this->latest_result_.trajectory_max), appended.world_from_vehicle.y())
+        );
+        this->latest_result_.diagnostics.optimized_this_frame = false;
+        this->latest_result_.diagnostics.pose_variables =
+            this->latest_result_.optimized_trajectory.size();
+        this->latest_result_.diagnostics.landmark_variables =
+            this->latest_result_.optimized_landmarks.size();
+        return this->latest_result_;
+    }
+
+    BuiltSlamProblem problem = build_slam_problem(
+        trajectory,
+        landmarks,
+        this->config_,
+        this->warm_start_state_.empty() ? nullptr : &this->warm_start_state_
+    );
+
+    slam::State solved_state = std::move(problem.initial_state);
+    slam::LinearizedSystem final_sys;
+    const slam::OptimizationSummary opt_summary = slam::optimize(
+        problem.graph,
+        solved_state,
+        this->config_.optimizer,
+        &final_sys
+    );
+
+    std::vector<utils::VariableId> marginal_targets;
+    marginal_targets.reserve(problem.landmark_variable_count + 1);
+    const utils::VariableId tail_pose_var =
+        utils::pose_variable_id(trajectory.back().pose_id);
+    if (tail_pose_var.is_valid() && solved_state.contains(tail_pose_var)) {
+        marginal_targets.push_back(tail_pose_var);
+    }
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        if (lm.is_active() && lm_var.is_valid() && solved_state.contains(lm_var)) {
+            marginal_targets.push_back(lm_var);
+        }
+    }
+
+    const std::optional<slam::MarginalCovariances> marginals =
+        slam::compute_marginal_covariances(
+            std::move(final_sys),
+            this->config_.marginal_diagonal_reg,
+            marginal_targets
+        );
+
+    if (opt_summary.succeeded()) {
+        this->warm_start_state_ = solved_state;
+    }
+
+    SlamBackendResult result;
+    result.optimized_trajectory.reserve(trajectory.size());
+    utils::Position2d min_pos = trajectory.front().world_from_vehicle.translation;
+    utils::Position2d max_pos = min_pos;
+
+    for (size_t k = 0; k < trajectory.size(); ++k) {
+        odometry::TrajectoryNode opt_node = trajectory[k];
+        const utils::VariableId pose_var = utils::pose_variable_id(opt_node.pose_id);
+        if (pose_var.is_valid() && solved_state.contains(pose_var)) {
+            opt_node.world_from_vehicle = solved_state.pose(pose_var);
+        }
+        if (k == 0) {
+            opt_node.pose_covariance = Eigen::Matrix3d::Zero();
+        } else if (marginals.has_value()) {
+            if (const std::optional<Eigen::Matrix3d> p_cov =
+                    marginals->pose_covariance(pose_var)) {
+                opt_node.pose_covariance = *p_cov;
+            } else if (k < this->latest_result_.optimized_trajectory.size() &&
+                       this->latest_result_.optimized_trajectory[k].pose_id == opt_node.pose_id) {
+                opt_node.pose_covariance =
+                    this->latest_result_.optimized_trajectory[k].pose_covariance;
+            }
+        }
+
+        if (k == 0) {
+            min_pos = opt_node.world_from_vehicle.translation;
+            max_pos = opt_node.world_from_vehicle.translation;
+        } else {
+            min_pos = utils::vector2(
+                std::min(utils::x(min_pos), opt_node.world_from_vehicle.x()),
+                std::min(utils::y(min_pos), opt_node.world_from_vehicle.y())
+            );
+            max_pos = utils::vector2(
+                std::max(utils::x(max_pos), opt_node.world_from_vehicle.x()),
+                std::max(utils::y(max_pos), opt_node.world_from_vehicle.y())
+            );
+        }
+
+        result.optimized_trajectory.push_back(std::move(opt_node));
+    }
+
+    result.current_pose = result.optimized_trajectory.back().world_from_vehicle;
+    result.current_pose_covariance = result.optimized_trajectory.back().pose_covariance;
+    result.trajectory_min = min_pos;
+    result.trajectory_max = max_pos;
+
+    result.optimized_landmarks.reserve(problem.landmark_variable_count);
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        if (!lm.is_active() || !lm_var.is_valid() || !solved_state.contains(lm_var)) {
+            continue;
+        }
+
+        Eigen::Matrix2d lm_cov_m2 = utils::siValue(lm.marginal_covariance);
+        if (marginals.has_value()) {
+            if (const std::optional<Eigen::Matrix2d> m_cov =
+                    marginals->landmark_covariance(lm_var)) {
+                lm_cov_m2 = geometry::condition_covariance_2d(
+                    *m_cov,
+                    this->config_.min_landmark_positional_sigma
+                );
+            }
+        }
+
+        result.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
+            .id = lm.id,
+            .position = solved_state.landmark(lm_var),
+            .marginal_covariance = utils::cov2d(lm_cov_m2)
+        });
+    }
+
+    result.diagnostics = SlamOptimizationDiagnostics{
+        .optimized_this_frame = true,
+        .status = opt_summary.status,
+        .pose_variables = problem.pose_variable_count,
+        .landmark_variables = problem.landmark_variable_count,
+        .cone_factors = problem.cone_factor_count,
+        .relative_pose_factors = problem.relative_pose_factor_count,
+        .iterations = opt_summary.iterations,
+        .initial_cost = opt_summary.initial_cost,
+        .final_cost = opt_summary.final_cost
+    };
+
+    this->latest_result_ = result;
+    return result;
+}
+
+} // namespace estimator

@@ -61,10 +61,12 @@ struct OptimizationSummary {
 ) noexcept;
 
 // Optimizes state in place to minimize the robustified nonlinear least-squares cost of graph.
+// When final_linearization is non-null, populates it with the normal equations assembled at the returned state.
 [[nodiscard]] OptimizationSummary optimize(
     const FactorGraph& graph,
     State& state,
-    const OptimizerConfig& config = {}
+    const OptimizerConfig& config = {},
+    LinearizedSystem* final_linearization = nullptr
 );
 
 } // namespace slam

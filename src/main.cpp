@@ -13,6 +13,7 @@
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include "estimator/slam_backend.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
@@ -20,7 +21,6 @@
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
-#include "slam/slam_backend.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "ui/tracking_overlay.hpp"
@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
     tracking::ConeTracker cone_tracker(camera_cal);
     odometry::MonocularOdometry monocular_odometry(camera_cal);
     mapping::GlobalConeMap global_cone_map(camera_cal);
-    slam::SlamBackend slam_backend;
+    estimator::SlamBackend slam_backend;
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
@@ -159,13 +159,15 @@ int main(int argc, char** argv) {
                 monocular_odometry.update(tracking_res.tracks, frame_dt);
             const odometry::OdometryResult predicted_odom_res =
                 slam_backend.predict_odometry(raw_odom_res);
-            const mapping::GlobalMapResult map_res =
+            mapping::GlobalMapResult map_res =
                 global_cone_map.update(tracking_res.tracks, predicted_odom_res);
-            const slam::SlamBackendResult slam_res =
+            estimator::SlamBackendResult slam_res =
                 slam_backend.update(monocular_odometry.trajectory(), map_res.landmarks);
             if (slam_res.diagnostics.optimized_this_frame) {
                 global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
             }
+            map_res.landmarks = global_cone_map.landmarks();
+            slam_res.optimized_landmarks.clear();
             const auto slam_end = std::chrono::steady_clock::now();
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();

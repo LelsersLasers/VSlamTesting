@@ -334,7 +334,8 @@ OdometryResult MonocularOdometry::update(
             this->latest_speed_sigma = utils::speed(0.0);
             this->latest_yaw_rate_sigma = utils::angularSpeed(0.0);
             step_cov = build_coasting_covariance(this->consecutive_failures, this->config);
-            next_world_cov = prev_node.pose_covariance + step_cov;
+            next_world_cov = prev_node.pose_covariance +
+                geometry::rotate_pose_covariance_to_world(prev_node.world_from_vehicle, step_cov);
         }
     }
 

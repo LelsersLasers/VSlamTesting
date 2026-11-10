@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 
 #include <Eigen/Core>
 
@@ -121,6 +122,38 @@ struct Pose2d {
 [[nodiscard]] std::optional<double> mahalanobis_distance_2d(
     const Eigen::Vector2d& residual_m,
     const Eigen::Matrix2d& cov_m2
+) noexcept;
+
+// Enforces a rotationally invariant cross-axis variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$
+// and positional variance floor $\lambda \ge \sigma_{\min}^2$ in the $2 \times 2$ covariance eigenbasis.
+[[nodiscard]] Eigen::Matrix2d condition_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length min_positional_sigma,
+    double cross_axis_variance_fraction = 0.0
+) noexcept;
+
+// Decouples a vehicle-frame $2 \times 2$ ray-projected observation covariance into diagonal longitudinal and
+// Schur-complement lateral bearing variances, stripping shared pitch-induced radial correlation:
+// $$ \sigma_{y\mid x}^2 = \Sigma_{yy} - \frac{\Sigma_{xy}^2}{\Sigma_{xx}}, \qquad \Sigma_{\text{dec}} = \text{diag}\!\bigl(\Sigma_{xx} + \sigma_{x,\text{floor}}^2,\; \sigma_{y\mid x}^2 + \alpha_{\text{rad}}(\Sigma_{yy} - \sigma_{y\mid x}^2) + \sigma_{y,\text{floor}}^2\bigr) $$
+[[nodiscard]] Eigen::Matrix2d decouple_vehicle_ray_covariance(
+    const Eigen::Matrix2d& raw_cov_m2,
+    utils::Length longitudinal_sigma_floor,
+    utils::Length lateral_sigma_floor,
+    double uncorrelated_radial_lateral_weight
+) noexcept;
+
+// Evaluates the planar circular-arc non-holonomic lateral defect $r = \Delta y - \frac{1}{2}\,\Delta x\,\Delta\psi$
+// and optionally populates its local gradient $\frac{\partial r}{\partial (\Delta x, \Delta y, \Delta\psi)} = (-\frac{1}{2}\Delta\psi,\; 1,\; -\frac{1}{2}\Delta x)$.
+[[nodiscard]] double planar_arc_lateral_defect(
+    double dx_m,
+    double dy_m,
+    double dpsi_rad,
+    Eigen::Vector3d* local_jacobian = nullptr
+) noexcept;
+
+// Computes the spatial RMS spread $s = \sqrt{\frac{1}{N} \sum_i \|\mathbf{p}_i - \bar{\mathbf{p}}\|_2^2}$ of a 2D point set in meters.
+[[nodiscard]] utils::Length compute_rms_point_spread(
+    std::span<const Eigen::Vector2d> points_m
 ) noexcept;
 
 // Explicit 3D rigid transform $T_{\text{veh}\leftarrow\text{cam}} \in \text{SE}(3)$ between the OpenCV optical

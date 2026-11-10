@@ -1,18 +1,18 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <Eigen/Core>
 
+#include "estimator/slam_backend.hpp"
 #include "geometry/frames.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
-#include "slam/slam_backend.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -72,7 +72,7 @@ struct SlamSnapshot {
     std::vector<WorldProjectedCone> current_world_cones{};
     std::vector<UiLandmark> landmarks{};
     mapping::GlobalMapDiagnostics map_diagnostics{};
-    slam::SlamOptimizationDiagnostics slam_diagnostics{};
+    estimator::SlamOptimizationDiagnostics slam_diagnostics{};
 };
 
 // Converts full TrajectoryNode records into lightweight UiTrajectoryNode entries for dashboard rendering.
@@ -101,7 +101,7 @@ struct SlamSnapshot {
     const odometry::OdometryResult& odom_res,
     const std::vector<tracking::ConeTrack>& tracks,
     const mapping::GlobalMapResult& map_res = {},
-    const slam::SlamBackendResult& slam_res = {},
+    const estimator::SlamBackendResult& slam_res = {},
     const std::vector<odometry::TrajectoryNode>& raw_trajectory = {}
 ) {
     odometry::OdometryResult published_odom = odom_res;
@@ -135,12 +135,18 @@ struct SlamSnapshot {
     );
 
     const geometry::Pose2d& w_from_v = published_odom.current_pose;
-    const Eigen::Matrix3d world_step_pose_cov = published_odom.latest_registration.is_accepted()
-        ? geometry::rotate_pose_covariance_to_world(
-              w_from_v,
-              published_odom.latest_registration.covariance
-          )
-        : Eigen::Matrix3d::Zero();
+    const Eigen::Matrix3d world_step_pose_cov =
+        published_odom.latest_node.has_value()
+            ? geometry::rotate_pose_covariance_to_world(
+                  w_from_v,
+                  published_odom.latest_node->relative_covariance
+              )
+            : (published_odom.latest_registration.is_accepted()
+                   ? geometry::rotate_pose_covariance_to_world(
+                         w_from_v,
+                         published_odom.latest_registration.covariance
+                     )
+                   : Eigen::Matrix3d::Zero());
 
     std::vector<WorldProjectedCone> world_cones;
     world_cones.reserve(tracks.size());
@@ -168,20 +174,44 @@ struct SlamSnapshot {
         });
     }
 
-    std::unordered_map<utils::LandmarkId, const mapping::OptimizedLandmarkEstimate*> opt_lm_by_id;
-    opt_lm_by_id.reserve(slam_res.optimized_landmarks.size());
-    for (const mapping::OptimizedLandmarkEstimate& opt_lm : slam_res.optimized_landmarks) {
-        opt_lm_by_id.emplace(opt_lm.id, &opt_lm);
-    }
+    const bool opt_lms_sorted = std::ranges::is_sorted(
+        slam_res.optimized_landmarks,
+        {},
+        &mapping::OptimizedLandmarkEstimate::id
+    );
 
     std::vector<UiLandmark> ui_landmarks;
     ui_landmarks.reserve(map_res.landmarks.size());
     for (const mapping::GlobalLandmark& lm : map_res.landmarks) {
         utils::Position2d lm_pos = lm.position;
         utils::Covariance2d lm_marginal_cov = lm.marginal_covariance;
-        if (const auto it = opt_lm_by_id.find(lm.id); it != opt_lm_by_id.end()) {
-            lm_pos = it->second->position;
-            lm_marginal_cov = it->second->marginal_covariance;
+        if (!slam_res.optimized_landmarks.empty()) {
+            const mapping::OptimizedLandmarkEstimate* matched_opt = nullptr;
+            if (opt_lms_sorted) {
+                const auto it = std::ranges::lower_bound(
+                    slam_res.optimized_landmarks,
+                    lm.id,
+                    {},
+                    &mapping::OptimizedLandmarkEstimate::id
+                );
+                if (it != slam_res.optimized_landmarks.end() && it->id == lm.id) {
+                    matched_opt = &(*it);
+                }
+            } else {
+                const auto it = std::ranges::find_if(
+                    slam_res.optimized_landmarks,
+                    [&](const mapping::OptimizedLandmarkEstimate& est) {
+                        return est.id == lm.id;
+                    }
+                );
+                if (it != slam_res.optimized_landmarks.end()) {
+                    matched_opt = &(*it);
+                }
+            }
+            if (matched_opt != nullptr) {
+                lm_pos = matched_opt->position;
+                lm_marginal_cov = matched_opt->marginal_covariance;
+            }
         }
 
         ui_landmarks.push_back(UiLandmark{

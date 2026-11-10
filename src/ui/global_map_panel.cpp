@@ -54,10 +54,12 @@ struct WorldViewportTransform {
             expand_bounds(lm.position);
         }
     }
-    for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
-        if (cone.is_registration_inlier ||
-            cone.state == tracking::TrackState::Confirmed) {
-            expand_bounds(cone.world_position);
+    if (snapshot.landmarks.empty()) {
+        for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
+            if (cone.is_registration_inlier ||
+                cone.state == tracking::TrackState::Confirmed) {
+                expand_bounds(cone.world_position);
+            }
         }
     }
     expand_bounds(snapshot.odometry.current_pose.translation);
@@ -753,7 +755,7 @@ void draw_global_map_panel(
     ImVec2 panel_size
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
-        const slam::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
+        const estimator::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
         ImGui::Text(
             "%s (%zu poses, %zuC/%zuT/%zuR | %zu+%zu factors, cost %.1f->%.1f, %s)",
             title,

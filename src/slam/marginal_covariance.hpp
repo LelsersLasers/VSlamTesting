@@ -42,9 +42,16 @@ private:
     std::unordered_map<utils::VariableId, Eigen::MatrixXd> blocks_{};
 };
 
-// Computes exact per-variable marginal covariance blocks $(H^{-1})_{vv}$ from the linearized normal equations
+// Computes exact per-variable marginal covariance blocks $(H^{-1})_{vv}$ from a pre-assembled LinearizedSystem
 // using sparse SimplicialLDLT ($P H P^\top = L D L^\top$) and Takahashi's selected-inverse recurrence.
-// When target_variables is empty, extracts blocks for all variables in state; otherwise extracts only target_variables.
+// When target_variables is empty, extracts blocks for all variables in sys.layout; otherwise extracts only target_variables.
+[[nodiscard]] std::optional<MarginalCovariances> compute_marginal_covariances(
+    LinearizedSystem sys,
+    double diagonal_regularization = 1.0e-9,
+    std::span<const utils::VariableId> target_variables = {}
+);
+
+// Assembles the linearized normal equations at state and extracts exact per-variable marginal covariance blocks.
 [[nodiscard]] std::optional<MarginalCovariances> compute_marginal_covariances(
     const FactorGraph& graph,
     const State& state,

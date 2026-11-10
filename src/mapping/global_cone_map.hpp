@@ -104,8 +104,9 @@ struct GlobalLandmark {
     utils::Covariance2d marginal_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
     utils::Covariance2d latest_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
 
-    Eigen::Matrix2d information_matrix{Eigen::Matrix2d::Identity()};
-    Eigen::Vector2d information_vector{Eigen::Vector2d::Zero()};
+    // True once sync_optimized_landmarks has populated position and marginal_covariance from the factor graph;
+    // while true, GlobalConeMap acts purely as an association/lifecycle/history ledger without overwriting them.
+    bool has_slam_posterior{false};
 
     perception::ConeColor color{perception::ConeColor::Unknown};
     perception::ColorEvidence color_evidence{0.0, 0.0, 0.0, 0.0};

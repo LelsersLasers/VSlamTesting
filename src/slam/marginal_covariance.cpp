@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <Eigen/SparseCholesky>
 
@@ -34,6 +35,8 @@ namespace {
 
 // Evaluates Takahashi's sparse selected inverse $Z = (L D L^\top)^{-1}$ on the chordal sparsity pattern of $L$:
 // $$ Z_{ij} = -\sum_{k \in \mathcal{N}(j)} L_{kj}\, Z_{\max(i,k),\,\min(i,k)} \;\;(i > j), \qquad Z_{jj} = \frac{1}{D_j} - \sum_{k \in \mathcal{N}(j)} L_{kj}\, Z_{kj} $$
+// Exploits chordality of $L$ ($\{r_{a+1}, \dots, r_{m-1}\} \subseteq \mathcal{N}(r_a)$) and symmetry of $Z$
+// to accumulate off-diagonal pairs in a single forward linear scan per neighbor column without binary searches.
 [[nodiscard]] std::optional<Eigen::SparseMatrix<double>> compute_takahashi_selected_inverse(
     const Eigen::SparseMatrix<double>& unit_lower_l,
     const Eigen::VectorXd& diag_d
@@ -56,6 +59,8 @@ namespace {
     const double* l_vals = unit_lower_l.valuePtr();
     double* z_vals = z_mat.valuePtr();
 
+    std::vector<double> col_sum;
+
     for (Eigen::Index j = n - 1; j >= 0; --j) {
         const Eigen::Index col_start = static_cast<Eigen::Index>(l_outer[j]);
         const Eigen::Index col_end = static_cast<Eigen::Index>(l_outer[j + 1]);
@@ -64,36 +69,43 @@ namespace {
         }
 
         const Eigen::Index strict_start = col_start + 1;
+        const auto m = static_cast<size_t>(col_end - strict_start);
+        col_sum.assign(m, 0.0);
 
-        // 1. Compute strict lower off-diagonal entries $Z_{ij}$ for $i \in \mathcal{N}(j)$.
-        for (Eigen::Index idx_ij = strict_start; idx_ij < col_end; ++idx_ij) {
-            const auto row_i = static_cast<Eigen::Index>(l_inner[idx_ij]);
-            double sum = 0.0;
+        // 1. Accumulate $\sum_{b} L_{r_b, j} Z_{\max(r_a, r_b), \min(r_a, r_b)}$ for $a = 0 \dots m-1$.
+        for (size_t a = 0; a < m; ++a) {
+            const Eigen::Index idx_a = strict_start + static_cast<Eigen::Index>(a);
+            const auto row_a = static_cast<Eigen::Index>(l_inner[idx_a]);
+            const double l_a = l_vals[idx_a];
 
-            for (Eigen::Index idx_kj = strict_start; idx_kj < col_end; ++idx_kj) {
-                const auto row_k = static_cast<Eigen::Index>(l_inner[idx_kj]);
-                const double l_kj = l_vals[idx_kj];
-                if (l_kj == 0.0) {
-                    continue;
+            const Eigen::Index ra_start = static_cast<Eigen::Index>(l_outer[row_a]);
+            const Eigen::Index ra_end = static_cast<Eigen::Index>(l_outer[row_a + 1]);
+            col_sum[a] += l_a * z_vals[ra_start];
+
+            Eigen::Index p = ra_start + 1;
+            for (size_t b = a + 1; b < m; ++b) {
+                const Eigen::Index idx_b = strict_start + static_cast<Eigen::Index>(b);
+                const auto row_b = l_inner[idx_b];
+                while (p < ra_end && l_inner[p] < row_b) {
+                    ++p;
                 }
-
-                const Eigen::Index r = std::max(row_i, row_k);
-                const Eigen::Index c = std::min(row_i, row_k);
-                const std::optional<Eigen::Index> z_rc_idx =
-                    find_lower_csc_offset(z_mat, r, c);
-                if (!z_rc_idx.has_value()) {
+                if (p >= ra_end || l_inner[p] != row_b) {
                     return std::nullopt;
                 }
-                sum += l_kj * z_vals[*z_rc_idx];
+                const double z_ba = z_vals[p];
+                col_sum[a] += l_vals[idx_b] * z_ba;
+                col_sum[b] += l_a * z_ba;
+                ++p;
             }
-
-            z_vals[idx_ij] = -sum;
         }
 
-        // 2. Compute diagonal entry $Z_{jj}$.
+        // 2. Write strict lower entries $Z_{r_a, j} = -\text{col\_sum}[a]$ and diagonal $Z_{jj}$.
         double z_jj = 1.0 / diag_d(j);
-        for (Eigen::Index idx_kj = strict_start; idx_kj < col_end; ++idx_kj) {
-            z_jj -= l_vals[idx_kj] * z_vals[idx_kj];
+        for (size_t a = 0; a < m; ++a) {
+            const Eigen::Index idx_a = strict_start + static_cast<Eigen::Index>(a);
+            const double z_ij = -col_sum[a];
+            z_vals[idx_a] = z_ij;
+            z_jj -= l_vals[idx_a] * z_ij;
         }
         z_vals[col_start] = z_jj;
     }
@@ -185,12 +197,11 @@ std::optional<Eigen::Matrix2d> MarginalCovariances::landmark_covariance(
 }
 
 std::optional<MarginalCovariances> compute_marginal_covariances(
-    const FactorGraph& graph,
-    const State& state,
+    LinearizedSystem sys,
     double diagonal_regularization,
     std::span<const utils::VariableId> target_variables
 ) {
-    if (state.empty()) {
+    if (sys.layout.entries.empty()) {
         return MarginalCovariances{};
     }
 
@@ -202,7 +213,6 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
         }
     }
 
-    LinearizedSystem sys = assemble_linear_system(graph, state);
     const double reg = std::max(0.0, diagonal_regularization);
     if (reg > 0.0) {
         for (Eigen::Index col = 0; col < sys.hessian.outerSize(); ++col) {
@@ -245,6 +255,22 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
     }
 
     return marginals;
+}
+
+std::optional<MarginalCovariances> compute_marginal_covariances(
+    const FactorGraph& graph,
+    const State& state,
+    double diagonal_regularization,
+    std::span<const utils::VariableId> target_variables
+) {
+    if (state.empty()) {
+        return MarginalCovariances{};
+    }
+    return compute_marginal_covariances(
+        assemble_linear_system(graph, state),
+        diagonal_regularization,
+        target_variables
+    );
 }
 
 } // namespace slam

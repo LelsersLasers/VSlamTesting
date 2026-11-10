@@ -1,9 +1,7 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <memory>
-#include <span>
 
 #include <Eigen/Core>
 
@@ -41,8 +39,10 @@ namespace slam {
 
 // Unary SE(2) pose prior factor removing global gauge freedom:
 // $$ \mathbf{e}(T) = L \begin{bmatrix} \mathbf{t} - \bar{\mathbf{t}} \\ \text{wrap}(\psi - \bar{\psi}) \end{bmatrix} $$
-class PosePriorFactor final : public Factor {
+class PosePriorFactor final : public SizedFactor<3, 1> {
 public:
+    using Factor::evaluate;
+
     PosePriorFactor(
         utils::VariableId pose_id,
         const geometry::Pose2d& prior_pose,
@@ -57,22 +57,10 @@ public:
         std::shared_ptr<const RobustLoss> loss = nullptr
     ) noexcept;
 
-    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
-        return this->vars_;
-    }
-
-    [[nodiscard]] int32_t residual_dim() const noexcept override {
-        return 3;
-    }
-
-    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
-        return this->loss_.get();
-    }
-
     void evaluate(
         const State& state,
         Eigen::VectorXd& residual,
-        JacobianBlocks& jacobians
+        JacobianBlocks* jacobians = nullptr
     ) const override;
 
     [[nodiscard]] const geometry::Pose2d& prior_pose() const noexcept {
@@ -94,16 +82,16 @@ private:
         std::shared_ptr<const RobustLoss> loss
     ) noexcept;
 
-    std::array<utils::VariableId, 1> vars_{};
     geometry::Pose2d prior_pose_{geometry::Pose2d::identity()};
     Eigen::Matrix3d sqrt_info_{Eigen::Matrix3d::Identity()};
-    std::shared_ptr<const RobustLoss> loss_{};
 };
 
 // Binary SE(2)-pose-to-2D-landmark local cone observation factor:
 // $$ \mathbf{e}(T_i, \mathbf{l}_j) = L_{ij} \bigl(R(\psi_i)^\top (\mathbf{l}_j - \mathbf{t}_i) - \mathbf{z}_{ij}\bigr) $$
-class ConeObservationFactor final : public Factor {
+class ConeObservationFactor final : public SizedFactor<2, 2> {
 public:
+    using Factor::evaluate;
+
     ConeObservationFactor(
         utils::VariableId pose_id,
         utils::VariableId landmark_id,
@@ -120,22 +108,10 @@ public:
         std::shared_ptr<const RobustLoss> loss = nullptr
     ) noexcept;
 
-    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
-        return this->vars_;
-    }
-
-    [[nodiscard]] int32_t residual_dim() const noexcept override {
-        return 2;
-    }
-
-    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
-        return this->loss_.get();
-    }
-
     void evaluate(
         const State& state,
         Eigen::VectorXd& residual,
-        JacobianBlocks& jacobians
+        JacobianBlocks* jacobians = nullptr
     ) const override;
 
     [[nodiscard]] const utils::Position2d& measured_local_position() const noexcept {
@@ -158,16 +134,16 @@ private:
         std::shared_ptr<const RobustLoss> loss
     ) noexcept;
 
-    std::array<utils::VariableId, 2> vars_{};
     utils::Position2d measured_local_pos_{utils::pos2d(0.0, 0.0)};
     Eigen::Matrix2d sqrt_info_{Eigen::Matrix2d::Identity()};
-    std::shared_ptr<const RobustLoss> loss_{};
 };
 
 // Binary SE(2) relative-pose factor between two vehicle poses:
 // $$ \mathbf{e}(T_i, T_j) = L_{ij} \begin{bmatrix} R(\psi_i)^\top (\mathbf{t}_j - \mathbf{t}_i) - \Delta\bar{\mathbf{t}} \\ \text{wrap}\bigl((\psi_j - \psi_i) - \Delta\bar{\psi}\bigr) \end{bmatrix} $$
-class RelativePoseFactor final : public Factor {
+class RelativePoseFactor final : public SizedFactor<3, 2> {
 public:
+    using Factor::evaluate;
+
     RelativePoseFactor(
         utils::VariableId from_pose_id,
         utils::VariableId to_pose_id,
@@ -184,22 +160,10 @@ public:
         std::shared_ptr<const RobustLoss> loss = nullptr
     ) noexcept;
 
-    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
-        return this->vars_;
-    }
-
-    [[nodiscard]] int32_t residual_dim() const noexcept override {
-        return 3;
-    }
-
-    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
-        return this->loss_.get();
-    }
-
     void evaluate(
         const State& state,
         Eigen::VectorXd& residual,
-        JacobianBlocks& jacobians
+        JacobianBlocks* jacobians = nullptr
     ) const override;
 
     [[nodiscard]] const geometry::Pose2d& measured_relative_pose() const noexcept {
@@ -222,17 +186,16 @@ private:
         std::shared_ptr<const RobustLoss> loss
     ) noexcept;
 
-    std::array<utils::VariableId, 2> vars_{};
     geometry::Pose2d measured_rel_pose_{geometry::Pose2d::identity()};
     Eigen::Matrix3d sqrt_info_{Eigen::Matrix3d::Identity()};
-    std::shared_ptr<const RobustLoss> loss_{};
 };
 
 // Planar circular-arc tangent constraint between consecutive poses $(T_i, T_j)$:
 // $$ e_{\text{arc}}(T_i, T_j) = \frac{1}{\sigma_{\text{arc}}} \left( \Delta y_{ij} - \frac{1}{2}\,\Delta x_{ij}\,\Delta\psi_{ij} \right) $$
-// Eliminates the forward-camera lateral-crabbing vs yaw nullspace without using external sensors or cone measurements.
-class PlanarArcMotionFactor final : public Factor {
+class PlanarArcMotionFactor final : public SizedFactor<1, 2> {
 public:
+    using Factor::evaluate;
+
     PlanarArcMotionFactor(
         utils::VariableId from_pose_id,
         utils::VariableId to_pose_id,
@@ -240,68 +203,54 @@ public:
         std::shared_ptr<const RobustLoss> loss = nullptr
     ) noexcept;
 
-    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
-        return this->vars_;
-    }
-
-    [[nodiscard]] int32_t residual_dim() const noexcept override {
-        return 1;
-    }
-
-    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
-        return this->loss_.get();
-    }
-
     void evaluate(
         const State& state,
         Eigen::VectorXd& residual,
-        JacobianBlocks& jacobians
+        JacobianBlocks* jacobians = nullptr
     ) const override;
 
 private:
-    std::array<utils::VariableId, 2> vars_{};
     double inv_sigma_{1.0};
-    std::shared_ptr<const RobustLoss> loss_{};
 };
 
-// Ternary constant-velocity smoothness factor across three consecutive poses $(T_i, T_j, T_k)$:
-// $$ \mathbf{e}_{\text{cv}}(T_i, T_j, T_k) = \begin{bmatrix} (\Delta x_{jk} - \Delta x_{ij}) / \sigma_{\Delta v_x} \\ \text{wrap}(\Delta\psi_{jk} - \Delta\psi_{ij}) / \sigma_{\Delta\omega} \end{bmatrix} $$
-// Regularizes unphysical frame-to-frame longitudinal/yaw acceleration spikes when close-range cones exit the FOV,
-// while leaving constant-speed scale and constant-curvature yaw rate completely unconstrained (zero cone double-counting).
-class ConstantVelocityMotionFactor final : public Factor {
+// Ternary constant-velocity smoothness factor across three consecutive poses $(T_i, T_j, T_k)$ with time steps $(\Delta t_{ij}, \Delta t_{jk})$:
+// $$ \mathbf{e}_{\text{cv}}(T_i, T_j, T_k) = \begin{bmatrix} \bigl(w_{jk}\Delta x_{jk} - w_{ij}\Delta x_{ij}\bigr) / \sigma_{\Delta x} \\ \bigl(w_{jk}\Delta\psi_{jk} - w_{ij}\Delta\psi_{ij}\bigr) / \sigma_{\Delta\psi} \end{bmatrix}, \quad w_{ij} = \frac{\bar{\Delta t}}{\Delta t_{ij}}, \; w_{jk} = \frac{\bar{\Delta t}}{\Delta t_{jk}} $$
+class ConstantVelocityMotionFactor final : public SizedFactor<2, 3> {
 public:
+    using Factor::evaluate;
+
     ConstantVelocityMotionFactor(
         utils::VariableId prev_pose_id,
         utils::VariableId curr_pose_id,
         utils::VariableId next_pose_id,
-        utils::Length longitudinal_accel_sigma,
-        utils::Angle yaw_accel_sigma,
+        utils::Duration dt_prev,
+        utils::Duration dt_curr,
+        utils::Length longitudinal_step_sigma,
+        utils::Angle yaw_step_sigma,
         std::shared_ptr<const RobustLoss> loss = nullptr
     ) noexcept;
 
-    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
-        return this->vars_;
-    }
-
-    [[nodiscard]] int32_t residual_dim() const noexcept override {
-        return 2;
-    }
-
-    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
-        return this->loss_.get();
-    }
+    // Equal-time-step convenience constructor ($w_{ij} = w_{jk} = 1$).
+    ConstantVelocityMotionFactor(
+        utils::VariableId prev_pose_id,
+        utils::VariableId curr_pose_id,
+        utils::VariableId next_pose_id,
+        utils::Length longitudinal_step_sigma,
+        utils::Angle yaw_step_sigma,
+        std::shared_ptr<const RobustLoss> loss = nullptr
+    ) noexcept;
 
     void evaluate(
         const State& state,
         Eigen::VectorXd& residual,
-        JacobianBlocks& jacobians
+        JacobianBlocks* jacobians = nullptr
     ) const override;
 
 private:
-    std::array<utils::VariableId, 3> vars_{};
+    double weight_prev_{1.0};
+    double weight_curr_{1.0};
     double inv_lon_sigma_{1.0};
     double inv_yaw_sigma_{1.0};
-    std::shared_ptr<const RobustLoss> loss_{};
 };
 
 } // namespace slam
