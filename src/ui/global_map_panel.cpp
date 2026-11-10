@@ -689,7 +689,7 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
     ImGui::Text("Yaw Rate: %s", yaw_rate_str.c_str());
 
     ImGui::Text(
-        "Pose: (%s%.1fm, %s%.1fm, %+.1f deg) +/- (%.2fm, %.2fm, %.1f deg) | Inliers: %zu/%zu (RMS %.2fm) | SLAM: %.2f ms",
+        "Pose: (%s%.1fm, %s%.1fm, %+.1f deg) +/- (%.2fm, %.2fm, %.1f deg) | Inliers: %zu/%zu (RMS %.2fm) | Odo/Map/SLAM: %.2f ms",
         approx_prefix,
         pose_x_m,
         approx_prefix,

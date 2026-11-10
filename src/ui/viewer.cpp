@@ -88,17 +88,19 @@ static void draw_workspace(
                 detector_index.store(i, std::memory_order_relaxed);
             }
         }
-        ImGui::SameLine(0.0f, 20.0f);
+
         const tracking::TrackingDiagnostics& diag = vision_snapshot.diagnostics;
         ImGui::Text(
-            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Vision: %.2f ms",
+            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Vision: %.2f ms | Odo/Map/SLAM: %.2f ms | Total: %.2f ms",
             static_cast<unsigned long long>(vision_snapshot.frame_index),
             diag.confirmed_tracks,
             diag.tentative_tracks,
             diag.coasting_count,
             diag.matched_count,
             diag.ambiguous_count,
-            vision_snapshot.compute_ms
+            vision_snapshot.compute_ms,
+            slam_snapshot.compute_ms,
+            vision_snapshot.total_ms
         );
         ImGui::Separator();
 
