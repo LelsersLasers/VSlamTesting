@@ -1,45 +1,28 @@
 #include "ui/global_map_panel.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <format>
-#include <numbers>
 #include <string>
 
-#include <Eigen/Eigenvalues>
+#include "ui/map_canvas.hpp"
 
 namespace ui {
 
 namespace {
 
-// Holds the uniform scale and screen-space origin mapping ISO 8855 world coordinates
-// ($+X_w$ up, $+Y_w$ left) to ImGui screen pixels.
+// Holds the 2D world viewport transform and visible coordinate bounds in meters.
 struct WorldViewportTransform {
-    ImVec2 origin_px{0.0f, 0.0f};
-    float px_per_m{1.0f};
+    MapViewport viewport{};
     double min_x_m{-5.0};
     double max_x_m{25.0};
     double min_y_m{-15.0};
     double max_y_m{15.0};
 };
 
-// Maps a 2D world position $(X_w, Y_w)$ to screen coordinates $(u_s, v_s)$:
-// $$ u_s = u_0 - s \cdot Y_w, \quad v_s = v_0 - s \cdot X_w $$
-[[nodiscard]] ImVec2 world_to_screen(
-    const WorldViewportTransform& tf,
-    const utils::Position2d& pos
-) noexcept {
-    const double x_m = utils::siValue(utils::x(pos));
-    const double y_m = utils::siValue(utils::y(pos));
-    return ImVec2(
-        tf.origin_px.x - static_cast<float>(y_m) * tf.px_per_m,
-        tf.origin_px.y - static_cast<float>(x_m) * tf.px_per_m
-    );
-}
-
-// Computes an auto-framing WorldViewportTransform that encompasses the trajectory and active cones.
+// Computes an auto-framing WorldViewportTransform that encompasses the trajectory and confirmed/inlier cones,
+// quantizing span steps so transient far-field detections do not cause viewport zoom jitter.
 [[nodiscard]] WorldViewportTransform compute_world_viewport(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
@@ -65,7 +48,10 @@ struct WorldViewportTransform {
         expand_bounds(node.world_from_vehicle.translation);
     }
     for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
-        expand_bounds(cone.world_position);
+        if (cone.is_registration_inlier ||
+            cone.state == tracking::TrackState::Confirmed) {
+            expand_bounds(cone.world_position);
+        }
     }
     expand_bounds(snapshot.odometry.current_pose.translation);
 
@@ -75,9 +61,11 @@ struct WorldViewportTransform {
     min_y -= margin_m;
     max_y += margin_m;
 
+    // Quantize spans upward to 4m increments to prevent frame-to-frame zoom jitter.
+    constexpr double quant_step_m = 4.0;
     const double min_span_m = utils::siValue(GLOBAL_MAP_MIN_SPAN);
-    const double span_x = std::max(min_span_m, max_x - min_x);
-    const double span_y = std::max(min_span_m, max_y - min_y);
+    const double span_x = std::ceil(std::max(min_span_m, max_x - min_x) / quant_step_m) * quant_step_m;
+    const double span_y = std::ceil(std::max(min_span_m, max_y - min_y) / quant_step_m) * quant_step_m;
     const double center_x = 0.5 * (min_x + max_x);
     const double center_y = 0.5 * (min_y + max_y);
 
@@ -102,8 +90,10 @@ struct WorldViewportTransform {
     const double half_vis_x = static_cast<double>(avail_h) / (2.0 * static_cast<double>(px_per_m));
 
     return WorldViewportTransform{
-        .origin_px = origin_px,
-        .px_per_m = px_per_m,
+        .viewport = MapViewport{
+            .origin_px = origin_px,
+            .px_per_m = px_per_m
+        },
         .min_x_m = center_x - half_vis_x,
         .max_x_m = center_x + half_vis_x,
         .min_y_m = center_y - half_vis_y,
@@ -140,7 +130,7 @@ struct WorldViewportTransform {
     );
 }
 
-// Selects a clean metric grid spacing (5m, 10m, 20m, 50m) based on viewport span.
+// Selects a clean metric grid spacing (5m, 10m, 25m) based on viewport span.
 [[nodiscard]] double choose_grid_step_m(const WorldViewportTransform& tf) noexcept {
     const double max_span = std::max(tf.max_x_m - tf.min_x_m, tf.max_y_m - tf.min_y_m);
     if (max_span > 160.0) {
@@ -174,8 +164,8 @@ void draw_world_grid(
     const double first_x = std::floor(tf.min_x_m / step_m) * step_m;
     for (double x_m = first_x; x_m <= tf.max_x_m; x_m += step_m) {
         const bool is_origin = (std::abs(x_m) < 1.0e-3);
-        const ImVec2 p0 = world_to_screen(tf, utils::pos2d(x_m, tf.max_y_m));
-        const ImVec2 p1 = world_to_screen(tf, utils::pos2d(x_m, tf.min_y_m));
+        const ImVec2 p0 = tf.viewport.to_screen(utils::pos2d(x_m, tf.max_y_m));
+        const ImVec2 p1 = tf.viewport.to_screen(utils::pos2d(x_m, tf.min_y_m));
         draw_list->AddLine(p0, p1, is_origin ? axis_col : grid_col, 1.0f);
 
         if (!is_origin) {
@@ -191,88 +181,38 @@ void draw_world_grid(
     const double first_y = std::floor(tf.min_y_m / step_m) * step_m;
     for (double y_m = first_y; y_m <= tf.max_y_m; y_m += step_m) {
         const bool is_origin = (std::abs(y_m) < 1.0e-3);
-        const ImVec2 p0 = world_to_screen(tf, utils::pos2d(tf.min_x_m, y_m));
-        const ImVec2 p1 = world_to_screen(tf, utils::pos2d(tf.max_x_m, y_m));
+        const ImVec2 p0 = tf.viewport.to_screen(utils::pos2d(tf.min_x_m, y_m));
+        const ImVec2 p1 = tf.viewport.to_screen(utils::pos2d(tf.max_x_m, y_m));
         draw_list->AddLine(p0, p1, is_origin ? axis_col : grid_col, 1.0f);
     }
-}
-
-// Draws a $2\sigma$ 2D covariance ellipse centered at center_pos in world coordinates.
-void draw_world_covariance_ellipse(
-    ImDrawList* draw_list,
-    const WorldViewportTransform& tf,
-    const utils::Position2d& center_pos,
-    const Eigen::Matrix2d& cov_m2,
-    ImU32 fill_col,
-    ImU32 stroke_col,
-    float stroke_width = 1.3f
-) {
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(cov_m2);
-    if (solver.info() != Eigen::Success) {
-        return;
-    }
-
-    const Eigen::Vector2d evals = solver.eigenvalues();
-    const Eigen::Matrix2d evecs = solver.eigenvectors();
-    const double sigma_0_m =
-        GLOBAL_MAP_ELLIPSE_SIGMA * std::sqrt(std::max(0.0, evals(0)));
-    const double sigma_1_m =
-        GLOBAL_MAP_ELLIPSE_SIGMA * std::sqrt(std::max(0.0, evals(1)));
-    const Eigen::Vector2d axis_0_m = sigma_0_m * evecs.col(0);
-    const Eigen::Vector2d axis_1_m = sigma_1_m * evecs.col(1);
-    const Eigen::Vector2d center_m = utils::siValue(center_pos);
-
-    std::array<ImVec2, GLOBAL_MAP_ELLIPSE_SEGMENTS> pts{};
-    for (int32_t i = 0; i < GLOBAL_MAP_ELLIPSE_SEGMENTS; ++i) {
-        const double angle_rad =
-            (2.0 * std::numbers::pi * static_cast<double>(i)) /
-            static_cast<double>(GLOBAL_MAP_ELLIPSE_SEGMENTS);
-        const Eigen::Vector2d pt_m =
-            center_m + std::cos(angle_rad) * axis_0_m + std::sin(angle_rad) * axis_1_m;
-        pts[static_cast<size_t>(i)] =
-            world_to_screen(tf, utils::pos2d(pt_m));
-    }
-
-    draw_list->AddConvexPolyFilled(
-        pts.data(),
-        GLOBAL_MAP_ELLIPSE_SEGMENTS,
-        fill_col
-    );
-    draw_list->AddPolyline(
-        pts.data(),
-        GLOBAL_MAP_ELLIPSE_SEGMENTS,
-        stroke_col,
-        ImDrawFlags_Closed,
-        stroke_width
-    );
 }
 
 // Draws currently observed cones projected into the world frame with their world uncertainty ellipses.
 void draw_world_cones(
     ImDrawList* draw_list,
-    const WorldViewportTransform& tf,
+    const MapViewport& viewport,
     const std::vector<WorldProjectedCone>& world_cones
 ) {
     for (const WorldProjectedCone& cone : world_cones) {
-        const perception::RgbColor rgb = perception::cone_color_to_rgb(cone.color);
         const uint8_t fill_a = cone.is_registration_inlier ? 45 : 22;
         const uint8_t stroke_a = cone.is_registration_inlier ? 215 : 120;
 
-        draw_world_covariance_ellipse(
+        draw_covariance_ellipse(
             draw_list,
-            tf,
+            viewport,
             cone.world_position,
             utils::siValue(cone.world_covariance),
-            IM_COL32(rgb.r, rgb.g, rgb.b, fill_a),
-            IM_COL32(rgb.r, rgb.g, rgb.b, stroke_a),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            cone_color_to_imgui(cone.color, fill_a),
+            cone_color_to_imgui(cone.color, stroke_a),
             cone.is_registration_inlier ? 1.5f : 1.0f
         );
 
-        const ImVec2 pt_px = world_to_screen(tf, cone.world_position);
+        const ImVec2 pt_px = viewport.to_screen(cone.world_position);
         draw_list->AddCircleFilled(
             pt_px,
             cone.is_registration_inlier ? 4.2f : 3.2f,
-            IM_COL32(rgb.r, rgb.g, rgb.b, 245),
+            cone_color_to_imgui(cone.color, 245),
             14
         );
     }
@@ -281,7 +221,7 @@ void draw_world_cones(
 // Draws the historical vehicle trajectory colored by estimated speed, plus start marker.
 void draw_speed_colored_trajectory(
     ImDrawList* draw_list,
-    const WorldViewportTransform& tf,
+    const MapViewport& viewport,
     const std::vector<odometry::TrajectoryNode>& trajectory
 ) {
     if (trajectory.empty()) {
@@ -293,8 +233,8 @@ void draw_speed_colored_trajectory(
         const odometry::TrajectoryNode& prev = trajectory[i - 1];
         const odometry::TrajectoryNode& curr = trajectory[i];
 
-        const ImVec2 p0 = world_to_screen(tf, prev.world_from_vehicle.translation);
-        const ImVec2 p1 = world_to_screen(tf, curr.world_from_vehicle.translation);
+        const ImVec2 p0 = viewport.to_screen(prev.world_from_vehicle.translation);
+        const ImVec2 p1 = viewport.to_screen(curr.world_from_vehicle.translation);
 
         const ImU32 seg_col = curr.pose_observable
             ? speed_to_color(curr.smoothed_speed, 240)
@@ -305,7 +245,7 @@ void draw_speed_colored_trajectory(
 
     // Draw anchor marker at the initial world pose $T_{w \leftarrow v_0} = (0, 0, 0)$.
     const ImVec2 start_px =
-        world_to_screen(tf, trajectory.front().world_from_vehicle.translation);
+        viewport.to_screen(trajectory.front().world_from_vehicle.translation);
     draw_list->AddCircleFilled(start_px, 4.5f, IM_COL32(230, 240, 255, 230), 16);
     draw_list->AddText(
         ImVec2(start_px.x + 6.0f, start_px.y - 7.0f),
@@ -317,52 +257,24 @@ void draw_speed_colored_trajectory(
 // Draws the ego vehicle chassis icon oriented at current world pose $\psi_w$ and its $2\sigma$ pose ellipse.
 void draw_world_vehicle_pose(
     ImDrawList* draw_list,
-    const WorldViewportTransform& tf,
+    const MapViewport& viewport,
     const geometry::Pose2d& current_pose,
     const Eigen::Matrix3d& pose_cov
 ) {
-    // Draw $2\sigma$ world position uncertainty ellipse around the vehicle.
-    draw_world_covariance_ellipse(
+    draw_covariance_ellipse(
         draw_list,
-        tf,
+        viewport,
         current_pose.translation,
         pose_cov.topLeftCorner<2, 2>(),
+        GLOBAL_MAP_ELLIPSE_SIGMA,
         IM_COL32(0, 210, 175, 38),
         IM_COL32(80, 255, 220, 190),
         1.4f
     );
-
-    // Transform vehicle chassis polygon vertices into world coordinates and then to screen space.
-    const std::array<utils::Position2d, 5> local_chassis = {
-        utils::pos2d(1.35,  0.00),
-        utils::pos2d(0.75, -0.50),
-        utils::pos2d(-0.65, -0.50),
-        utils::pos2d(-0.65,  0.50),
-        utils::pos2d(0.75,  0.50)
-    };
-    std::array<ImVec2, 5> screen_chassis{};
-    for (size_t i = 0; i < local_chassis.size(); ++i) {
-        screen_chassis[i] = world_to_screen(
-            tf,
-            current_pose.transform_point(local_chassis[i])
-        );
-    }
-
-    draw_list->AddConvexPolyFilled(
-        screen_chassis.data(),
-        static_cast<int32_t>(screen_chassis.size()),
-        IM_COL32(0, 185, 155, 235)
-    );
-    draw_list->AddPolyline(
-        screen_chassis.data(),
-        static_cast<int32_t>(screen_chassis.size()),
-        IM_COL32(130, 255, 225, 255),
-        ImDrawFlags_Closed,
-        1.6f
-    );
+    draw_vehicle_marker(draw_list, viewport, current_pose);
 }
 
-// Draws a compact speed color-scale legend in the top-right corner of the global map canvas.
+// Draws a compact speed color-scale legend in the bottom-right corner of the global map canvas.
 void draw_speed_legend(
     ImDrawList* draw_list,
     ImVec2 canvas_max
@@ -540,11 +452,11 @@ void draw_global_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
-            draw_world_cones(draw_list, tf, slam_snapshot.current_world_cones);
-            draw_speed_colored_trajectory(draw_list, tf, slam_snapshot.trajectory);
+            draw_world_cones(draw_list, tf.viewport, slam_snapshot.current_world_cones);
+            draw_speed_colored_trajectory(draw_list, tf.viewport, slam_snapshot.trajectory);
             draw_world_vehicle_pose(
                 draw_list,
-                tf,
+                tf.viewport,
                 slam_snapshot.odometry.current_pose,
                 slam_snapshot.odometry.current_pose_covariance
             );

@@ -14,7 +14,6 @@ inline constexpr utils::Length GLOBAL_MAP_MIN_SPAN = utils::length(24.0);
 inline constexpr utils::Length GLOBAL_MAP_MARGIN = utils::length(6.0);
 inline constexpr utils::Speed GLOBAL_MAP_MAX_COLOR_SPEED = utils::speed(15.0);
 inline constexpr double GLOBAL_MAP_ELLIPSE_SIGMA = 2.0;
-inline constexpr int32_t GLOBAL_MAP_ELLIPSE_SEGMENTS = 28;
 
 // Renders the top-down 2D world trajectory colored by estimated speed, current vehicle pose,
 // uncertainty ellipses, world-projected cones, and the estimator telemetry bar.

@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+
+#include <Eigen/Core>
+#include <imgui.h>
+
+#include "geometry/frames.hpp"
+#include "perception/cone_detector.hpp"
+#include "utils/quantities.hpp"
+
+namespace ui {
+
+inline constexpr int32_t DEFAULT_ELLIPSE_SEGMENTS = 32;
+
+// Uniform scale and screen-space origin mapping 2D ISO 8855 coordinates ($+X$ up, $+Y$ left) to ImGui screen pixels.
+struct MapViewport {
+    ImVec2 origin_px{0.0f, 0.0f};
+    float px_per_m{1.0f};
+
+    // Maps a 2D ISO 8855 position $(X, Y)$ to screen coordinates $(u_s, v_s) = (u_0 - s Y,\; v_0 - s X)$.
+    [[nodiscard]] ImVec2 to_screen(const utils::Position2d& pos) const noexcept;
+};
+
+// Converts a ConeColor enum value to a packed ImGui RGBA color using the shared RGB palette.
+[[nodiscard]] ImU32 cone_color_to_imgui(
+    perception::ConeColor color,
+    uint8_t alpha = 255
+) noexcept;
+
+// Draws a $k_\sigma$ 2D covariance ellipse centered at center_pos in ISO 8855 coordinates:
+// $$ \mathbf{e}(\alpha) = \boldsymbol{\mu} + k_\sigma \left(\sqrt{\lambda_0}\cos\alpha\,\mathbf{v}_0 + \sqrt{\lambda_1}\sin\alpha\,\mathbf{v}_1\right), \quad \alpha \in [0, 2\pi) $$
+void draw_covariance_ellipse(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const utils::Position2d& center_pos,
+    const Eigen::Matrix2d& cov_m2,
+    double sigma_scale,
+    ImU32 fill_col,
+    ImU32 stroke_col,
+    float stroke_width = 1.3f
+);
+
+// Draws the 5-vertex ego vehicle chassis icon oriented at pose in ISO 8855 coordinates.
+void draw_vehicle_marker(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const geometry::Pose2d& pose = geometry::Pose2d::identity()
+);
+
+} // namespace ui
