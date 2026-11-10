@@ -45,10 +45,10 @@ mapping::CameraCalibration make_test_calibration() {
     cal.cx_px = 960.0;
     cal.cy_px = 540.0;
     cal.hfov = utils::degAngle(90.0);
-    cal.position = utils::pos3d(0.45, -0.04, 1.29);
+    cal.position = utils::pos3d(0.45, -0.04, 1.32);
     cal.roll = utils::degAngle(0.0);
-    cal.pitch = utils::degAngle(16.95);
-    cal.yaw = utils::degAngle(-3.5);
+    cal.pitch = utils::degAngle(17.20);
+    cal.yaw = utils::degAngle(-3.65);
     return cal;
 }
 

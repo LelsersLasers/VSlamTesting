@@ -222,7 +222,7 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
 int main(int argc, char** argv) {
     const std::string video_path = resolve_video_path(argc, argv);
     const int32_t max_sampled_frames =
-        (argc > 2) ? std::max(5, std::stoi(argv[2])) : 35;
+        (argc > 2) ? std::max(5, std::stoi(argv[2])) : 120;
     const bool has_user_hfov = (argc > 3);
     const utils::Angle user_hfov =
         has_user_hfov ? utils::degAngle(std::stod(argv[3])) : utils::degAngle(0.0);

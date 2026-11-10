@@ -16,7 +16,7 @@
 ### bcn_trackdrive
 
 #### ROI Masking Coordinates (`bcn_trackdrive`)
-- Horizon / Skybox Cutoff: Ignore `y < 247 px`
+- Horizon / Skybox Cutoff: Ignore `y < 243 px`
 - Ego-Vehicle Polygon (`[x, y]` px):
   ```
   [124, 1080], [229, 758], [518, 593], [624, 559], [761, 542],

@@ -11,7 +11,7 @@ namespace perception {
 
 // Tunable thresholds for the classical HSV + contour shape cone detector.
 struct ClassicConeDetectorConfig {
-    int32_t horizon_y{247};
+    int32_t horizon_y{243};
     double min_blob_area{18.0};
     double min_cone_area{35.0};
     int32_t min_width{5};
