@@ -6,12 +6,13 @@
 #include <opencv2/core.hpp>
 
 #include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
 
 namespace perception {
 
 // Tunable thresholds for the classical HSV + contour shape cone detector.
 struct ClassicConeDetectorConfig {
-    int32_t horizon_y{243};
+    int32_t horizon_y{0};
     double min_blob_area{18.0};
     double min_cone_area{35.0};
     int32_t min_width{5};
@@ -42,6 +43,12 @@ class ClassicConeDetector final : public IConeDetector {
 public:
     // Initializes morphological kernels and stores detector thresholds.
     explicit ClassicConeDetector(const ClassicConeDetectorConfig& config = {});
+
+    // Initializes the detector with horizon_y and frame height from a parsed RoiConfig.
+    explicit ClassicConeDetector(
+        const RoiConfig& roi_config,
+        ClassicConeDetectorConfig config = {}
+    );
 
     // Detects cones via HSV thresholding, vertical tip/base pairing, and shape filtering.
     [[nodiscard]] std::vector<ConeDetection> detect(const cv::Mat& frame_bgr) override;

@@ -47,11 +47,7 @@ int main(int argc, char** argv) {
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
         std::make_unique<perception::YoloConeDetector>(),
-        std::make_unique<perception::ClassicConeDetector>(
-            perception::ClassicConeDetectorConfig{
-                .horizon_y = roi_config.horizon_y
-            }
-        )
+        std::make_unique<perception::ClassicConeDetector>(roi_config)
     };
 
     std::vector<std::string> detector_names;

@@ -39,18 +39,11 @@ void check(bool condition, const char* expr, int32_t line) {
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 
 mapping::CameraCalibration make_test_calibration() {
-    mapping::CameraCalibration cal;
-    cal.fx_px = 960.0;
-    cal.fy_px = 960.0;
-    cal.cx_px = 960.0;
-    cal.cy_px = 540.0;
-    cal.hfov = utils::degAngle(90.0);
-    cal.position = utils::pos3d(0.45, -0.04, 1.32);
-    cal.roll = utils::degAngle(0.0);
-    cal.pitch = utils::degAngle(17.20);
-    cal.yaw = utils::degAngle(-3.65);
-    cal.metric_scale_verified = false;
-    return cal;
+    const std::string yaml_path =
+        std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
+            ? "input/bcn_trackdrive/camera_config.yaml"
+            : "../input/bcn_trackdrive/camera_config.yaml";
+    return mapping::load_camera_calibration(yaml_path);
 }
 
 mapping::LocalConeObservation make_obs(

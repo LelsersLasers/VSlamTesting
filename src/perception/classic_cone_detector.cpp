@@ -241,6 +241,18 @@ ClassicConeDetector::ClassicConeDetector(const ClassicConeDetectorConfig& config
           )
       ) {}
 
+ClassicConeDetector::ClassicConeDetector(
+    const RoiConfig& roi_config,
+    ClassicConeDetectorConfig config
+)
+    : ClassicConeDetector([&] {
+          config.horizon_y = roi_config.horizon_y;
+          if (roi_config.height > 0) {
+              config.reference_frame_height_px = static_cast<float>(roi_config.height);
+          }
+          return config;
+      }()) {}
+
 std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr) {
     if (frame_bgr.empty()) {
         return {};

@@ -16,10 +16,10 @@ namespace mapping {
 
 // Camera intrinsic parameters (in pixels) and extrinsic pose in the ISO 8855 vehicle frame.
 struct CameraCalibration {
-    double fx_px{960.0};
-    double fy_px{960.0};
-    double cx_px{960.0};
-    double cy_px{540.0};
+    double fx_px{0.0};
+    double fy_px{0.0};
+    double cx_px{0.0};
+    double cy_px{0.0};
     utils::Angle hfov{utils::angle(0.0)};
     utils::Position3d position{utils::pos3d(0.0, 0.0, 0.0)};
     utils::Angle roll{utils::angle(0.0)};
