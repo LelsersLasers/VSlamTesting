@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
             detectors.size() - 1
         );
 
+        const auto frame_start = std::chrono::steady_clock::now();
         bool should_process = false;
         if (!video_eof && (!paused || frame.empty())) {
             cv::Mat next_frame;
@@ -186,12 +187,17 @@ int main(int argc, char** argv) {
                 tracking_res,
                 local_mapper
             );
+            cv::Mat original_bgr = frame.clone();
+            const auto frame_end = std::chrono::steady_clock::now();
+            const double total_ms =
+                std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
 
             // Publish immutable VisionSnapshot and SlamSnapshot to the UI thread.
             viewer.publish_vision_snapshot(ui::VisionSnapshot{
                 .frame_index = frame_index,
                 .compute_ms = vision_ms,
-                .original_bgr = frame.clone(),
+                .total_ms = total_ms,
+                .original_bgr = std::move(original_bgr),
                 .detections_bgr = std::move(detections_frame),
                 .tracks = std::move(tracking_res.tracks),
                 .associations = std::move(tracking_res.observation_associations),

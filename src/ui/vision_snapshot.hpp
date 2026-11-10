@@ -15,6 +15,7 @@ struct VisionSnapshot {
     uint64_t sequence{0};
     uint64_t frame_index{0};
     double compute_ms{0.0};
+    double total_ms{0.0};
 
     cv::Mat original_bgr{};
     cv::Mat detections_bgr{};
