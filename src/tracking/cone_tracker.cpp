@@ -286,6 +286,7 @@ struct AssociationClassification {
     double best_maha,
     const std::vector<mapping::LocalConeObservation>& observations,
     const Eigen::MatrixXd& maha_matrix,
+    const std::vector<double>& obs_assigned_maha,
     const ConeTrackerConfig& config
 ) {
     std::vector<size_t> competitors;
@@ -300,6 +301,10 @@ struct AssociationClassification {
         }
         const double alt_maha =
             maha_matrix(static_cast<Eigen::Index>(t_idx), static_cast<Eigen::Index>(j));
+        // Ignore an observation that is already unambiguously matched to another track with much lower distance.
+        if (obs_assigned_maha[j] + config.ambiguous_mahalanobis_margin < alt_maha) {
+            continue;
+        }
         if (alt_maha <= max_competing_maha) {
             const double sep_m =
                 (utils::siValue(observations[j].position) - assigned_pos_m).norm();
@@ -318,6 +323,7 @@ struct AssociationClassification {
     double best_maha,
     const std::vector<ConeTrack>& predicted_tracks,
     const Eigen::MatrixXd& maha_matrix,
+    const std::vector<double>& track_assigned_maha,
     const ConeTrackerConfig& config
 ) {
     std::vector<size_t> competitors;
@@ -335,6 +341,10 @@ struct AssociationClassification {
         }
         const double alt_maha =
             maha_matrix(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(o_idx));
+        // Ignore a track that is already unambiguously matched to another observation with much lower distance.
+        if (track_assigned_maha[i] + config.ambiguous_mahalanobis_margin < alt_maha) {
+            continue;
+        }
         if (alt_maha <= max_competing_maha) {
             competitors.push_back(i);
         }
@@ -385,21 +395,31 @@ struct AssociationClassification {
         bool is_ambiguous{false};
     };
 
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    std::vector<double> track_assigned_maha(num_tracks, inf);
+    std::vector<double> obs_assigned_maha(num_obs, inf);
+    for (const AssignmentPair& pair : candidate_matches) {
+        const double maha = maha_matrix(
+            static_cast<Eigen::Index>(pair.row),
+            static_cast<Eigen::Index>(pair.col)
+        );
+        track_assigned_maha[pair.row] = maha;
+        obs_assigned_maha[pair.col] = maha;
+    }
+
     std::vector<EvaluatedPair> evaluated;
     evaluated.reserve(candidate_matches.size());
 
     // Pass 1 (pure read-only): evaluate each candidate match for competing observations or tracks.
     for (const AssignmentPair& pair : candidate_matches) {
-        const double best_maha = maha_matrix(
-            static_cast<Eigen::Index>(pair.row),
-            static_cast<Eigen::Index>(pair.col)
-        );
+        const double best_maha = track_assigned_maha[pair.row];
         std::vector<size_t> comp_obs = find_competing_observations(
             pair.row,
             pair.col,
             best_maha,
             observations,
             maha_matrix,
+            obs_assigned_maha,
             config
         );
         std::vector<size_t> comp_tracks = find_competing_tracks(
@@ -408,6 +428,7 @@ struct AssociationClassification {
             best_maha,
             predicted_tracks,
             maha_matrix,
+            track_assigned_maha,
             config
         );
         const bool is_ambiguous = !comp_obs.empty() || !comp_tracks.empty();
@@ -547,9 +568,6 @@ struct AssociationClassification {
     updated.color_evidence = color_est.evidence;
     updated.color = color_est.dominant_color;
 
-    updated.confidence = obs.confidence;
-    updated.latest_bbox = obs.bbox;
-    updated.latest_base_uv = obs.base_uv;
     updated.matched_detection_id = obs.detection_id;
     updated.last_mahalanobis = mahalanobis_dist;
     updated.last_status = AssociationStatus::Matched;
@@ -671,9 +689,6 @@ struct AssociationClassification {
         .prev_matched_observation = std::nullopt,
         .color = color_est.dominant_color,
         .color_evidence = color_est.evidence,
-        .confidence = obs.confidence,
-        .latest_bbox = obs.bbox,
-        .latest_base_uv = obs.base_uv,
         .matched_detection_id = obs.detection_id,
         .last_mahalanobis = 0.0,
         .total_hits = 1,
@@ -806,12 +821,8 @@ TrackingResult ConeTracker::update(
             this->calibration,
             this->config
         );
-        if (!classification.track_ambiguous_maha[i].has_value()) {
-            if (!in_fov) {
-                ++diag.out_of_fov_count;
-            } else {
-                ++diag.coasting_count;
-            }
+        if (!classification.track_ambiguous_maha[i].has_value() && !in_fov) {
+            ++diag.out_of_fov_count;
         }
 
         if (std::optional<ConeTrack> coasted = advance_unmatched_track(
@@ -820,6 +831,9 @@ TrackingResult ConeTracker::update(
                 in_fov,
                 this->config
             )) {
+            if (coasted->last_status == AssociationStatus::Coasting) {
+                ++diag.coasting_count;
+            }
             surviving_tracks.push_back(std::move(*coasted));
         } else {
             ++diag.pruned_count;

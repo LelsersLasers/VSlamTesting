@@ -302,6 +302,28 @@ void test_ambiguous_match_rejection() {
     EXPECT_TRUE(mixed_res.observation_associations[0].status == tracking::AssociationStatus::Matched);
     EXPECT_TRUE(mixed_res.observation_associations[1].status == tracking::AssociationStatus::AmbiguousRejected);
     EXPECT_TRUE(mixed_res.observation_associations[2].status == tracking::AssociationStatus::AmbiguousRejected);
+
+    // Verify that an observation tightly matched to Track 1 does not falsely trigger ambiguity on a neighboring Track 2.
+    tracking::ConeTracker neighbor_tracker(cal);
+    for (int32_t f = 0; f < 3; ++f) {
+        const double x_m = 10.0 - 0.20 * static_cast<double>(f);
+        (void)neighbor_tracker.update(
+            {
+                make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
+                make_obs(2, x_m, 1.90, perception::ConeColor::Blue, 0.15, 0.15)
+            },
+            dt
+        );
+    }
+    const tracking::TrackingResult neighbor_res = neighbor_tracker.update(
+        {
+            make_obs(1, 9.4, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
+            make_obs(2, 9.4, 2.25, perception::ConeColor::Blue, 0.15, 0.15)
+        },
+        dt
+    );
+    EXPECT_TRUE(neighbor_res.diagnostics.matched_count == 2);
+    EXPECT_TRUE(neighbor_res.diagnostics.ambiguous_count == 0);
 }
 
 void test_occlusion_recovery_and_fov_exit() {

@@ -85,10 +85,7 @@ struct ConeTrack {
 
     perception::ConeColor color{perception::ConeColor::Unknown};
     std::array<double, 4> color_evidence{0.0, 0.0, 0.0, 0.0};
-    float confidence{0.0f};
 
-    cv::Rect latest_bbox{};
-    cv::Point2f latest_base_uv{0.0f, 0.0f};
     std::optional<utils::DetectionId> matched_detection_id{};
     double last_mahalanobis{0.0};
 
