@@ -1105,6 +1105,11 @@ void test_slam_snapshot_retroactive_publication() {
         0.60,
         1.0e-12
     );
+    EXPECT_TRUE(snap.landmarks[0].is_observed_in_frame(snap.frame_index));
+    EXPECT_TRUE(!snap.landmarks[0].is_observed_in_frame(snap.frame_index + 1));
+    ui::UiLandmark rejected_lm = snap.landmarks[0];
+    rejected_lm.status = mapping::LandmarkStatus::Rejected;
+    EXPECT_TRUE(!rejected_lm.is_observed_in_frame(snap.frame_index));
     EXPECT_TRUE(snap.slam_diagnostics.optimized_this_frame);
     EXPECT_TRUE(snap.slam_diagnostics.iterations == 4);
 

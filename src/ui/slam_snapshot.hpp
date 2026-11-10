@@ -53,6 +53,10 @@ struct UiLandmark {
     [[nodiscard]] constexpr bool is_active() const noexcept {
         return this->status != mapping::LandmarkStatus::Rejected;
     }
+
+    [[nodiscard]] constexpr bool is_observed_in_frame(uint64_t frame_index) const noexcept {
+        return this->is_active() && this->last_observed_frame == frame_index;
+    }
 };
 
 // Immutable, versioned snapshot of factor-graph SLAM optimization, monocular pose estimation,
