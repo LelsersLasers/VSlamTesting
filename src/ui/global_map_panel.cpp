@@ -46,6 +46,9 @@ struct WorldViewportTransform {
 
     expand_bounds(snapshot.odometry.trajectory_min);
     expand_bounds(snapshot.odometry.trajectory_max);
+    for (const utils::Position2d& raw_pt : snapshot.raw_odometry_positions) {
+        expand_bounds(raw_pt);
+    }
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.is_active()) {
             expand_bounds(lm.position);
@@ -420,15 +423,15 @@ void draw_persistent_landmarks(
     }
 }
 
-// Draws a compact legend in the top-right corner of the global map canvas showing LandmarkStatus symbols and counts.
+// Draws a compact legend in the top-right corner of the global map canvas showing LandmarkStatus symbols and raw odometry reference.
 void draw_landmark_status_legend(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
     const mapping::GlobalMapDiagnostics& diag
 ) {
-    constexpr float box_w = 158.0f;
-    constexpr float box_h = 66.0f;
+    constexpr float box_w = 166.0f;
+    constexpr float box_h = 85.0f;
     const float x0 = canvas_max.x - box_w - 10.0f;
     const float y0 = canvas_min.y + 10.0f;
 
@@ -470,12 +473,44 @@ void draw_landmark_status_legend(
     draw_list->AddLine(ImVec2(marker_x - cr, y_rej + cr), ImVec2(marker_x + cr, y_rej - cr), rej_col, 1.5f);
     const std::string rej_str = std::format("Rejected ({})", diag.rejected_landmarks);
     draw_list->AddText(ImVec2(text_x, y_rej - 7.0f), IM_COL32(215, 115, 115, 205), rej_str.c_str());
+
+    // Row 4: Raw Odometry Reference
+    const float y_raw = y0 + 71.0f;
+    draw_list->AddLine(
+        ImVec2(marker_x - 6.0f, y_raw),
+        ImVec2(marker_x + 6.0f, y_raw),
+        IM_COL32(150, 165, 190, 150),
+        1.5f
+    );
+    draw_list->AddText(
+        ImVec2(text_x, y_raw - 7.0f),
+        IM_COL32(165, 178, 198, 210),
+        "Raw Odom Ref"
+    );
 }
-// Draws the historical vehicle trajectory colored by estimated speed, plus start marker.
+
+// Draws the unoptimized dead-reckoned odometry trajectory as a faint reference line behind the SLAM-optimized path.
+void draw_raw_odometry_reference(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const std::vector<utils::Position2d>& raw_positions
+) {
+    if (raw_positions.size() < 2) {
+        return;
+    }
+    const ImU32 ref_col = IM_COL32(150, 165, 190, 95);
+    for (size_t i = 1; i < raw_positions.size(); ++i) {
+        const ImVec2 p0 = viewport.to_screen(raw_positions[i - 1]);
+        const ImVec2 p1 = viewport.to_screen(raw_positions[i]);
+        draw_list->AddLine(p0, p1, ref_col, 1.3f);
+    }
+}
+
+// Draws the SLAM-optimized vehicle trajectory colored by estimated speed, plus start marker.
 void draw_speed_colored_trajectory(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const std::vector<odometry::TrajectoryNode>& trajectory
+    const std::vector<UiTrajectoryNode>& trajectory
 ) {
     if (trajectory.empty()) {
         return;
@@ -483,8 +518,8 @@ void draw_speed_colored_trajectory(
 
     // Draw segments colored by smoothed speed (or muted grey when coasting/unobservable).
     for (size_t i = 1; i < trajectory.size(); ++i) {
-        const odometry::TrajectoryNode& prev = trajectory[i - 1];
-        const odometry::TrajectoryNode& curr = trajectory[i];
+        const UiTrajectoryNode& prev = trajectory[i - 1];
+        const UiTrajectoryNode& curr = trajectory[i];
 
         const ImVec2 p0 = viewport.to_screen(prev.world_from_vehicle.translation);
         const ImVec2 p1 = viewport.to_screen(curr.world_from_vehicle.translation);
@@ -673,17 +708,23 @@ void draw_global_map_panel(
     const char* panel_id,
     const char* title,
     const SlamSnapshot& slam_snapshot,
-    const std::vector<odometry::TrajectoryNode>& trajectory,
     ImVec2 panel_size
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
+        const slam::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
         ImGui::Text(
-            "%s — %zu poses | Landmarks: %zu confirmed, %zu tentative, %zu rejected",
+            "%s — %zu poses | Landmarks: %zuC/%zuT/%zuR | Graph: %zu cone + %zu rel factors (cost %.1f -> %.1f, %u iters, %s)",
             title,
-            trajectory.size(),
+            slam_snapshot.optimized_trajectory.size(),
             slam_snapshot.map_diagnostics.confirmed_landmarks,
             slam_snapshot.map_diagnostics.tentative_landmarks,
-            slam_snapshot.map_diagnostics.rejected_landmarks
+            slam_snapshot.map_diagnostics.rejected_landmarks,
+            sdiag.cone_factors,
+            sdiag.relative_pose_factors,
+            sdiag.initial_cost,
+            sdiag.final_cost,
+            sdiag.iterations,
+            slam::optimization_status_to_label(sdiag.status)
         );
         ImGui::Separator();
 
@@ -711,8 +752,17 @@ void draw_global_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
+            draw_raw_odometry_reference(
+                draw_list,
+                tf.viewport,
+                slam_snapshot.raw_odometry_positions
+            );
             draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
-            draw_speed_colored_trajectory(draw_list, tf.viewport, trajectory);
+            draw_speed_colored_trajectory(
+                draw_list,
+                tf.viewport,
+                slam_snapshot.optimized_trajectory
+            );
             draw_world_vehicle_pose(
                 draw_list,
                 tf.viewport,

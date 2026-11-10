@@ -54,20 +54,20 @@
 
 ## 4. Generic factor-graph SLAM backend
 
-- [ ] Implement variable IDs and typed state blocks for SE(2) poses and 2D landmarks
-- [ ] Implement a general factor interface returning residuals and Jacobian blocks
-- [ ] Implement a pose prior to remove global gauge freedom
-- [ ] Implement cone-observation factors with covariance / information weighting
-- [ ] Implement optional relative-pose factors only when their measurement information is not improperly double-counted
-- [ ] Implement manifold-aware SE(2) updates and angle wrapping
-- [ ] Implement sparse Jacobian / normal-equation assembly
-- [ ] Implement Gauss–Newton and/or Levenberg–Marquardt optimization with Eigen sparse solvers
-- [ ] Add robust losses for bad detections and associations
-- [ ] Check analytical Jacobians against numerical finite differences
-- [ ] Initialize the graph from the existing trajectory and global map
-- [ ] Jointly optimize poses and cone landmarks
-- [ ] Compute or approximate pose / landmark marginal covariance blocks for UI display
-- [ ] Publish optimized map and trajectory snapshots to the dashboard
+- [x] Implement variable IDs and typed state blocks for SE(2) poses and 2D landmarks
+- [x] Implement a general factor interface returning residuals and Jacobian blocks
+- [x] Implement a pose prior to remove global gauge freedom
+- [x] Implement cone-observation factors with covariance / information weighting
+- [x] Implement optional relative-pose factors only when their measurement information is not improperly double-counted
+- [x] Implement manifold-aware SE(2) updates and angle wrapping
+- [x] Implement sparse Jacobian / normal-equation assembly
+- [x] Implement Gauss–Newton and/or Levenberg–Marquardt optimization with Eigen sparse solvers
+- [x] Add robust losses for bad detections and associations
+- [x] Check analytical Jacobians against numerical finite differences
+- [x] Initialize the graph from the existing trajectory and global map
+- [x] Jointly optimize poses and cone landmarks
+- [x] Compute or approximate pose / landmark marginal covariance blocks for UI display
+- [x] Publish optimized map and trajectory snapshots to the dashboard
 
 **Done when:** graph optimization reduces observation inconsistency and corrects both vehicle poses and cone locations.
 
@@ -135,7 +135,7 @@ public:
 - [x] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
 - [ ] Support `PosePriorFactor`, `ConeObservationFactor`, and eventually `ReprojectionFactor`
 - [x] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
-- [ ] Maintain one clear owner for mutable graph state; avoid concurrent writes to the optimizer's variables
+- [x] Maintain one clear owner for mutable graph state; avoid concurrent writes to the optimizer's variables
 - [x] Distinguish relative registration used for initialization from independent measurements used as optimization factors
 - [x] Keep a path to SE(3) / 3D landmarks without requiring them in the initial cone-only system
 - [x] CODE SHOULD ALWAY BE READABLE AND SIMPLE. FAVOR CLARITY. SPLIT CODE INTO SMALL FUNCTIONS. AVOID LONG FILES. AVOID DEEP NESTING. USE DESCRIPTIVE NAMES. COMMENT NONOBVIOUS LOGIC. AVOID MAGIC NUMBERS.

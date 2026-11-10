@@ -386,6 +386,28 @@ geometry::Pose2d SlamBackend::predict_world_pose(
     );
 }
 
+odometry::OdometryResult SlamBackend::predict_odometry(
+    const odometry::OdometryResult& raw_odometry
+) const noexcept {
+    if (this->latest_result_.optimized_trajectory.empty() ||
+        raw_odometry.frame_index <= 1 ||
+        !raw_odometry.latest_node.has_value()) {
+        return raw_odometry;
+    }
+
+    odometry::OdometryResult predicted = raw_odometry;
+    const odometry::TrajectoryNode& step = *raw_odometry.latest_node;
+    predicted.current_pose =
+        this->latest_result_.current_pose.compose(step.relative_motion);
+    predicted.current_pose_covariance = geometry::propagate_pose_covariance(
+        this->latest_result_.current_pose,
+        this->latest_result_.current_pose_covariance,
+        step.relative_motion,
+        step.relative_covariance
+    );
+    return predicted;
+}
+
 SlamBackendResult SlamBackend::update(
     const std::vector<odometry::TrajectoryNode>& trajectory,
     const std::vector<mapping::GlobalLandmark>& landmarks

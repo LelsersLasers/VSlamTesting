@@ -35,6 +35,7 @@
 #include "slam/slam_backend.hpp"
 #include "slam/state.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "ui/slam_snapshot.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -50,6 +51,7 @@ void check(bool condition, const char* expr, int32_t line) {
 }
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
+#define EXPECT_NEAR(a, b, tol) check(std::abs((a) - (b)) <= (tol), #a " ~= " #b, __LINE__)
 
 struct SyntheticSlamDataset {
     std::vector<utils::VariableId> pose_ids{};
@@ -899,9 +901,9 @@ void test_video_sequence_factor_graph_slam() {
         const auto obs = local_mapper.project(dets);
         const auto tr = online_tracker.update(obs, dt);
 
-        odometry::OdometryResult ores = online_odom.update(tr.tracks, dt);
-        ores.current_pose = online_backend.predict_world_pose(ores);
-        const mapping::GlobalMapResult mres = online_map.update(tr.tracks, ores);
+        const odometry::OdometryResult raw_ores = online_odom.update(tr.tracks, dt);
+        const odometry::OdometryResult pred_ores = online_backend.predict_odometry(raw_ores);
+        const mapping::GlobalMapResult mres = online_map.update(tr.tracks, pred_ores);
 
         const auto t0 = std::chrono::steady_clock::now();
         last_slam_res = online_backend.update(online_odom.trajectory(), mres.landmarks);
@@ -936,6 +938,135 @@ void test_video_sequence_factor_graph_slam() {
     );
 }
 
+void test_slam_snapshot_retroactive_publication() {
+    odometry::TrajectoryNode raw_n0{
+        .pose_id = utils::PoseId{1},
+        .frame_index = 1,
+        .world_from_vehicle = geometry::Pose2d::identity(),
+        .smoothed_speed = utils::speed(4.0),
+        .pose_observable = true
+    };
+    odometry::TrajectoryNode raw_n1{
+        .pose_id = utils::PoseId{2},
+        .frame_index = 2,
+        .world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(2.6, -0.5),
+            .yaw = utils::angle(-0.12)
+        },
+        .smoothed_speed = utils::speed(5.5),
+        .pose_observable = true
+    };
+    const std::vector<odometry::TrajectoryNode> raw_traj = {raw_n0, raw_n1};
+
+    odometry::TrajectoryNode opt_n0 = raw_n0;
+    odometry::TrajectoryNode opt_n1 = raw_n1;
+    opt_n1.world_from_vehicle = geometry::Pose2d{
+        .translation = utils::pos2d(2.0, 0.1),
+        .yaw = utils::angle(0.05)
+    };
+    opt_n1.pose_covariance = 0.02 * Eigen::Matrix3d::Identity();
+
+    mapping::GlobalLandmark raw_lm;
+    raw_lm.id = utils::LandmarkId{7};
+    raw_lm.status = mapping::LandmarkStatus::Confirmed;
+    raw_lm.color = perception::ConeColor::Blue;
+    raw_lm.position = utils::pos2d(7.8, 1.9);
+    raw_lm.marginal_covariance = utils::cov2d(0.25 * Eigen::Matrix2d::Identity());
+    raw_lm.latest_observation_covariance = utils::cov2d(0.60 * Eigen::Matrix2d::Identity());
+    raw_lm.last_observed_frame = 2;
+    raw_lm.observation_count = 4;
+
+    mapping::GlobalMapResult map_res;
+    map_res.landmarks = {raw_lm};
+    map_res.diagnostics.confirmed_landmarks = 1;
+
+    slam::SlamBackendResult slam_res;
+    slam_res.optimized_trajectory = {opt_n0, opt_n1};
+    slam_res.current_pose = opt_n1.world_from_vehicle;
+    slam_res.current_pose_covariance = opt_n1.pose_covariance;
+    slam_res.trajectory_min = utils::pos2d(0.0, 0.0);
+    slam_res.trajectory_max = utils::pos2d(2.0, 0.1);
+    slam_res.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
+        .id = utils::LandmarkId{7},
+        .position = utils::pos2d(7.1, 2.3),
+        .marginal_covariance = utils::cov2d(0.03 * Eigen::Matrix2d::Identity())
+    });
+    slam_res.diagnostics = slam::SlamOptimizationDiagnostics{
+        .optimized_this_frame = true,
+        .status = slam::OptimizationStatus::ConvergedStepNorm,
+        .pose_variables = 2,
+        .landmark_variables = 1,
+        .cone_factors = 2,
+        .relative_pose_factors = 0,
+        .iterations = 4,
+        .initial_cost = 14.0,
+        .final_cost = 0.4
+    };
+
+    odometry::OdometryResult odom_res;
+    odom_res.frame_index = 2;
+    odom_res.current_pose = raw_n1.world_from_vehicle;
+    odom_res.latest_node = raw_n1;
+
+    tracking::ConeTrack active_track;
+    active_track.id = utils::TrackId{3};
+    active_track.state = tracking::TrackState::Confirmed;
+    active_track.color = perception::ConeColor::Blue;
+    active_track.position = utils::pos2d(5.0, 2.0);
+    active_track.state_covariance = 0.05 * Eigen::Matrix4d::Identity();
+
+    const ui::SlamSnapshot snap = ui::build_slam_snapshot(
+        2,
+        3.5,
+        odom_res,
+        {active_track},
+        map_res,
+        slam_res,
+        raw_traj
+    );
+
+    EXPECT_TRUE(snap.optimized_trajectory.size() == 2);
+    EXPECT_TRUE(snap.raw_odometry_positions.size() == 2);
+    EXPECT_NEAR(
+        utils::siValue(snap.optimized_trajectory[1].world_from_vehicle.x()),
+        2.0,
+        1.0e-12
+    );
+    EXPECT_NEAR(
+        utils::siValue(utils::x(snap.raw_odometry_positions[1])),
+        2.6,
+        1.0e-12
+    );
+    EXPECT_NEAR(utils::siValue(snap.odometry.current_pose.x()), 2.0, 1.0e-12);
+    EXPECT_NEAR(snap.odometry.current_pose_covariance(0, 0), 0.02, 1.0e-12);
+
+    EXPECT_TRUE(snap.landmarks.size() == 1);
+    EXPECT_NEAR(utils::siValue(utils::x(snap.landmarks[0].position)), 7.1, 1.0e-12);
+    EXPECT_NEAR(utils::siValue(utils::y(snap.landmarks[0].position)), 2.3, 1.0e-12);
+    EXPECT_NEAR(
+        utils::siValue(snap.landmarks[0].marginal_covariance)(0, 0),
+        0.03,
+        1.0e-12
+    );
+    EXPECT_NEAR(
+        utils::siValue(snap.landmarks[0].latest_observation_covariance)(0, 0),
+        0.60,
+        1.0e-12
+    );
+    EXPECT_TRUE(snap.slam_diagnostics.optimized_this_frame);
+    EXPECT_TRUE(snap.slam_diagnostics.iterations == 4);
+
+    // Active local track must be projected into world coordinates from the optimized current pose, not drifted raw pose.
+    const utils::Position2d expected_world_cone =
+        opt_n1.world_from_vehicle.transform_point(active_track.position);
+    EXPECT_TRUE(snap.current_world_cones.size() == 1);
+    EXPECT_NEAR(
+        utils::siValue(utils::distance(snap.current_world_cones[0].world_position, expected_world_cone)),
+        0.0,
+        1.0e-12
+    );
+}
+
 } // namespace
 
 int main() {
@@ -947,12 +1078,13 @@ int main() {
     test_robust_loss_outlier_rejection();
     test_exact_marginal_covariances_vs_dense_inverse();
     test_anti_double_counting_and_bridge_relative_pose_policy();
+    test_slam_snapshot_retroactive_publication();
     test_video_sequence_factor_graph_slam();
 
     if (g_failures > 0) {
         std::println(stderr, "{} test check(s) failed.", g_failures);
         return 1;
     }
-    std::println("All generic factor-graph core, solver, robust loss, and marginal covariance tests passed.");
+    std::println("All generic factor-graph SLAM unit, snapshot, and video sequence tests passed.");
     return 0;
 }

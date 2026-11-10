@@ -126,6 +126,12 @@ public:
         const odometry::OdometryResult& odometry_result
     ) const noexcept;
 
+    // Propagates both world pose and pose covariance by one step from the latest optimized SLAM posterior
+    // for covariance-aware global map association before the current frame's graph optimization runs.
+    [[nodiscard]] odometry::OdometryResult predict_odometry(
+        const odometry::OdometryResult& raw_odometry
+    ) const noexcept;
+
     // Updates the factor graph from the trajectory and global map, optimizes poses + landmarks, and extracts marginals.
     [[nodiscard]] SlamBackendResult update(
         const std::vector<odometry::TrajectoryNode>& trajectory,

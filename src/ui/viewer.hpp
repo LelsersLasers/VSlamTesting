@@ -57,14 +57,13 @@ private:
     // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot, SlamSnapshot, and trajectory.
+    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot and SlamSnapshot pointers.
     void sync_snapshots(
         FrameTexture& original_tex,
         FrameTexture& masked_tex,
         FrameTexture& detections_tex,
         std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
-        std::shared_ptr<const SlamSnapshot>& active_slam_snapshot,
-        std::vector<odometry::TrajectoryNode>& active_trajectory
+        std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
     );
 
     std::vector<std::string> detector_names;
@@ -76,8 +75,6 @@ private:
     std::mutex snapshot_mutex;
     uint64_t next_vision_sequence{1};
     uint64_t next_slam_sequence{1};
-    bool pending_trajectory_reset{false};
-    std::vector<odometry::TrajectoryNode> pending_trajectory_nodes{};
     std::shared_ptr<const VisionSnapshot> latest_vision_snapshot{
         std::make_shared<const VisionSnapshot>()
     };

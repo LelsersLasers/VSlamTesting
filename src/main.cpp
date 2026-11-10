@@ -20,6 +20,7 @@
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "slam/slam_backend.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "ui/tracking_overlay.hpp"
@@ -27,7 +28,7 @@
 #include "ui/vision_snapshot.hpp"
 #include "utils/quantities.hpp"
 
-// Entrypoint running the video perception, local mapping, temporal tracking, and monocular odometry pipeline.
+// Entrypoint running perception, local mapping, temporal tracking, monocular odometry, and factor-graph SLAM.
 int main(int argc, char** argv) {
     // Parse optional CLI overrides for video and camera YAML paths.
     const std::string video_path =
@@ -35,7 +36,7 @@ int main(int argc, char** argv) {
     const std::string config_path =
         (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
 
-    // Parse camera configuration YAML once for ROI masking, camera projection, tracking, and odometry.
+    // Parse camera configuration YAML once for ROI masking, camera projection, tracking, odometry, and SLAM.
     const YAML::Node config_root = YAML::LoadFile(config_path);
     const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
@@ -45,6 +46,7 @@ int main(int argc, char** argv) {
     tracking::ConeTracker cone_tracker(camera_cal);
     odometry::MonocularOdometry monocular_odometry(camera_cal);
     mapping::GlobalConeMap global_cone_map(camera_cal);
+    slam::SlamBackend slam_backend;
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
@@ -108,6 +110,7 @@ int main(int argc, char** argv) {
                     cone_tracker.reset();
                     monocular_odometry.reset();
                     global_cone_map.reset();
+                    slam_backend.reset();
                 }
                 should_process = true;
             } else {
@@ -117,10 +120,11 @@ int main(int argc, char** argv) {
                 }
             }
         } else if (!frame.empty() && det_idx != last_det_idx) {
-            // Reset temporal tracker, odometry, and global map when switching detectors while paused or at EOF.
+            // Reset temporal tracker, odometry, global map, and SLAM backend when switching detectors while paused or at EOF.
             cone_tracker.reset();
             monocular_odometry.reset();
             global_cone_map.reset();
+            slam_backend.reset();
             should_process = true;
         }
 
@@ -147,12 +151,18 @@ int main(int argc, char** argv) {
             const double vision_ms =
                 std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
 
-            // Estimate monocular relative SE(2) pose, propagate world trajectory, and update persistent global cone map.
+            // Estimate monocular relative SE(2) motion, associate/update persistent global cone landmarks,
+            // and jointly optimize vehicle poses + cone landmarks in the factor-graph SLAM backend.
             const auto slam_start = std::chrono::steady_clock::now();
-            const odometry::OdometryResult odom_res =
+            const odometry::OdometryResult raw_odom_res =
                 monocular_odometry.update(tracking_res.tracks, frame_dt);
+            const odometry::OdometryResult predicted_odom_res =
+                slam_backend.predict_odometry(raw_odom_res);
             const mapping::GlobalMapResult map_res =
-                global_cone_map.update(tracking_res.tracks, odom_res);
+                global_cone_map.update(tracking_res.tracks, predicted_odom_res);
+            const slam::SlamBackendResult slam_res =
+                slam_backend.update(monocular_odometry.trajectory(), map_res.landmarks);
+            global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
             const auto slam_end = std::chrono::steady_clock::now();
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
@@ -160,9 +170,11 @@ int main(int argc, char** argv) {
             ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
                 frame_index,
                 slam_ms,
-                odom_res,
+                predicted_odom_res,
                 tracking_res.tracks,
-                map_res
+                map_res,
+                slam_res,
+                monocular_odometry.trajectory()
             );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
