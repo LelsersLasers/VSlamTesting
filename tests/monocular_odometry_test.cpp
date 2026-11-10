@@ -287,7 +287,8 @@ void test_anisotropic_refinement_and_outlier_rejection() {
         utils::Position2d prev_pt = true_delta.transform_point(curr_pts[i]);
         Eigen::Matrix2d cov = 0.008 * Eigen::Matrix2d::Identity();
 
-        // Give the 5th cone an elongated longitudinal variance and inject a 0.65m longitudinal noise bias.
+        // Give the 5th cone an elongated longitudinal variance and inject a 0.65m longitudinal noise bias,
+        // and verify that lateral observation covariance is also respected.
         if (i == 4) {
             cov(0, 0) = 1.20;
             cov(1, 1) = 0.01;
@@ -295,6 +296,20 @@ void test_anisotropic_refinement_and_outlier_rejection() {
         }
         corrs.push_back(make_correspondence(i + 1, prev_pt, curr_pts[i], cov, cov));
     }
+
+    // Verify that increasing lateral observation covariance cov(1, 1) increases the evaluated residual variance S(1, 1).
+    Eigen::Matrix2d high_lat_cov = 0.01 * Eigen::Matrix2d::Identity();
+    high_lat_cov(1, 1) = 0.50;
+    const odometry::ConeCorrespondence high_lat_corr = make_correspondence(
+        10,
+        curr_pts[0],
+        curr_pts[0],
+        high_lat_cov,
+        high_lat_cov
+    );
+    const odometry::Se2ResidualEvaluation high_lat_eval =
+        odometry::evaluate_se2_residual_and_jacobian(high_lat_corr, geometry::Pose2d::identity());
+    EXPECT_TRUE(high_lat_eval.combined_covariance_m2(1, 1) >= 1.0);
 
     // Compare unweighted/scalar-weighted Kabsch vs. anisotropic covariance-weighted refinement.
     for (odometry::ConeCorrespondence& c : corrs) {

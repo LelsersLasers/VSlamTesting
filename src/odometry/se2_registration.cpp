@@ -45,8 +45,16 @@ namespace {
     return threshold / mahalanobis_dist;
 }
 
+// Computes the Schur-complement conditional lateral variance $\sigma_{y\mid x}^2 = \Sigma_{11} - \Sigma_{01}^2 / \Sigma_{00}$,
+// which strips correlated radial-depth variance while preserving pixel/confidence-scaled lateral variance.
+[[nodiscard]] double conditional_lateral_variance(const Eigen::Matrix2d& cov) noexcept {
+    const double var_x = std::max(1.0e-9, cov(0, 0));
+    const double schur_y = cov(1, 1) - (cov(0, 1) * cov(1, 0)) / var_x;
+    return std::max(1.0e-6, schur_y);
+}
+
 // Decoupled vehicle-frame longitudinal and lateral measurement variances $(\sigma_{x,i}^2, \sigma_{y,i}^2)$:
-// $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2, \quad \sigma_{y,i}^2 = \sigma_{y,\text{floor}}^2 + (\sigma_{\text{bearing}}\, \bar{x}_i)^2 $$
+// $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2, \quad \sigma_{y,i}^2 = \sigma_{y\mid x,p}^2 + \sigma_{y\mid x,q}^2 + \sigma_{y,\text{floor}}^2 $$
 struct DecoupledVariances {
     double var_x_m2{1.0};
     double var_y_m2{1.0};
@@ -70,10 +78,11 @@ struct DecoupledVariances {
         1.0e-6,
         cov_p(0, 0) + cov_q(0, 0) + floor_x_m * floor_x_m
     );
-    const double bearing_sigma_m = config.lateral_bearing_sigma_rad * mean_x_m;
     const double var_y_m2 = std::max(
         1.0e-6,
-        floor_y_m * floor_y_m + bearing_sigma_m * bearing_sigma_m
+        conditional_lateral_variance(cov_p) +
+            conditional_lateral_variance(cov_q) +
+            floor_y_m * floor_y_m
     );
 
     return DecoupledVariances{
@@ -81,6 +90,42 @@ struct DecoupledVariances {
         .var_y_m2 = var_y_m2,
         .mean_x_m = mean_x_m
     };
+}
+
+// Expands an optional subset index list into explicit correspondence indices.
+[[nodiscard]] std::vector<size_t> resolve_active_indices(
+    size_t total_count,
+    const std::vector<size_t>& subset_indices
+) {
+    if (!subset_indices.empty()) {
+        return subset_indices;
+    }
+    std::vector<size_t> all_indices(total_count);
+    std::iota(all_indices.begin(), all_indices.end(), 0);
+    return all_indices;
+}
+
+// Returns true when the current-frame positions in active_indices have non-zero spatial spread.
+[[nodiscard]] bool has_nondegenerate_point_spread(
+    const std::vector<ConeCorrespondence>& correspondences,
+    const std::vector<size_t>& active_indices
+) noexcept {
+    if (active_indices.size() < 2) {
+        return false;
+    }
+    Eigen::Vector2d mean_p = Eigen::Vector2d::Zero();
+    for (size_t idx : active_indices) {
+        mean_p += utils::siValue(correspondences[idx].curr_observation.position);
+    }
+    mean_p /= static_cast<double>(active_indices.size());
+
+    double spread_p_sq = 0.0;
+    for (size_t idx : active_indices) {
+        const Eigen::Vector2d dp =
+            utils::siValue(correspondences[idx].curr_observation.position) - mean_p;
+        spread_p_sq += dp.squaredNorm();
+    }
+    return spread_p_sq > 1.0e-8;
 }
 
 // Evaluates the non-holonomic circular-arc kinematic residual and Jacobian:
@@ -356,15 +401,9 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
     const std::vector<ConeCorrespondence>& correspondences,
     const std::vector<size_t>& subset_indices
 ) {
-    std::vector<size_t> active_indices;
-    if (subset_indices.empty()) {
-        active_indices.resize(correspondences.size());
-        std::iota(active_indices.begin(), active_indices.end(), 0);
-    } else {
-        active_indices = subset_indices;
-    }
-
-    if (active_indices.size() < 2) {
+    const std::vector<size_t> active_indices =
+        resolve_active_indices(correspondences.size(), subset_indices);
+    if (!has_nondegenerate_point_spread(correspondences, active_indices)) {
         return std::nullopt;
     }
 
@@ -388,19 +427,12 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
 
     // 2. Accumulate $2 \times 2$ cross-covariance matrix $H = \sum_i w_i (\mathbf{p}_i - \bar{\mathbf{p}})(\mathbf{q}_i - \bar{\mathbf{q}})^\top$.
     Eigen::Matrix2d h_cov = Eigen::Matrix2d::Zero();
-    double spread_p_sq = 0.0;
     for (size_t idx : active_indices) {
         const ConeCorrespondence& c = correspondences[idx];
         const double w = std::max(1.0e-9, c.weight);
         const Eigen::Vector2d dp = utils::siValue(c.curr_observation.position) - mean_p;
         const Eigen::Vector2d dq = utils::siValue(c.prev_observation.position) - mean_q;
         h_cov += w * (dp * dq.transpose());
-        spread_p_sq += dp.squaredNorm();
-    }
-
-    // Reject coincident points where rotation is unobservable.
-    if (spread_p_sq <= 1.0e-8) {
-        return std::nullopt;
     }
 
     // 3. Compute SVD $H = U \Sigma V^\top$ and enforce proper rotation $\det(R) = +1$.
@@ -431,44 +463,49 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
     const std::vector<size_t>& subset_indices,
     const RegistrationConfig& config
 ) {
-    std::vector<size_t> active_indices;
-    if (subset_indices.empty()) {
-        active_indices.resize(correspondences.size());
-        std::iota(active_indices.begin(), active_indices.end(), 0);
-    } else {
-        active_indices = subset_indices;
-    }
-
-    if (active_indices.size() < 2) {
+    const std::vector<size_t> active_indices =
+        resolve_active_indices(correspondences.size(), subset_indices);
+    if (!has_nondegenerate_point_spread(correspondences, active_indices)) {
         return std::nullopt;
     }
+
+    // Precompute decoupled variances once per active correspondence.
+    struct WeightedSample {
+        Eigen::Vector2d p_m{};
+        Eigen::Vector2d q_m{};
+        double w_x{1.0};
+        double w_y{1.0};
+        double mean_x_m{1.0};
+    };
+    std::vector<WeightedSample> samples;
+    samples.reserve(active_indices.size());
 
     // 1. Estimate yaw step $\Delta\psi$ from decoupled lateral displacements $q_{i,y} - p_{i,y} \approx \bar{x}_i\,\Delta\psi$:
     // $$ \Delta\psi = \frac{\sum_{i} w_{y,i}\,\bar{x}_i\,(q_{i,y} - p_{i,y})}{\sum_{i} w_{y,i}\,\bar{x}_i^2} $$
     double sum_wy_xx = 0.0;
     double sum_wy_xy = 0.0;
-    Eigen::Vector2d mean_p = Eigen::Vector2d::Zero();
 
     for (size_t idx : active_indices) {
         const ConeCorrespondence& c = correspondences[idx];
         const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
         const DecoupledVariances vars = compute_decoupled_variances(c, config);
-        const double w_y = 1.0 / vars.var_y_m2;
+        const double state_factor =
+            (c.track_state == tracking::TrackState::Confirmed) ? 1.0 : 0.65;
+        const double w_x = state_factor / vars.var_x_m2;
+        const double w_y = state_factor / vars.var_y_m2;
 
         sum_wy_xx += w_y * vars.mean_x_m * vars.mean_x_m;
         sum_wy_xy += w_y * vars.mean_x_m * (q_m.y() - p_m.y());
-        mean_p += p_m;
+        samples.push_back(WeightedSample{
+            .p_m = p_m,
+            .q_m = q_m,
+            .w_x = w_x,
+            .w_y = w_y,
+            .mean_x_m = vars.mean_x_m
+        });
     }
-    mean_p /= static_cast<double>(active_indices.size());
-
-    double spread_p_sq = 0.0;
-    for (size_t idx : active_indices) {
-        const Eigen::Vector2d dp =
-            utils::siValue(correspondences[idx].curr_observation.position) - mean_p;
-        spread_p_sq += dp.squaredNorm();
-    }
-    if (spread_p_sq <= 1.0e-8 || sum_wy_xx <= 1.0e-12) {
+    if (sum_wy_xx <= 1.0e-12) {
         return std::nullopt;
     }
 
@@ -480,16 +517,10 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
     // $$ \Delta x = \frac{\sum_{i} w_{x,i}\,\bigl(q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi)\bigr)}{\sum_{i} w_{x,i}} $$
     double sum_wx = 0.0;
     double sum_wx_dx = 0.0;
-    for (size_t idx : active_indices) {
-        const ConeCorrespondence& c = correspondences[idx];
-        const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
-        const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
-        const DecoupledVariances vars = compute_decoupled_variances(c, config);
-        const double w_x = 1.0 / vars.var_x_m2;
-        const double rotated_px = cs * p_m.x() - sn * p_m.y();
-
-        sum_wx += w_x;
-        sum_wx_dx += w_x * (q_m.x() - rotated_px);
+    for (const WeightedSample& s : samples) {
+        const double rotated_px = cs * s.p_m.x() - sn * s.p_m.y();
+        sum_wx += s.w_x;
+        sum_wx_dx += s.w_x * (s.q_m.x() - rotated_px);
     }
     if (sum_wx <= 1.0e-12) {
         return std::nullopt;
@@ -743,8 +774,14 @@ RegistrationResult estimate_relative_pose(
     result.spatial_spread =
         compute_inlier_spatial_spread(correspondences, final_inliers);
 
-    // 6. Check spatial spread and normalized information matrix conditioning.
+    // 6. Check spatial spread, cone observation observability, and normalized information matrix conditioning.
     if (result.spatial_spread < config.min_spatial_spread) {
+        result.status = RegistrationStatus::DegenerateGeometry;
+        return result;
+    }
+    if (cone_info_matrix(0, 0) <= 1.0e-6 ||
+        cone_info_matrix(1, 1) <= 1.0e-6 ||
+        cone_info_matrix(2, 2) <= 1.0e-6) {
         result.status = RegistrationStatus::DegenerateGeometry;
         return result;
     }

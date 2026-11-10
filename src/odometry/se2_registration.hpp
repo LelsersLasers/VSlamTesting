@@ -55,13 +55,11 @@ struct RegistrationConfig {
 
     // Decoupled vehicle-frame measurement noise model parameters:
     // - longitudinal_sigma_floor: physical cone base depth floor added in quadrature to $\Sigma_{xx}$
-    // - lateral_sigma_floor: physical cone base centroid lateral floor ($\sim 15\%$ of cone width)
-    // - lateral_bearing_sigma_rad: angular pixel bearing uncertainty ($\sim 2\,\text{px} / f_x$) scaling with range $\bar{x}$
+    // - lateral_sigma_floor: physical cone base centroid lateral floor added in quadrature to Schur-complement lateral variance $\Sigma_{yy} - \Sigma_{xy}^2 / \Sigma_{xx}$
     // - nonholonomic_lateral_sigma: circular-arc kinematic constraint tightness on $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$
     utils::Length longitudinal_sigma_floor{utils::length(0.05)};
     utils::Length lateral_sigma_floor{utils::length(0.035)};
-    double lateral_bearing_sigma_rad{0.002};
-    utils::Length nonholonomic_lateral_sigma{utils::length(0.005)};
+    utils::Length nonholonomic_lateral_sigma{utils::length(0.012)};
 
     double consensus_mahalanobis_gate{3.2};
     double inlier_mahalanobis_gate{3.0};
@@ -159,7 +157,7 @@ struct RegistrationResult {
 );
 
 // Runs the complete relative SE(2) registration pipeline: 2-point minimal subset consensus,
-// weighted Kabsch SVD initialization, anisotropic nonlinear refinement, and degeneracy/observability gating.
+// closed-form non-holonomic SE(2) initialization, Huber-weighted anisotropic refinement, and degeneracy/observability gating.
 [[nodiscard]] RegistrationResult estimate_relative_pose(
     const std::vector<ConeCorrespondence>& correspondences,
     utils::Duration dt,
