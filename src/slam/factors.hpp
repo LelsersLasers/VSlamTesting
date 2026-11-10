@@ -228,4 +228,80 @@ private:
     std::shared_ptr<const RobustLoss> loss_{};
 };
 
+// Planar circular-arc tangent constraint between consecutive poses $(T_i, T_j)$:
+// $$ e_{\text{arc}}(T_i, T_j) = \frac{1}{\sigma_{\text{arc}}} \left( \Delta y_{ij} - \frac{1}{2}\,\Delta x_{ij}\,\Delta\psi_{ij} \right) $$
+// Eliminates the forward-camera lateral-crabbing vs yaw nullspace without using external sensors or cone measurements.
+class PlanarArcMotionFactor final : public Factor {
+public:
+    PlanarArcMotionFactor(
+        utils::VariableId from_pose_id,
+        utils::VariableId to_pose_id,
+        utils::Length lateral_sigma,
+        std::shared_ptr<const RobustLoss> loss = nullptr
+    ) noexcept;
+
+    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
+        return this->vars_;
+    }
+
+    [[nodiscard]] int32_t residual_dim() const noexcept override {
+        return 1;
+    }
+
+    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
+        return this->loss_.get();
+    }
+
+    void evaluate(
+        const State& state,
+        Eigen::VectorXd& residual,
+        JacobianBlocks& jacobians
+    ) const override;
+
+private:
+    std::array<utils::VariableId, 2> vars_{};
+    double inv_sigma_{1.0};
+    std::shared_ptr<const RobustLoss> loss_{};
+};
+
+// Ternary constant-velocity smoothness factor across three consecutive poses $(T_i, T_j, T_k)$:
+// $$ \mathbf{e}_{\text{cv}}(T_i, T_j, T_k) = \begin{bmatrix} (\Delta x_{jk} - \Delta x_{ij}) / \sigma_{\Delta v_x} \\ \text{wrap}(\Delta\psi_{jk} - \Delta\psi_{ij}) / \sigma_{\Delta\omega} \end{bmatrix} $$
+// Regularizes unphysical frame-to-frame longitudinal/yaw acceleration spikes when close-range cones exit the FOV,
+// while leaving constant-speed scale and constant-curvature yaw rate completely unconstrained (zero cone double-counting).
+class ConstantVelocityMotionFactor final : public Factor {
+public:
+    ConstantVelocityMotionFactor(
+        utils::VariableId prev_pose_id,
+        utils::VariableId curr_pose_id,
+        utils::VariableId next_pose_id,
+        utils::Length longitudinal_accel_sigma,
+        utils::Angle yaw_accel_sigma,
+        std::shared_ptr<const RobustLoss> loss = nullptr
+    ) noexcept;
+
+    [[nodiscard]] std::span<const utils::VariableId> variables() const noexcept override {
+        return this->vars_;
+    }
+
+    [[nodiscard]] int32_t residual_dim() const noexcept override {
+        return 2;
+    }
+
+    [[nodiscard]] const RobustLoss* robust_loss() const noexcept override {
+        return this->loss_.get();
+    }
+
+    void evaluate(
+        const State& state,
+        Eigen::VectorXd& residual,
+        JacobianBlocks& jacobians
+    ) const override;
+
+private:
+    std::array<utils::VariableId, 3> vars_{};
+    double inv_lon_sigma_{1.0};
+    double inv_yaw_sigma_{1.0};
+    std::shared_ptr<const RobustLoss> loss_{};
+};
+
 } // namespace slam

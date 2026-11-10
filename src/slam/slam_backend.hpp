@@ -44,11 +44,15 @@ enum class RelativePoseFactorPolicy : uint8_t {
 
 // Configuration for factor-graph construction, measurement conditioning, and online optimization.
 struct SlamBackendConfig {
-    OptimizerConfig optimizer{};
+    OptimizerConfig optimizer{
+        .max_iterations = 8,
+        .step_norm_tol = 1.0e-4,
+        .relative_cost_tol = 1.0e-4
+    };
     RelativePoseFactorPolicy relative_pose_policy{
         RelativePoseFactorPolicy::UnconstrainedPosesOnly
     };
-    uint64_t optimize_every_n_frames{1};
+    uint64_t optimize_every_n_frames{3};
 
     size_t min_shared_multiview_landmarks{2};
     utils::Length min_multiview_spatial_spread{utils::length(0.60)};
@@ -59,9 +63,24 @@ struct SlamBackendConfig {
     utils::Length anchor_prior_trans_sigma{utils::length(1.0e-4)};
     utils::Angle anchor_prior_yaw_sigma{utils::angle(1.0e-4)};
 
+    // Planar circular-arc tangent tightness ($\sigma_{\text{arc}} \le 0$ disables PlanarArcMotionFactors).
+    utils::Length planar_arc_lateral_sigma{utils::length(0.005)};
+
+    // Constant-velocity second-difference smoothness sigmas ($\sigma_{\Delta v_x} \le 0$ disables ConstantVelocityMotionFactors).
+    utils::Length constant_velocity_lon_sigma{utils::length(0.03)};
+    utils::Angle constant_velocity_yaw_sigma{utils::degAngle(1.2)};
+
+    // Vehicle-frame decoupled measurement noise model matching monocular camera bearing vs depth physics.
+    bool decouple_cone_ray_covariance{true};
+    utils::Length cone_longitudinal_sigma_floor{utils::length(0.05)};
+    utils::Length cone_lateral_sigma_floor{utils::length(0.035)};
+    double uncorrelated_radial_lateral_weight{0.0035};
+    size_t max_correlated_depth_frames{12};
+    double max_cone_factor_variance_m2{6.25};
+
     utils::Length cone_base_sigma_floor{utils::length(0.03)};
     utils::Length min_landmark_positional_sigma{utils::length(0.04)};
-    double cross_ray_variance_fraction{0.045};
+    double cross_ray_variance_fraction{0.0};
     double repeated_observation_information_gain{0.65};
 
     utils::Length fallback_rel_trans_sigma{utils::length(0.25)};

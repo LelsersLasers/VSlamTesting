@@ -162,7 +162,9 @@ int main(int argc, char** argv) {
                 global_cone_map.update(tracking_res.tracks, predicted_odom_res);
             const slam::SlamBackendResult slam_res =
                 slam_backend.update(monocular_odometry.trajectory(), map_res.landmarks);
-            global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
+            if (slam_res.diagnostics.optimized_this_frame) {
+                global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
+            }
             const auto slam_end = std::chrono::steady_clock::now();
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();

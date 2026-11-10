@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include <Eigen/Core>
@@ -43,10 +44,12 @@ private:
 
 // Computes exact per-variable marginal covariance blocks $(H^{-1})_{vv}$ from the linearized normal equations
 // using sparse SimplicialLDLT ($P H P^\top = L D L^\top$) and Takahashi's selected-inverse recurrence.
+// When target_variables is empty, extracts blocks for all variables in state; otherwise extracts only target_variables.
 [[nodiscard]] std::optional<MarginalCovariances> compute_marginal_covariances(
     const FactorGraph& graph,
     const State& state,
-    double diagonal_regularization = 1.0e-9
+    double diagonal_regularization = 1.0e-9,
+    std::span<const utils::VariableId> target_variables = {}
 );
 
 } // namespace slam

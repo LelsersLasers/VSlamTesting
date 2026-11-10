@@ -335,7 +335,8 @@ void draw_confirmed_landmark(
     const MapViewport& viewport,
     const UiLandmark& lm,
     ImVec2 vehicle_px,
-    uint64_t current_frame
+    uint64_t current_frame,
+    bool show_all_labels
 ) {
     const bool observed_now = (lm.last_observed_frame == current_frame);
     const ImVec2 pt_px = viewport.to_screen(lm.position);
@@ -384,12 +385,14 @@ void draw_confirmed_landmark(
         1.2f
     );
 
-    const std::string label = std::format("L#{}", lm.id);
-    draw_list->AddText(
-        ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
-        IM_COL32(235, 242, 252, 235),
-        label.c_str()
-    );
+    if (observed_now || show_all_labels) {
+        const std::string label = std::format("L#{}", lm.id);
+        draw_list->AddText(
+            ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
+            IM_COL32(235, 242, 252, 235),
+            label.c_str()
+        );
+    }
 }
 
 // Draws persistent global landmarks layered by status (Rejected -> Tentative -> Confirmed).
@@ -405,6 +408,8 @@ void draw_persistent_landmarks(
 
     const ImVec2 vehicle_px =
         viewport.to_screen(snapshot.odometry.current_pose.translation);
+    const bool show_all_confirmed_labels =
+        (snapshot.map_diagnostics.confirmed_landmarks <= 30);
 
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.status == mapping::LandmarkStatus::Rejected) {
@@ -418,7 +423,14 @@ void draw_persistent_landmarks(
     }
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.status == mapping::LandmarkStatus::Confirmed) {
-            draw_confirmed_landmark(draw_list, viewport, lm, vehicle_px, snapshot.frame_index);
+            draw_confirmed_landmark(
+                draw_list,
+                viewport,
+                lm,
+                vehicle_px,
+                snapshot.frame_index,
+                show_all_confirmed_labels
+            );
         }
     }
 }

@@ -124,21 +124,55 @@ struct PoseMultiviewSummary {
     return fallback_cov;
 }
 
-// Conditions a vehicle-frame cone measurement covariance with base floor, cross-ray floor, and temporal correlation discount.
+// Conditions a vehicle-frame cone measurement covariance using Schur-complement lateral decoupling
+// (stripping shared chassis-pitch radial correlation from camera bearing) and correlation discounting.
 [[nodiscard]] Eigen::Matrix2d build_cone_factor_covariance(
     const mapping::LocalConeObservation& local_obs,
     size_t observation_count_for_landmark,
     const SlamBackendConfig& config
 ) noexcept {
-    const double base_floor_m = utils::siValue(config.cone_base_sigma_floor);
-    Eigen::Matrix2d cov_m2 = utils::siValue(local_obs.covariance);
-    cov_m2.diagonal().array() += base_floor_m * base_floor_m;
+    const Eigen::Matrix2d raw_cov = utils::siValue(local_obs.covariance);
+    Eigen::Matrix2d conditioned = Eigen::Matrix2d::Zero();
 
-    Eigen::Matrix2d conditioned = mapping::condition_cone_covariance_2d(
-        cov_m2,
-        config.min_landmark_positional_sigma,
-        config.cross_ray_variance_fraction
-    );
+    if (config.decouple_cone_ray_covariance) {
+        const double floor_x_m = utils::siValue(config.cone_longitudinal_sigma_floor);
+        const double floor_y_m = utils::siValue(config.cone_lateral_sigma_floor);
+        const double var_x_raw = std::max(1.0e-9, raw_cov(0, 0));
+        const double cond_var_y = std::max(
+            1.0e-6,
+            raw_cov(1, 1) - (raw_cov(0, 1) * raw_cov(1, 0)) / var_x_raw
+        );
+        const double radial_var_y = std::max(0.0, raw_cov(1, 1) - cond_var_y);
+        const double radial_weight = std::max(0.0, config.uncorrelated_radial_lateral_weight);
+        const double depth_corr_scale = static_cast<double>(std::max<size_t>(
+            1,
+            std::min(observation_count_for_landmark, config.max_correlated_depth_frames)
+        ));
+
+        conditioned(0, 0) = std::max(
+            1.0e-6,
+            depth_corr_scale * raw_cov(0, 0) + floor_x_m * floor_x_m
+        );
+        conditioned(1, 1) = std::max(
+            1.0e-6,
+            cond_var_y + radial_weight * radial_var_y + floor_y_m * floor_y_m
+        );
+        if (observation_count_for_landmark > 1) {
+            const double gain =
+                std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
+            conditioned(1, 1) /= gain;
+        }
+        return conditioned;
+    } else {
+        const double base_floor_m = utils::siValue(config.cone_base_sigma_floor);
+        Eigen::Matrix2d cov_m2 = raw_cov;
+        cov_m2.diagonal().array() += base_floor_m * base_floor_m;
+        conditioned = mapping::condition_cone_covariance_2d(
+            cov_m2,
+            config.min_landmark_positional_sigma,
+            config.cross_ray_variance_fraction
+        );
+    }
 
     if (observation_count_for_landmark > 1) {
         const double gain =
@@ -253,6 +287,12 @@ BuiltSlamProblem build_slam_problem(
         seen_poses.reserve(lm.observation_history.size());
 
         for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
+            const double obs_var_trace =
+                utils::siValue(rec.local_observation.covariance).trace();
+            if (obs_var_trace > config.max_cone_factor_variance_m2 &&
+                !valid_records.empty()) {
+                continue;
+            }
             if (pose_idx_by_id.contains(rec.pose_id) &&
                 seen_poses.insert(rec.pose_id).second) {
                 valid_records.push_back(&rec);
@@ -298,7 +338,55 @@ BuiltSlamProblem build_slam_problem(
         }
     }
 
-    // 4. Add optional RelativePoseFactors according to the anti-double-counting policy.
+    // 4. Add planar circular-arc tangent constraints and constant-velocity second-difference smoothness priors
+    // between consecutive poses (pure kinematic trajectory regularity; zero cone double-counting).
+    if (utils::siValue(config.planar_arc_lateral_sigma) > 0.0) {
+        for (size_t k = 1; k < trajectory.size(); ++k) {
+            const utils::VariableId prev_var = pose_variable_id(trajectory[k - 1].pose_id);
+            const utils::VariableId curr_var = pose_variable_id(trajectory[k].pose_id);
+            if (!problem.initial_state.contains(prev_var) ||
+                !problem.initial_state.contains(curr_var)) {
+                continue;
+            }
+            problem.graph.emplace_factor<PlanarArcMotionFactor>(
+                prev_var,
+                curr_var,
+                config.planar_arc_lateral_sigma
+            );
+        }
+    }
+
+    if (utils::siValue(config.constant_velocity_lon_sigma) > 0.0 &&
+        utils::siValue(config.constant_velocity_yaw_sigma) > 0.0) {
+        for (size_t k = 2; k < trajectory.size(); ++k) {
+            const uint64_t gap_prev =
+                trajectory[k - 1].frame_index - trajectory[k - 2].frame_index;
+            const uint64_t gap_curr =
+                trajectory[k].frame_index - trajectory[k - 1].frame_index;
+            if (gap_prev == 0 || gap_prev != gap_curr) {
+                continue;
+            }
+
+            const utils::VariableId p_i = pose_variable_id(trajectory[k - 2].pose_id);
+            const utils::VariableId p_j = pose_variable_id(trajectory[k - 1].pose_id);
+            const utils::VariableId p_k = pose_variable_id(trajectory[k].pose_id);
+            if (!problem.initial_state.contains(p_i) ||
+                !problem.initial_state.contains(p_j) ||
+                !problem.initial_state.contains(p_k)) {
+                continue;
+            }
+
+            problem.graph.emplace_factor<ConstantVelocityMotionFactor>(
+                p_i,
+                p_j,
+                p_k,
+                config.constant_velocity_lon_sigma,
+                config.constant_velocity_yaw_sigma
+            );
+        }
+    }
+
+    // 5. Add optional RelativePoseFactors according to the anti-double-counting policy.
     if (config.relative_pose_policy != RelativePoseFactorPolicy::Never) {
         const std::shared_ptr<const RobustLoss> rel_loss =
             (config.huber_relative_pose_threshold > 0.0)
@@ -330,7 +418,7 @@ BuiltSlamProblem build_slam_problem(
             }
 
             // UnconstrainedPosesOnly: skip RelativePoseFactor when shared multi-view landmarks already
-            // constrain all 3 SE(2) DOFs with non-degenerate spatial spread.
+            // constrain pose progression with non-degenerate spatial spread (zero cone double counting).
             const size_t shared_mv = count_shared_landmarks(
                 multiview_per_pose[k - 1],
                 multiview_per_pose[k]
@@ -419,9 +507,19 @@ SlamBackendResult SlamBackend::update(
 
     const uint64_t latest_frame = trajectory.back().frame_index;
     const uint64_t cadence = std::max<uint64_t>(1, this->config_.optimize_every_n_frames);
+    bool reobserved_long_term_landmark = false;
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (lm.is_active() &&
+            lm.last_observed_frame == latest_frame &&
+            latest_frame > lm.created_frame + 90) {
+            reobserved_long_term_landmark = true;
+            break;
+        }
+    }
     const bool should_optimize =
         this->latest_result_.optimized_trajectory.empty() ||
         trajectory.size() <= 2 ||
+        reobserved_long_term_landmark ||
         (latest_frame % cadence == 0);
 
     if (!should_optimize &&
@@ -454,6 +552,21 @@ SlamBackendResult SlamBackend::update(
             std::max(utils::x(this->latest_result_.trajectory_max), appended.world_from_vehicle.x()),
             std::max(utils::y(this->latest_result_.trajectory_max), appended.world_from_vehicle.y())
         );
+        // Refresh optimized_landmarks from the current GlobalConeMap state (which already incorporates the last
+        // synced graph solve plus incremental observations) so callers always see up-to-date landmark estimates.
+        this->latest_result_.optimized_landmarks.clear();
+        this->latest_result_.optimized_landmarks.reserve(landmarks.size());
+        for (const mapping::GlobalLandmark& lm : landmarks) {
+            if (lm.is_active() && lm.id.is_valid()) {
+                this->latest_result_.optimized_landmarks.push_back(
+                    mapping::OptimizedLandmarkEstimate{
+                        .id = lm.id,
+                        .position = lm.position,
+                        .marginal_covariance = lm.marginal_covariance
+                    }
+                );
+            }
+        }
         this->latest_result_.diagnostics.optimized_this_frame = false;
         return this->latest_result_;
     }
@@ -468,10 +581,24 @@ SlamBackendResult SlamBackend::update(
     State solved_state = std::move(problem.initial_state);
     const OptimizationSummary opt_summary =
         optimize(problem.graph, solved_state, this->config_.optimizer);
+
+    std::vector<utils::VariableId> marginal_targets;
+    marginal_targets.reserve(problem.landmark_variable_count + 1);
+    marginal_targets.push_back(pose_variable_id(trajectory.back().pose_id));
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (lm.is_active() && lm.id.is_valid()) {
+            const utils::VariableId lm_var = landmark_variable_id(lm.id);
+            if (solved_state.contains(lm_var)) {
+                marginal_targets.push_back(lm_var);
+            }
+        }
+    }
+
     const std::optional<MarginalCovariances> marginals = compute_marginal_covariances(
         problem.graph,
         solved_state,
-        this->config_.marginal_diagonal_reg
+        this->config_.marginal_diagonal_reg,
+        marginal_targets
     );
 
     if (opt_summary.succeeded()) {
@@ -495,6 +622,10 @@ SlamBackendResult SlamBackend::update(
             if (const std::optional<Eigen::Matrix3d> p_cov =
                     marginals->pose_covariance(pose_var)) {
                 opt_node.pose_covariance = *p_cov;
+            } else if (k < this->latest_result_.optimized_trajectory.size() &&
+                       this->latest_result_.optimized_trajectory[k].pose_id == opt_node.pose_id) {
+                opt_node.pose_covariance =
+                    this->latest_result_.optimized_trajectory[k].pose_covariance;
             }
         }
 

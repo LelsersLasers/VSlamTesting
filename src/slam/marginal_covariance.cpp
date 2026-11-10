@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <unordered_set>
 #include <utility>
 
 #include <Eigen/SparseCholesky>
@@ -186,10 +187,19 @@ std::optional<Eigen::Matrix2d> MarginalCovariances::landmark_covariance(
 std::optional<MarginalCovariances> compute_marginal_covariances(
     const FactorGraph& graph,
     const State& state,
-    double diagonal_regularization
+    double diagonal_regularization,
+    std::span<const utils::VariableId> target_variables
 ) {
     if (state.empty()) {
         return MarginalCovariances{};
+    }
+
+    std::unordered_set<utils::VariableId> target_filter;
+    if (!target_variables.empty()) {
+        target_filter.reserve(target_variables.size());
+        for (utils::VariableId vid : target_variables) {
+            target_filter.insert(vid);
+        }
     }
 
     LinearizedSystem sys = assemble_linear_system(graph, state);
@@ -219,6 +229,9 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
 
     MarginalCovariances marginals;
     for (const VariableLayoutEntry& entry : sys.layout.entries) {
+        if (!target_filter.empty() && !target_filter.contains(entry.variable_id)) {
+            continue;
+        }
         Eigen::MatrixXd cov_block = extract_variable_covariance_block(
             entry,
             ldlt,

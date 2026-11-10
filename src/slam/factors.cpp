@@ -335,4 +335,139 @@ void RelativePoseFactor::evaluate(
     };
 }
 
+PlanarArcMotionFactor::PlanarArcMotionFactor(
+    utils::VariableId from_pose_id,
+    utils::VariableId to_pose_id,
+    utils::Length lateral_sigma,
+    std::shared_ptr<const RobustLoss> loss
+) noexcept
+    : vars_{from_pose_id, to_pose_id},
+      inv_sigma_(1.0 / std::max(1.0e-5, utils::siValue(lateral_sigma))),
+      loss_(std::move(loss)) {}
+
+void PlanarArcMotionFactor::evaluate(
+    const State& state,
+    Eigen::VectorXd& residual,
+    JacobianBlocks& jacobians
+) const {
+    const geometry::Pose2d& pose_from = state.pose(this->vars_[0]);
+    const geometry::Pose2d& pose_to = state.pose(this->vars_[1]);
+
+    const double psi_from = utils::siValue(pose_from.yaw);
+    const double c = std::cos(psi_from);
+    const double s = std::sin(psi_from);
+
+    const Eigen::Vector2d diff_w =
+        utils::siValue(pose_to.translation) - utils::siValue(pose_from.translation);
+    const double dx =  c * diff_w.x() + s * diff_w.y();
+    const double dy = -s * diff_w.x() + c * diff_w.y();
+    const double dpsi = utils::siValue(geometry::wrap_angle(pose_to.yaw - pose_from.yaw));
+
+    residual.resize(1);
+    residual(0) = this->inv_sigma_ * (dy - 0.5 * dx * dpsi);
+
+    // Chain rule of $r = \Delta y - \frac{1}{2}\Delta x\Delta\psi$ w.r.t. $(\Delta x, \Delta y, \Delta\psi)$:
+    // $\partial r / \partial (\Delta x, \Delta y, \Delta\psi) = (-\frac{1}{2}\Delta\psi,\; 1,\; -\frac{1}{2}\Delta x)$.
+    Eigen::Matrix<double, 1, 3> j_raw_from;
+    j_raw_from(0, 0) =  0.5 * dpsi * c + s;
+    j_raw_from(0, 1) =  0.5 * dpsi * s - c;
+    j_raw_from(0, 2) = -0.5 * dpsi * dy - 0.5 * dx;
+
+    Eigen::Matrix<double, 1, 3> j_raw_to;
+    j_raw_to(0, 0) = -0.5 * dpsi * c - s;
+    j_raw_to(0, 1) = -0.5 * dpsi * s + c;
+    j_raw_to(0, 2) = -0.5 * dx;
+
+    jacobians.resize(2);
+    jacobians[0] = JacobianBlock{
+        .variable_id = this->vars_[0],
+        .matrix = this->inv_sigma_ * j_raw_from
+    };
+    jacobians[1] = JacobianBlock{
+        .variable_id = this->vars_[1],
+        .matrix = this->inv_sigma_ * j_raw_to
+    };
+}
+
+ConstantVelocityMotionFactor::ConstantVelocityMotionFactor(
+    utils::VariableId prev_pose_id,
+    utils::VariableId curr_pose_id,
+    utils::VariableId next_pose_id,
+    utils::Length longitudinal_accel_sigma,
+    utils::Angle yaw_accel_sigma,
+    std::shared_ptr<const RobustLoss> loss
+) noexcept
+    : vars_{prev_pose_id, curr_pose_id, next_pose_id},
+      inv_lon_sigma_(1.0 / std::max(1.0e-5, utils::siValue(longitudinal_accel_sigma))),
+      inv_yaw_sigma_(1.0 / std::max(1.0e-5, utils::siValue(yaw_accel_sigma))),
+      loss_(std::move(loss)) {}
+
+void ConstantVelocityMotionFactor::evaluate(
+    const State& state,
+    Eigen::VectorXd& residual,
+    JacobianBlocks& jacobians
+) const {
+    const geometry::Pose2d& p_i = state.pose(this->vars_[0]);
+    const geometry::Pose2d& p_j = state.pose(this->vars_[1]);
+    const geometry::Pose2d& p_k = state.pose(this->vars_[2]);
+
+    const double psi_i = utils::siValue(p_i.yaw);
+    const double c_i = std::cos(psi_i);
+    const double s_i = std::sin(psi_i);
+
+    const double psi_j = utils::siValue(p_j.yaw);
+    const double c_j = std::cos(psi_j);
+    const double s_j = std::sin(psi_j);
+
+    const Eigen::Vector2d d_ij =
+        utils::siValue(p_j.translation) - utils::siValue(p_i.translation);
+    const double dx_ij =  c_i * d_ij.x() + s_i * d_ij.y();
+    const double dy_ij = -s_i * d_ij.x() + c_i * d_ij.y();
+
+    const Eigen::Vector2d d_jk =
+        utils::siValue(p_k.translation) - utils::siValue(p_j.translation);
+    const double dx_jk =  c_j * d_jk.x() + s_j * d_jk.y();
+    const double dy_jk = -s_j * d_jk.x() + c_j * d_jk.y();
+
+    const utils::Angle dpsi_ij = geometry::wrap_angle(p_j.yaw - p_i.yaw);
+    const utils::Angle dpsi_jk = geometry::wrap_angle(p_k.yaw - p_j.yaw);
+    const double ddpsi = utils::siValue(geometry::wrap_angle(dpsi_jk - dpsi_ij));
+
+    residual.resize(2);
+    residual(0) = this->inv_lon_sigma_ * (dx_jk - dx_ij);
+    residual(1) = this->inv_yaw_sigma_ * ddpsi;
+
+    Eigen::Matrix<double, 2, 3> j_i;
+    j_i << this->inv_lon_sigma_ * c_i,
+           this->inv_lon_sigma_ * s_i,
+          -this->inv_lon_sigma_ * dy_ij,
+           0.0, 0.0, this->inv_yaw_sigma_;
+
+    Eigen::Matrix<double, 2, 3> j_j;
+    j_j << -this->inv_lon_sigma_ * (c_j + c_i),
+           -this->inv_lon_sigma_ * (s_j + s_i),
+            this->inv_lon_sigma_ * dy_jk,
+            0.0, 0.0, -2.0 * this->inv_yaw_sigma_;
+
+    Eigen::Matrix<double, 2, 3> j_k;
+    j_k << this->inv_lon_sigma_ * c_j,
+           this->inv_lon_sigma_ * s_j,
+           0.0,
+           0.0, 0.0, this->inv_yaw_sigma_;
+
+    jacobians.resize(3);
+    jacobians[0] = JacobianBlock{
+        .variable_id = this->vars_[0],
+        .matrix = j_i
+    };
+    jacobians[1] = JacobianBlock{
+        .variable_id = this->vars_[1],
+        .matrix = j_j
+    };
+    jacobians[2] = JacobianBlock{
+        .variable_id = this->vars_[2],
+        .matrix = j_k
+    };
+}
+
 } // namespace slam

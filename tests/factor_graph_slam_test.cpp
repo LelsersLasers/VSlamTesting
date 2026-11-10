@@ -360,6 +360,30 @@ void test_analytical_vs_numerical_jacobians() {
         cov3
     );
     EXPECT_TRUE(slam::check_factor_jacobians(rel_factor_wrap, state, 1.0e-6, 1.0e-7).passed);
+
+    const slam::PlanarArcMotionFactor arc_factor_a(p0, p1, utils::length(0.05));
+    EXPECT_TRUE(slam::check_factor_jacobians(arc_factor_a, state, 1.0e-6, 1.0e-7).passed);
+
+    const slam::PlanarArcMotionFactor arc_factor_wrap(p_wrap, p1, utils::length(0.05));
+    EXPECT_TRUE(slam::check_factor_jacobians(arc_factor_wrap, state, 1.0e-6, 1.0e-7).passed);
+
+    const slam::ConstantVelocityMotionFactor cv_factor_a(
+        p0,
+        p1,
+        p_wrap,
+        utils::length(0.08),
+        utils::degAngle(2.5)
+    );
+    EXPECT_TRUE(slam::check_factor_jacobians(cv_factor_a, state, 1.0e-6, 1.0e-7).passed);
+
+    const slam::ConstantVelocityMotionFactor cv_factor_wrap(
+        p1,
+        p_wrap,
+        p0,
+        utils::length(0.08),
+        utils::degAngle(2.5)
+    );
+    EXPECT_TRUE(slam::check_factor_jacobians(cv_factor_wrap, state, 1.0e-6, 1.0e-7).passed);
 }
 
 void test_gauge_freedom_and_sparse_normal_assembly() {
@@ -744,6 +768,9 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
     }
 
     slam::SlamBackendConfig pure_cfg;
+    pure_cfg.planar_arc_lateral_sigma = utils::length(0.0);
+    pure_cfg.constant_velocity_lon_sigma = utils::length(0.0);
+    pure_cfg.decouple_cone_ray_covariance = false;
     pure_cfg.cone_base_sigma_floor = utils::length(0.0);
     pure_cfg.min_landmark_positional_sigma = utils::length(0.0);
     pure_cfg.cross_ray_variance_fraction = 0.0;
@@ -874,6 +901,20 @@ void test_video_sequence_factor_graph_slam() {
         slam::compute_marginal_covariances(batch_problem.graph, batch_state);
     EXPECT_TRUE(batch_marginals.has_value());
 
+    // Verify batch optimization preserves physical corner rotation (~+124 deg) without lateral hovercraft crabbing.
+    const geometry::Pose2d& batch_end_pose = batch_state.pose(
+        slam::pose_variable_id(batch_odom.trajectory().back().pose_id)
+    );
+    const geometry::Pose2d& raw_batch_end_pose =
+        batch_odom.trajectory().back().world_from_vehicle;
+    const double batch_yaw_diff_deg = std::abs(
+        utils::degValue(geometry::wrap_angle(batch_end_pose.yaw - raw_batch_end_pose.yaw))
+    );
+    EXPECT_TRUE(batch_yaw_diff_deg < 10.0);
+    EXPECT_TRUE(
+        utils::siValue(utils::distance(batch_end_pose.translation, raw_batch_end_pose.translation)) < 6.0
+    );
+
     std::println(
         "[Video Batch SLAM (f=0..100)] poses: {} | landmarks: {} | cone_factors: {} | rel_factors: {} | cost: {:.2f} -> {:.2f} ({} iters)",
         batch_problem.pose_variable_count,
@@ -919,6 +960,17 @@ void test_video_sequence_factor_graph_slam() {
     EXPECT_TRUE(last_slam_res.optimized_landmarks.size() >= 12);
     EXPECT_TRUE(last_slam_res.current_pose_covariance.allFinite());
     EXPECT_TRUE(last_slam_res.current_pose_covariance.trace() > 0.0);
+
+    // Verify online cornering SLAM tracks the ~100 deg hairpin turn closely without yaw under-rotation or scale blowup.
+    const geometry::Pose2d& raw_corner_end =
+        online_odom.trajectory().back().world_from_vehicle;
+    const double corner_yaw_diff_deg = std::abs(
+        utils::degValue(geometry::wrap_angle(last_slam_res.current_pose.yaw - raw_corner_end.yaw))
+    );
+    EXPECT_TRUE(corner_yaw_diff_deg < 10.0);
+    EXPECT_TRUE(
+        utils::siValue(utils::distance(last_slam_res.current_pose.translation, raw_corner_end.translation)) < 5.0
+    );
 
     for (const mapping::OptimizedLandmarkEstimate& lm_est : last_slam_res.optimized_landmarks) {
         const Eigen::Vector2d pos_m = utils::siValue(lm_est.position);
