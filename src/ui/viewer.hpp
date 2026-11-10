@@ -60,7 +60,6 @@ private:
     // Uploads newly published BGR frames and updates the render-thread VisionSnapshot and SlamSnapshot pointers.
     void sync_snapshots(
         FrameTexture& original_tex,
-        FrameTexture& masked_tex,
         FrameTexture& detections_tex,
         std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
         std::shared_ptr<const SlamSnapshot>& active_slam_snapshot

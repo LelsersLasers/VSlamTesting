@@ -45,10 +45,9 @@ static void draw_frame_panel(
 }
 
 // Builds the full-window ImGui workspace with playback controls, detector selector,
-// top 2x2 perception/local-map panels, and bottom full-width factor-graph SLAM map + trajectory panel.
+// and a 2x2 grid of perception, local-map, and factor-graph SLAM map + trajectory panels.
 static void draw_workspace(
     const FrameTexture& original_tex,
-    const FrameTexture& masked_tex,
     const FrameTexture& detections_tex,
     const VisionSnapshot& vision_snapshot,
     const SlamSnapshot& slam_snapshot,
@@ -103,15 +102,16 @@ static void draw_workspace(
         );
         ImGui::Separator();
 
-        // Split workspace vertically: top 2x2 grid (~60% height) + bottom full-width trajectory panel (~40% height).
+        // Split workspace into a 2x2 grid:
+        // Row 1: 1. Original Frame (left) and 2. Cone Detections & Temporal Tracking (right).
+        // Row 2: 3. Local Cone Map (left) and 4. Factor-Graph SLAM Global Map & Optimized Trajectory (right).
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
-        const float top_grid_height = std::max(0.0f, (avail.y - 2.0f * spacing_y) * 0.58f);
-        const float row_height = std::max(0.0f, top_grid_height * 0.5f);
+        const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
         const float col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
-        // Row 1: 1. Original Frame (left) and 2. ROI Masked Frame (right).
+        // Row 1: 1. Original Frame (left) and 2. Cone Detections & Temporal Tracking (right).
         draw_frame_panel(
             "OriginalFramePanel",
             "1. Original Frame (Raw Video)",
@@ -120,34 +120,26 @@ static void draw_workspace(
         );
         ImGui::SameLine();
         draw_frame_panel(
-            "MaskedFramePanel",
-            "2. ROI Masked Frame",
-            masked_tex,
+            "DetectionsFramePanel",
+            "2. Cone Detections & Temporal Tracking (Track IDs + Innovation + Ambiguity)",
+            detections_tex,
             ImVec2(0.0f, row_height)
         );
 
-        // Row 2: 3. Cone Detections & Tracking (left) and 4. Local Tracked Cone Map (right).
-        draw_frame_panel(
-            "DetectionsFramePanel",
-            "3. Cone Detections & Temporal Tracking (Track IDs + Innovation + Ambiguity)",
-            detections_tex,
-            ImVec2(col_width, row_height)
-        );
-        ImGui::SameLine();
+        // Row 2: 3. Local Tracked Cone Map (left) and 4. Factor-Graph SLAM Global Map & Optimized Trajectory (right).
         draw_local_map_panel(
             "LocalMapPanel",
-            "4. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
+            "3. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
             vision_snapshot.tracks,
             vision_snapshot.associations,
             vision_snapshot.diagnostics,
             calibration,
-            ImVec2(0.0f, row_height)
+            ImVec2(col_width, 0.0f)
         );
-
-        // Row 3 (Full Width): 5. Factor-Graph SLAM Global Map & Optimized Trajectory.
+        ImGui::SameLine();
         draw_global_map_panel(
             "GlobalMapPanel",
-            "5. Factor-Graph SLAM Global Map & Optimized Trajectory (World Frame + Speed-Colored Path)",
+            "4. Factor-Graph SLAM Global Map & Optimized Trajectory",
             slam_snapshot,
             ImVec2(0.0f, 0.0f)
         );
@@ -159,11 +151,9 @@ static void draw_workspace(
 static void shutdown_ui(
     GLFWwindow* window,
     FrameTexture& original_tex,
-    FrameTexture& masked_tex,
     FrameTexture& detections_tex
 ) {
     destroy_frame_texture(original_tex);
-    destroy_frame_texture(masked_tex);
     destroy_frame_texture(detections_tex);
     shutdown_imgui_and_window(window);
 }
@@ -182,7 +172,6 @@ Viewer::~Viewer() {
 
 void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
     if (snapshot.original_bgr.empty() ||
-        snapshot.masked_bgr.empty() ||
         snapshot.detections_bgr.empty()) {
         return;
     }
@@ -220,7 +209,6 @@ void Viewer::stop() {
 
 void Viewer::sync_snapshots(
     FrameTexture& original_tex,
-    FrameTexture& masked_tex,
     FrameTexture& detections_tex,
     std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
     std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
@@ -233,7 +221,6 @@ void Viewer::sync_snapshots(
             !this->latest_vision_snapshot->original_bgr.empty()) {
             active_vision_snapshot = this->latest_vision_snapshot;
             original_tex.sequence = active_vision_snapshot->sequence;
-            masked_tex.sequence = active_vision_snapshot->sequence;
             detections_tex.sequence = active_vision_snapshot->sequence;
             upload_textures = true;
         }
@@ -245,7 +232,6 @@ void Viewer::sync_snapshots(
     if (upload_textures) {
         // Upload BGR pixel data directly to GPU textures after releasing the mutex.
         upload_bgr_to_texture(original_tex, active_vision_snapshot->original_bgr);
-        upload_bgr_to_texture(masked_tex, active_vision_snapshot->masked_bgr);
         upload_bgr_to_texture(detections_tex, active_vision_snapshot->detections_bgr);
     }
 }
@@ -260,7 +246,6 @@ void Viewer::render_loop(std::stop_token stop_token) {
 
     init_imgui(window);
     FrameTexture original_tex = create_frame_texture();
-    FrameTexture masked_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
     std::shared_ptr<const VisionSnapshot> active_vision_snapshot =
         std::make_shared<const VisionSnapshot>();
@@ -272,14 +257,12 @@ void Viewer::render_loop(std::stop_token stop_token) {
         glfwPollEvents();
         this->sync_snapshots(
             original_tex,
-            masked_tex,
             detections_tex,
             active_vision_snapshot,
             active_slam_snapshot
         );
         draw_workspace(
             original_tex,
-            masked_tex,
             detections_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
@@ -295,7 +278,6 @@ void Viewer::render_loop(std::stop_token stop_token) {
     shutdown_ui(
         window,
         original_tex,
-        masked_tex,
         detections_tex
     );
 }

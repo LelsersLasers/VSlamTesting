@@ -17,7 +17,6 @@ struct VisionSnapshot {
     double compute_ms{0.0};
 
     cv::Mat original_bgr{};
-    cv::Mat masked_bgr{};
     cv::Mat detections_bgr{};
 
     std::vector<tracking::ConeTrack> tracks{};

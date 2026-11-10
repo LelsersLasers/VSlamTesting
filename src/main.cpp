@@ -192,7 +192,6 @@ int main(int argc, char** argv) {
                 .frame_index = frame_index,
                 .compute_ms = vision_ms,
                 .original_bgr = frame.clone(),
-                .masked_bgr = std::move(masked_frame),
                 .detections_bgr = std::move(detections_frame),
                 .tracks = std::move(tracking_res.tracks),
                 .associations = std::move(tracking_res.observation_associations),

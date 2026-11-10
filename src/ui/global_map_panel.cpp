@@ -683,13 +683,13 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         odometry::estimator_state_to_label(odom.estimator_state),
         odometry::registration_status_to_label(reg.status)
     );
-    ImGui::SameLine(0.0f, 18.0f);
+    ImGui::SameLine(0.0f, 14.0f);
     ImGui::Text("Speed: %s", speed_str.c_str());
-    ImGui::SameLine(0.0f, 18.0f);
+    ImGui::SameLine(0.0f, 14.0f);
     ImGui::Text("Yaw Rate: %s", yaw_rate_str.c_str());
-    ImGui::SameLine(0.0f, 18.0f);
+
     ImGui::Text(
-        "Pose: (%s%.1fm, %s%.1fm, %+.1f deg) | 1-sig: (%.2fm, %.2fm, %.1f deg)",
+        "Pose: (%s%.1fm, %s%.1fm, %+.1f deg) +/- (%.2fm, %.2fm, %.1f deg) | Inliers: %zu/%zu (RMS %.2fm) | SLAM: %.2f ms",
         approx_prefix,
         pose_x_m,
         approx_prefix,
@@ -697,16 +697,7 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         pose_yaw_deg,
         sig_x_m,
         sig_y_m,
-        sig_yaw_deg
-    );
-    ImGui::SameLine(0.0f, 18.0f);
-    ImGui::Text(
-        "Landmarks: %zuC/%zuT/%zuR (match: %zu, new: %zu) | Inliers: %zu/%zu | RMS: %.2fm | SLAM: %.2f ms",
-        snapshot.map_diagnostics.confirmed_landmarks,
-        snapshot.map_diagnostics.tentative_landmarks,
-        snapshot.map_diagnostics.rejected_landmarks,
-        snapshot.map_diagnostics.matched_count,
-        snapshot.map_diagnostics.new_landmarks_count,
+        sig_yaw_deg,
         reg.inlier_count,
         reg.candidate_count,
         utils::siValue(reg.rms_residual),
@@ -725,7 +716,7 @@ void draw_global_map_panel(
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         const slam::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
         ImGui::Text(
-            "%s — %zu poses | Landmarks: %zuC/%zuT/%zuR | Graph: %zu cone + %zu rel factors (cost %.1f -> %.1f, %u iters, %s)",
+            "%s (%zu poses, %zuC/%zuT/%zuR | %zu+%zu factors, cost %.1f->%.1f, %s)",
             title,
             slam_snapshot.optimized_trajectory.size(),
             slam_snapshot.map_diagnostics.confirmed_landmarks,
@@ -735,12 +726,11 @@ void draw_global_map_panel(
             sdiag.relative_pose_factors,
             sdiag.initial_cost,
             sdiag.final_cost,
-            sdiag.iterations,
             slam::optimization_status_to_label(sdiag.status)
         );
         ImGui::Separator();
 
-        const float footer_height = ImGui::GetTextLineHeightWithSpacing() + 6.0f;
+        const float footer_height = 2.0f * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 map_size(
             avail.x,
