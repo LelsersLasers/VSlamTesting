@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <Eigen/Core>
 
 #include "utils/quantities.hpp"
@@ -92,13 +94,33 @@ struct Pose2d {
     Eigen::Matrix2d& jacobian_pt
 ) noexcept;
 
-// Propagates a $3 \times 3$ pose covariance and $2 \times 2$ local point covariance into a $2 \times 2$ target-frame point covariance:
+// Propagates a $3 \times 3$ world-frame pose covariance and $2 \times 2$ local point covariance into a $2 \times 2$ target-frame point covariance:
 // $$ \Sigma' = J_{\text{pose}}\, \Sigma_{\text{pose}}\, J_{\text{pose}}^\top + J_{\text{pt}}\, \Sigma_{\text{pt}}\, J_{\text{pt}}^\top $$
 [[nodiscard]] utils::Covariance2d propagate_point_covariance(
     const Pose2d& pose,
     const Eigen::Matrix3d& pose_cov,
     const utils::Position2d& local_pt,
     const utils::Covariance2d& local_cov
+) noexcept;
+
+// Rotates a local vehicle-frame $3 \times 3$ pose covariance $(\Delta x_v, \Delta y_v, \Delta\psi)$ into the world frame
+// $(\delta x_w, \delta y_w, \delta\psi_w)$ at world_from_vehicle:
+// $$ J_{\text{rot}} = \begin{bmatrix} R(\psi_w) & \mathbf{0} \\ \mathbf{0}^\top & 1 \end{bmatrix}, \quad \Sigma_w = J_{\text{rot}}\, \Sigma_{\text{local}}\, J_{\text{rot}}^\top $$
+[[nodiscard]] Eigen::Matrix3d rotate_pose_covariance_to_world(
+    const Pose2d& world_from_vehicle,
+    const Eigen::Matrix3d& local_pose_cov
+) noexcept;
+
+// Inverts a $2 \times 2$ symmetric positive-definite matrix with a diagonal regularization floor $\epsilon_{\min}$.
+[[nodiscard]] Eigen::Matrix2d invert_2x2_spd(
+    const Eigen::Matrix2d& mat,
+    double min_diag = 1.0e-6
+) noexcept;
+
+// Computes the 2D Mahalanobis distance $d_M = \sqrt{\mathbf{r}^\top S^{-1} \mathbf{r}}$, or std::nullopt if $S$ is singular.
+[[nodiscard]] std::optional<double> mahalanobis_distance_2d(
+    const Eigen::Vector2d& residual_m,
+    const Eigen::Matrix2d& cov_m2
 ) noexcept;
 
 // Explicit 3D rigid transform $T_{\text{veh}\leftarrow\text{cam}} \in \text{SE}(3)$ between the OpenCV optical

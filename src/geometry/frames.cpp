@@ -1,5 +1,6 @@
 #include "geometry/frames.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -190,6 +191,55 @@ utils::Covariance2d propagate_point_covariance(
         j_pt * local_cov_m2 * j_pt.transpose()
     ).eval();
     return utils::cov2d(total_cov_m2);
+}
+
+Eigen::Matrix3d rotate_pose_covariance_to_world(
+    const Pose2d& world_from_vehicle,
+    const Eigen::Matrix3d& local_pose_cov
+) noexcept {
+    Eigen::Matrix3d j_rot = Eigen::Matrix3d::Identity();
+    j_rot.topLeftCorner<2, 2>() = world_from_vehicle.rotation_matrix();
+    return (j_rot * local_pose_cov * j_rot.transpose()).eval();
+}
+
+Eigen::Matrix2d invert_2x2_spd(
+    const Eigen::Matrix2d& mat,
+    double min_diag
+) noexcept {
+    Eigen::Matrix2d reg = 0.5 * (mat + mat.transpose());
+    reg(0, 0) = std::max(reg(0, 0), min_diag);
+    reg(1, 1) = std::max(reg(1, 1), min_diag);
+
+    const double det = reg(0, 0) * reg(1, 1) - reg(0, 1) * reg(1, 0);
+    if (det <= 1.0e-12) {
+        return (1.0 / min_diag) * Eigen::Matrix2d::Identity();
+    }
+
+    Eigen::Matrix2d inv;
+    inv(0, 0) =  reg(1, 1) / det;
+    inv(1, 1) =  reg(0, 0) / det;
+    inv(0, 1) = -reg(0, 1) / det;
+    inv(1, 0) = -reg(1, 0) / det;
+    return inv;
+}
+
+std::optional<double> mahalanobis_distance_2d(
+    const Eigen::Vector2d& residual_m,
+    const Eigen::Matrix2d& cov_m2
+) noexcept {
+    const double det = cov_m2(0, 0) * cov_m2(1, 1) - cov_m2(0, 1) * cov_m2(1, 0);
+    if (det <= 1.0e-12 || cov_m2(0, 0) <= 0.0 || cov_m2(1, 1) <= 0.0) {
+        return std::nullopt;
+    }
+
+    Eigen::Matrix2d cov_inv;
+    cov_inv(0, 0) =  cov_m2(1, 1) / det;
+    cov_inv(1, 1) =  cov_m2(0, 0) / det;
+    cov_inv(0, 1) = -cov_m2(0, 1) / det;
+    cov_inv(1, 0) = -cov_m2(1, 0) / det;
+
+    const double d2 = residual_m.transpose() * cov_inv * residual_m;
+    return std::sqrt(std::max(0.0, d2));
 }
 
 CameraToVehicleTransform::CameraToVehicleTransform(

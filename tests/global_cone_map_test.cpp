@@ -211,6 +211,51 @@ void test_point_transform_and_covariance_propagation_jacobians() {
         utils::siValue(propagated_world_cov).trace() >
         utils::siValue(obs_only_world_cov).trace() + 0.15
     );
+
+    // Verify rotate_pose_covariance_to_world rotates both translation and translation-yaw cross-covariances.
+    const geometry::Pose2d pose_90{
+        .translation = utils::pos2d(1.0, 2.0),
+        .yaw = utils::degAngle(90.0)
+    };
+    Eigen::Matrix3d local_step_cov = Eigen::Matrix3d::Zero();
+    local_step_cov(0, 0) = 0.04;
+    local_step_cov(1, 1) = 0.01;
+    local_step_cov(0, 2) = 0.005;
+    local_step_cov(2, 0) = 0.005;
+    local_step_cov(2, 2) = 0.002;
+    const Eigen::Matrix3d world_step_cov =
+        geometry::rotate_pose_covariance_to_world(pose_90, local_step_cov);
+    EXPECT_TRUE(std::abs(world_step_cov(0, 0) - 0.01) < 1.0e-12);
+    EXPECT_TRUE(std::abs(world_step_cov(1, 1) - 0.04) < 1.0e-12);
+    EXPECT_TRUE(std::abs(world_step_cov(1, 2) - 0.005) < 1.0e-12);
+    EXPECT_TRUE(std::abs(world_step_cov(2, 1) - 0.005) < 1.0e-12);
+
+    // Verify invert_2x2_spd, mahalanobis_distance_2d, and merge_color_evidence.
+    const Eigen::Matrix2d inv_obs = geometry::invert_2x2_spd(obs_cov_m2);
+    EXPECT_TRUE((obs_cov_m2 * inv_obs - Eigen::Matrix2d::Identity()).norm() < 1.0e-9);
+    const std::optional<double> d_maha =
+        geometry::mahalanobis_distance_2d(Eigen::Vector2d(0.3, 0.0), obs_cov_m2);
+    EXPECT_TRUE(d_maha.has_value() && *d_maha > 0.9);
+    EXPECT_TRUE(
+        !geometry::mahalanobis_distance_2d(
+            Eigen::Vector2d(1.0, 0.0),
+            Eigen::Matrix2d::Zero()
+        ).has_value()
+    );
+
+    const perception::ColorEstimate merged_color = perception::merge_color_evidence(
+        {1.2, 0.2, 0.0, 0.0},
+        {0.5, 2.4, 0.0, 0.0}
+    );
+    EXPECT_TRUE(merged_color.dominant_color == perception::ConeColor::Yellow);
+    EXPECT_TRUE(
+        !perception::compute_color_match_penalty(
+            perception::ConeColor::Blue,
+            true,
+            perception::ConeColor::Yellow,
+            0.9f
+        ).has_value()
+    );
 }
 
 void test_landmark_initialization_and_separate_track_landmark_ids() {

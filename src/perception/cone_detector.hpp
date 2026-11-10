@@ -34,12 +34,38 @@ struct ColorEstimate {
     return color == ConeColor::Orange || color == ConeColor::BigOrange;
 }
 
+// Tunable penalties and thresholds for cone color compatibility in data association.
+struct ColorMatchConfig {
+    double unknown_color_penalty{0.35};
+    double orange_variant_penalty{0.20};
+    double low_confidence_color_mismatch_penalty{2.0};
+    float confident_color_threshold{0.50f};
+    double min_color_evidence_weight{0.10};
+};
+
+// Computes additive cost penalty for color compatibility between a reference track/landmark and an observation,
+// or std::nullopt when colors conflict with high confidence.
+[[nodiscard]] std::optional<double> compute_color_match_penalty(
+    ConeColor reference_color,
+    bool reference_is_confirmed,
+    ConeColor obs_color,
+    float obs_confidence,
+    const ColorMatchConfig& config = {}
+) noexcept;
+
 // Accumulates confidence-weighted color evidence and resolves the dominant ConeColor.
 [[nodiscard]] ColorEstimate accumulate_color_evidence(
     ColorEvidence evidence,
     ConeColor current_color,
     ConeColor obs_color,
     double weight
+) noexcept;
+
+// Sums two ColorEvidence histograms and resolves the dominant ConeColor.
+[[nodiscard]] ColorEstimate merge_color_evidence(
+    const ColorEvidence& lhs,
+    const ColorEvidence& rhs,
+    ConeColor fallback_color = ConeColor::Unknown
 ) noexcept;
 
 // 8-bit RGB color triplet shared by OpenCV and ImGui rendering.
