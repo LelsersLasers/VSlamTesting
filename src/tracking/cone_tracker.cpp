@@ -179,9 +179,9 @@ struct AssociationClassification {
 
     predicted.state_covariance =
         (f_mat * track.state_covariance * f_mat.transpose() + q_mat).eval();
-    predicted.position = utils::pos2d(pred_pos_m.x(), pred_pos_m.y());
+    predicted.position = utils::pos2d(pred_pos_m);
     predicted.predicted_position = predicted.position;
-    predicted.velocity = utils::vel2d(pred_vel_mps.x(), pred_vel_mps.y());
+    predicted.velocity = utils::vel2d(pred_vel_mps);
     return predicted;
 }
 
@@ -626,7 +626,7 @@ struct AssociationClassification {
     }
     if (count > 0) {
         const Eigen::Vector2d mean_vel = vel_sum / static_cast<double>(count);
-        return utils::vel2d(mean_vel.x(), mean_vel.y());
+        return utils::vel2d(mean_vel);
     }
     // In vehicle coordinates, forward car motion makes static cones move along $-X_v$.
     return utils::vel2d(-utils::siValue(config.default_ego_forward_speed), 0.0);

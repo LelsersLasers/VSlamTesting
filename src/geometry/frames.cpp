@@ -64,7 +64,7 @@ Pose2d Pose2d::inverse() const noexcept {
     const Eigen::Matrix2d r_mat = this->rotation_matrix();
     const Eigen::Vector2d t_inv = -r_mat.transpose() * utils::siValue(this->translation);
     return Pose2d{
-        .translation = utils::pos2d(t_inv.x(), t_inv.y()),
+        .translation = utils::pos2d(t_inv),
         .yaw = wrap_angle(-this->yaw)
     };
 }
@@ -74,7 +74,7 @@ Pose2d Pose2d::compose(const Pose2d& rhs) const noexcept {
         this->rotation_matrix() * utils::siValue(rhs.translation) +
         utils::siValue(this->translation);
     return Pose2d{
-        .translation = utils::pos2d(t_composed.x(), t_composed.y()),
+        .translation = utils::pos2d(t_composed),
         .yaw = wrap_angle(this->yaw + rhs.yaw)
     };
 }
@@ -89,7 +89,7 @@ utils::Position2d Pose2d::transform_point(
     const Eigen::Vector2d pt_m =
         this->rotation_matrix() * utils::siValue(local_pt) +
         utils::siValue(this->translation);
-    return utils::pos2d(pt_m.x(), pt_m.y());
+    return utils::pos2d(pt_m);
 }
 
 utils::Position2d Pose2d::inverse_transform_point(
@@ -98,7 +98,7 @@ utils::Position2d Pose2d::inverse_transform_point(
     const Eigen::Vector2d diff_m =
         utils::siValue(target_pt) - utils::siValue(this->translation);
     const Eigen::Vector2d local_m = this->rotation_matrix().transpose() * diff_m;
-    return utils::pos2d(local_m.x(), local_m.y());
+    return utils::pos2d(local_m);
 }
 
 utils::Covariance2d Pose2d::transform_covariance(
@@ -113,7 +113,7 @@ utils::Covariance2d Pose2d::transform_covariance(
 Pose2d Pose2d::plus(const Eigen::Vector3d& delta) const noexcept {
     const Eigen::Vector2d t_m = utils::siValue(this->translation) + delta.head<2>();
     return Pose2d{
-        .translation = utils::pos2d(t_m.x(), t_m.y()),
+        .translation = utils::pos2d(t_m),
         .yaw = wrap_angle(this->yaw + utils::angle(delta.z()))
     };
 }
@@ -169,7 +169,7 @@ utils::Position3d CameraToVehicleTransform::camera_to_vehicle_point(
     const Eigen::Vector3d pt_veh_m =
         this->r_veh_from_cam * utils::siValue(point_cam) +
         utils::siValue(this->mount_pos_veh);
-    return utils::pos3d(pt_veh_m.x(), pt_veh_m.y(), pt_veh_m.z());
+    return utils::pos3d(pt_veh_m);
 }
 
 utils::Position3d CameraToVehicleTransform::vehicle_to_camera_point(
@@ -178,7 +178,7 @@ utils::Position3d CameraToVehicleTransform::vehicle_to_camera_point(
     const Eigen::Vector3d diff_m =
         utils::siValue(point_veh) - utils::siValue(this->mount_pos_veh);
     const Eigen::Vector3d pt_cam_m = this->r_veh_from_cam.transpose() * diff_m;
-    return utils::pos3d(pt_cam_m.x(), pt_cam_m.y(), pt_cam_m.z());
+    return utils::pos3d(pt_cam_m);
 }
 
 Eigen::Vector3d CameraToVehicleTransform::camera_to_vehicle_ray(

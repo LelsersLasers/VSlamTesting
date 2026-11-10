@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <iterator>
 
@@ -85,6 +86,7 @@ template <mp_units::Quantity Q>
 
 // Constructs a 2D Eigen vector quantity from two scalar quantities in the unit of x_val.
 template <mp_units::Quantity S, mp_units::Quantity T>
+    requires std::convertible_to<T, S>
 [[nodiscard]] auto vector2(const S& x_val, const T& y_val) {
     return Eigen::Vector2d{
         x_val.numerical_value_in(S::unit),

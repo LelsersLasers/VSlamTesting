@@ -230,7 +230,7 @@ void draw_world_covariance_ellipse(
         const Eigen::Vector2d pt_m =
             center_m + std::cos(angle_rad) * axis_0_m + std::sin(angle_rad) * axis_1_m;
         pts[static_cast<size_t>(i)] =
-            world_to_screen(tf, utils::pos2d(pt_m.x(), pt_m.y()));
+            world_to_screen(tf, utils::pos2d(pt_m));
     }
 
     draw_list->AddConvexPolyFilled(
@@ -450,7 +450,7 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         yaw_rate_str = std::format(
             "{:+.2f} rad/s ({:+.1f} deg/s, +/-{:.2f})",
             utils::siValue(*odom.smoothed_yaw_rate),
-            utils::degValue(odom.smoothed_yaw_rate->numerical_value_in(mp_units::si::radian / mp_units::si::second) * mp_units::si::radian),
+            utils::degPerSecValue(*odom.smoothed_yaw_rate),
             utils::siValue(odom.yaw_rate_sigma)
         );
     }

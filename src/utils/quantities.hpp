@@ -66,4 +66,10 @@ template <mp_units::Quantity Q>
     return q.numerical_value_in(mp_units::si::degree);
 }
 
+// Extracts an angular speed quantity's numerical value in degrees per second ($\omega_{\text{deg/s}} = \omega_{\text{rad/s}} \frac{180}{\pi}$).
+template <mp_units::Quantity Q>
+[[nodiscard]] constexpr double degPerSecValue(const Q& q) {
+    return q.numerical_value_in(mp_units::si::degree / mp_units::si::second);
+}
+
 } // namespace utils

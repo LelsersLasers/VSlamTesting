@@ -189,7 +189,7 @@ static void draw_tracked_cone(
             center_m + std::cos(angle_rad) * axis_0_m + std::sin(angle_rad) * axis_1_m;
         ellipse_pts[static_cast<size_t>(i)] = world_to_screen(
             tf,
-            utils::pos2d(pt_m.x(), pt_m.y())
+            utils::pos2d(pt_m)
         );
     }
 

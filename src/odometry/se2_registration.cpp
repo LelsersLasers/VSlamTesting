@@ -421,7 +421,7 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
     const Eigen::Vector2d delta_t = mean_q - r_mat * mean_p;
 
     return geometry::Pose2d{
-        .translation = utils::pos2d(delta_t.x(), delta_t.y()),
+        .translation = utils::pos2d(delta_t),
         .yaw = geometry::wrap_angle(utils::angle(delta_yaw_rad))
     };
 }
