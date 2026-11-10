@@ -451,6 +451,35 @@ void test_degeneracy_and_observability_policies() {
             );
             EXPECT_TRUE(!ores.smoothed_speed.has_value());
             EXPECT_TRUE(!ores.smoothed_yaw_rate.has_value());
+            EXPECT_TRUE(
+                utils::siValue(odom.trajectory().back().smoothed_speed) == 0.0
+            );
+        }
+    }
+
+    // Feed 2 new frames with fresh cone matches after LOST and verify clean recovery to TRACKING.
+    for (int32_t f = 0; f < 2; ++f) {
+        const double x0 = 9.0 - 0.20 * static_cast<double>(f);
+        const double x1 = 14.0 - 0.20 * static_cast<double>(f);
+        const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
+        const tracking::TrackingResult tr = tracker.update(
+            {
+                make_obs(1, utils::pos2d(x0,  1.7), cov, perception::ConeColor::Blue),
+                make_obs(2, utils::pos2d(x0, -1.7), cov, perception::ConeColor::Yellow),
+                make_obs(3, utils::pos2d(x1,  1.7), cov, perception::ConeColor::Blue),
+                make_obs(4, utils::pos2d(x1, -1.7), cov, perception::ConeColor::Yellow)
+            },
+            dt
+        );
+        const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
+        if (f == 1) {
+            EXPECT_TRUE(ores.estimator_state == odometry::EstimatorState::Tracking);
+            EXPECT_TRUE(ores.smoothed_speed.has_value());
+            if (ores.smoothed_speed.has_value()) {
+                EXPECT_TRUE(
+                    std::abs(utils::siValue(*ores.smoothed_speed) - 4.8) < 0.25
+                );
+            }
         }
     }
 }

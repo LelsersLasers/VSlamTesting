@@ -14,7 +14,7 @@ namespace {
     utils::Duration dt
 ) noexcept {
     const double dx_m = utils::siValue(relative_pose.x());
-    const double sign = (dx_m >= -0.05) ? 1.0 : -1.0;
+    const double sign = (dx_m >= 0.0) ? 1.0 : -1.0;
     return sign * (utils::norm(relative_pose.translation) / dt);
 }
 
@@ -46,10 +46,9 @@ namespace {
         state == EstimatorState::Lost) {
         return ScaleObservability::Unavailable;
     }
-    if (calibration.metric_scale_verified && state == EstimatorState::Tracking) {
-        return ScaleObservability::Calibrated;
-    }
-    return ScaleObservability::Approximate;
+    return calibration.metric_scale_verified
+        ? ScaleObservability::Calibrated
+        : ScaleObservability::Approximate;
 }
 
 } // namespace
@@ -236,30 +235,43 @@ OdometryResult MonocularOdometry::update(
 
         const double sigma_x_m = std::sqrt(std::max(0.0, step_cov(0, 0)));
         const double sigma_psi_rad = std::sqrt(std::max(0.0, step_cov(2, 2)));
-        this->latest_speed_sigma = utils::length(sigma_x_m) / step_dt;
-        this->latest_yaw_rate_sigma = utils::angle(sigma_psi_rad) / step_dt;
+        const utils::Speed step_speed_sigma = utils::length(sigma_x_m) / step_dt;
+        const utils::AngularSpeed step_yaw_rate_sigma =
+            utils::angle(sigma_psi_rad) / step_dt;
 
         // Apply exponential moving average filter with quality weighting:
         // $$ \alpha = q \cdot \frac{\Delta t}{\tau + \Delta t}, \quad \hat{v}_k = (1 - \alpha)\hat{v}_{k-1} + \alpha v_k $$
         const double quality_weight = (reg_res.status == RegistrationStatus::Success)
             ? 1.0
             : this->config.weak_geometry_smoothing_factor;
-        const double alpha_v =
+        const double alpha_v = std::clamp(
             quality_weight *
-            (clamped_dt_s / (utils::siValue(this->config.speed_smoothing_tau) + clamped_dt_s));
-        const double alpha_w =
+                (clamped_dt_s / (utils::siValue(this->config.speed_smoothing_tau) + clamped_dt_s)),
+            1.0e-3,
+            1.0
+        );
+        const double alpha_w = std::clamp(
             quality_weight *
-            (clamped_dt_s / (utils::siValue(this->config.yaw_rate_smoothing_tau) + clamped_dt_s));
+                (clamped_dt_s / (utils::siValue(this->config.yaw_rate_smoothing_tau) + clamped_dt_s)),
+            1.0e-3,
+            1.0
+        );
 
         if (!this->velocity_filter_initialized) {
             this->filtered_speed = inst_speed;
             this->filtered_yaw_rate = inst_yaw_rate;
+            this->latest_speed_sigma = step_speed_sigma;
+            this->latest_yaw_rate_sigma = step_yaw_rate_sigma;
             this->velocity_filter_initialized = true;
         } else {
             this->filtered_speed =
                 (1.0 - alpha_v) * this->filtered_speed + alpha_v * inst_speed;
             this->filtered_yaw_rate =
                 (1.0 - alpha_w) * this->filtered_yaw_rate + alpha_w * inst_yaw_rate;
+            this->latest_speed_sigma =
+                std::sqrt(alpha_v / (2.0 - alpha_v)) * step_speed_sigma;
+            this->latest_yaw_rate_sigma =
+                std::sqrt(alpha_w / (2.0 - alpha_w)) * step_yaw_rate_sigma;
         }
     } else if (!this->has_received_valid_update) {
         // Still waiting for the first valid registration since initialization/reset.
@@ -274,12 +286,14 @@ OdometryResult MonocularOdometry::update(
             this->filtered_yaw_rate =
                 this->config.coasting_velocity_damping * this->filtered_yaw_rate;
 
+            const utils::Length dx_coast = this->filtered_speed * step_dt;
+            const utils::Angle dpsi_coast =
+                geometry::wrap_angle(this->filtered_yaw_rate * step_dt);
+            const utils::Length dy_coast =
+                0.5 * utils::siValue(dpsi_coast) * dx_coast;
             step_motion = geometry::Pose2d{
-                .translation = utils::vector2(
-                    this->filtered_speed * step_dt,
-                    utils::length(0.0)
-                ),
-                .yaw = geometry::wrap_angle(this->filtered_yaw_rate * step_dt)
+                .translation = utils::vector2(dx_coast, dy_coast),
+                .yaw = dpsi_coast
             };
             step_cov = build_coasting_covariance(this->consecutive_failures, this->config);
             next_world_pose = prev_node.world_from_vehicle.compose(step_motion);
@@ -298,8 +312,13 @@ OdometryResult MonocularOdometry::update(
             this->latest_yaw_rate_sigma =
                 utils::angle(std::sqrt(step_cov(2, 2))) / step_dt;
         } else {
-            // Prolonged tracking loss: freeze pose and mark motion unobservable.
+            // Prolonged tracking loss: freeze pose, reset velocity filter, and mark motion unobservable.
             this->current_state = EstimatorState::Lost;
+            this->velocity_filter_initialized = false;
+            this->filtered_speed = utils::speed(0.0);
+            this->filtered_yaw_rate = utils::angularSpeed(0.0);
+            this->latest_speed_sigma = utils::speed(0.0);
+            this->latest_yaw_rate_sigma = utils::angularSpeed(0.0);
             step_cov = build_coasting_covariance(this->consecutive_failures, this->config);
             next_world_cov = prev_node.pose_covariance + step_cov;
         }
