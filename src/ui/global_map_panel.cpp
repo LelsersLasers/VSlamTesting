@@ -46,7 +46,7 @@ struct WorldViewportTransform {
 
     expand_bounds(snapshot.odometry.trajectory_min);
     expand_bounds(snapshot.odometry.trajectory_max);
-    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
+    for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.is_active()) {
             expand_bounds(lm.position);
         }
@@ -222,8 +222,174 @@ void draw_world_cones(
     }
 }
 
-// Draws persistent global landmarks (Confirmed, Tentative, Rejected) with their fused marginal
-// covariance ellipses, single-observation covariance comparison for active matches, and status labels.
+// Renders a single Rejected landmark with a muted red 'X' marker and optional recent-rejection ellipse/label.
+void draw_rejected_landmark(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const UiLandmark& lm,
+    uint64_t current_frame
+) {
+    constexpr uint64_t recent_rejection_display_frames = 30;
+    const bool recently_rejected =
+        (current_frame <= lm.last_observed_frame + recent_rejection_display_frames);
+    if (recently_rejected) {
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.marginal_covariance),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            IM_COL32(175, 75, 75, 14),
+            IM_COL32(205, 95, 95, 65),
+            1.0f
+        );
+    }
+
+    const ImVec2 pt_px = viewport.to_screen(lm.position);
+    constexpr float cross_r = 3.2f;
+    const ImU32 rej_col = recently_rejected
+        ? IM_COL32(225, 95, 95, 185)
+        : IM_COL32(195, 85, 85, 120);
+    draw_list->AddLine(
+        ImVec2(pt_px.x - cross_r, pt_px.y - cross_r),
+        ImVec2(pt_px.x + cross_r, pt_px.y + cross_r),
+        rej_col,
+        1.4f
+    );
+    draw_list->AddLine(
+        ImVec2(pt_px.x - cross_r, pt_px.y + cross_r),
+        ImVec2(pt_px.x + cross_r, pt_px.y - cross_r),
+        rej_col,
+        1.4f
+    );
+
+    if (recently_rejected) {
+        const std::string label = std::format("L#{} [REJ]", lm.id);
+        draw_list->AddText(
+            ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
+            IM_COL32(215, 115, 115, 165),
+            label.c_str()
+        );
+    }
+}
+
+// Renders a single Tentative landmark with a hollow ring, marginal covariance ellipse, and 'L#<id>?' label.
+void draw_tentative_landmark(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const UiLandmark& lm,
+    ImVec2 vehicle_px,
+    uint64_t current_frame
+) {
+    const ImVec2 pt_px = viewport.to_screen(lm.position);
+    if (lm.last_observed_frame == current_frame) {
+        draw_list->AddLine(
+            vehicle_px,
+            pt_px,
+            cone_color_to_imgui(lm.color, 55),
+            1.0f
+        );
+    }
+
+    draw_covariance_ellipse(
+        draw_list,
+        viewport,
+        lm.position,
+        utils::siValue(lm.marginal_covariance),
+        GLOBAL_MAP_ELLIPSE_SIGMA,
+        cone_color_to_imgui(lm.color, 26),
+        cone_color_to_imgui(lm.color, 155),
+        1.2f
+    );
+
+    draw_list->AddCircle(
+        pt_px,
+        4.6f,
+        cone_color_to_imgui(lm.color, 235),
+        16,
+        1.8f
+    );
+    draw_list->AddCircleFilled(
+        pt_px,
+        1.8f,
+        cone_color_to_imgui(lm.color, 220),
+        10
+    );
+
+    const std::string label =
+        std::format("L#{}? ({})", lm.id, lm.observation_count);
+    draw_list->AddText(
+        ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
+        IM_COL32(235, 215, 155, 215),
+        label.c_str()
+    );
+}
+
+// Renders a single Confirmed landmark with a solid marker, white ring, marginal covariance ellipse,
+// and faint single-observation covariance ellipse when actively observed in the current frame.
+void draw_confirmed_landmark(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const UiLandmark& lm,
+    ImVec2 vehicle_px,
+    uint64_t current_frame
+) {
+    const bool observed_now = (lm.last_observed_frame == current_frame);
+    const ImVec2 pt_px = viewport.to_screen(lm.position);
+
+    if (observed_now) {
+        draw_list->AddLine(
+            vehicle_px,
+            pt_px,
+            cone_color_to_imgui(lm.color, 75),
+            1.1f
+        );
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.latest_observation_covariance),
+            GLOBAL_MAP_ELLIPSE_SIGMA,
+            IM_COL32(0, 0, 0, 0),
+            cone_color_to_imgui(lm.color, 75),
+            0.9f
+        );
+    }
+
+    draw_covariance_ellipse(
+        draw_list,
+        viewport,
+        lm.position,
+        utils::siValue(lm.marginal_covariance),
+        GLOBAL_MAP_ELLIPSE_SIGMA,
+        cone_color_to_imgui(lm.color, 48),
+        cone_color_to_imgui(lm.color, 225),
+        1.6f
+    );
+
+    draw_list->AddCircleFilled(
+        pt_px,
+        4.8f,
+        cone_color_to_imgui(lm.color, 250),
+        16
+    );
+    draw_list->AddCircle(
+        pt_px,
+        5.5f,
+        IM_COL32(245, 250, 255, observed_now ? 235 : 175),
+        16,
+        1.2f
+    );
+
+    const std::string label = std::format("L#{}", lm.id);
+    draw_list->AddText(
+        ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
+        IM_COL32(235, 242, 252, 235),
+        label.c_str()
+    );
+}
+
+// Draws persistent global landmarks layered by status (Rejected -> Tentative -> Confirmed).
 void draw_persistent_landmarks(
     ImDrawList* draw_list,
     const MapViewport& viewport,
@@ -237,169 +403,20 @@ void draw_persistent_landmarks(
     const ImVec2 vehicle_px =
         viewport.to_screen(snapshot.odometry.current_pose.translation);
 
-    // Pass 1: Render Rejected landmarks underneath with a muted red 'X' marker, showing the
-    // covariance ellipse and '[REJ]' label only while recently rejected to avoid full-lap clutter.
-    constexpr uint64_t recent_rejection_display_frames = 30;
-    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
-        if (lm.status != mapping::LandmarkStatus::Rejected) {
-            continue;
-        }
-
-        const bool recently_rejected =
-            (snapshot.frame_index <=
-             lm.last_observed_frame + recent_rejection_display_frames);
-        if (recently_rejected) {
-            draw_covariance_ellipse(
-                draw_list,
-                viewport,
-                lm.position,
-                utils::siValue(lm.marginal_covariance),
-                GLOBAL_MAP_ELLIPSE_SIGMA,
-                IM_COL32(175, 75, 75, 14),
-                IM_COL32(205, 95, 95, 65),
-                1.0f
-            );
-        }
-
-        const ImVec2 pt_px = viewport.to_screen(lm.position);
-        constexpr float cross_r = 3.2f;
-        const ImU32 rej_col = recently_rejected
-            ? IM_COL32(225, 95, 95, 185)
-            : IM_COL32(195, 85, 85, 120);
-        draw_list->AddLine(
-            ImVec2(pt_px.x - cross_r, pt_px.y - cross_r),
-            ImVec2(pt_px.x + cross_r, pt_px.y + cross_r),
-            rej_col,
-            1.4f
-        );
-        draw_list->AddLine(
-            ImVec2(pt_px.x - cross_r, pt_px.y + cross_r),
-            ImVec2(pt_px.x + cross_r, pt_px.y - cross_r),
-            rej_col,
-            1.4f
-        );
-
-        if (recently_rejected) {
-            const std::string label = std::format("L#{} [REJ]", lm.id.value);
-            draw_list->AddText(
-                ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
-                IM_COL32(215, 115, 115, 165),
-                label.c_str()
-            );
+    for (const UiLandmark& lm : snapshot.landmarks) {
+        if (lm.status == mapping::LandmarkStatus::Rejected) {
+            draw_rejected_landmark(draw_list, viewport, lm, snapshot.frame_index);
         }
     }
-
-    // Pass 2: Render Tentative landmarks with hollow rings, marginal covariance ellipses, and 'L#<id>?' labels.
-    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
-        if (lm.status != mapping::LandmarkStatus::Tentative) {
-            continue;
+    for (const UiLandmark& lm : snapshot.landmarks) {
+        if (lm.status == mapping::LandmarkStatus::Tentative) {
+            draw_tentative_landmark(draw_list, viewport, lm, vehicle_px, snapshot.frame_index);
         }
-
-        const bool observed_now = (lm.last_observed_frame == snapshot.frame_index);
-        if (observed_now) {
-            draw_list->AddLine(
-                vehicle_px,
-                viewport.to_screen(lm.position),
-                cone_color_to_imgui(lm.color, 55),
-                1.0f
-            );
-        }
-
-        draw_covariance_ellipse(
-            draw_list,
-            viewport,
-            lm.position,
-            utils::siValue(lm.marginal_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
-            cone_color_to_imgui(lm.color, 26),
-            cone_color_to_imgui(lm.color, 155),
-            1.2f
-        );
-
-        const ImVec2 pt_px = viewport.to_screen(lm.position);
-        draw_list->AddCircle(
-            pt_px,
-            4.6f,
-            cone_color_to_imgui(lm.color, 235),
-            16,
-            1.8f
-        );
-        draw_list->AddCircleFilled(
-            pt_px,
-            1.8f,
-            cone_color_to_imgui(lm.color, 220),
-            10
-        );
-
-        const std::string label =
-            std::format("L#{}? ({})", lm.id.value, lm.observation_count);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
-            IM_COL32(235, 215, 155, 215),
-            label.c_str()
-        );
     }
-
-    // Pass 3: Render Confirmed landmarks with solid markers, white rings, marginal covariance ellipses,
-    // and faint single-observation covariance ellipses when actively observed in the current frame.
-    for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
-        if (lm.status != mapping::LandmarkStatus::Confirmed) {
-            continue;
+    for (const UiLandmark& lm : snapshot.landmarks) {
+        if (lm.status == mapping::LandmarkStatus::Confirmed) {
+            draw_confirmed_landmark(draw_list, viewport, lm, vehicle_px, snapshot.frame_index);
         }
-
-        const bool observed_now = (lm.last_observed_frame == snapshot.frame_index);
-        const ImVec2 pt_px = viewport.to_screen(lm.position);
-
-        if (observed_now) {
-            draw_list->AddLine(
-                vehicle_px,
-                pt_px,
-                cone_color_to_imgui(lm.color, 75),
-                1.1f
-            );
-            draw_covariance_ellipse(
-                draw_list,
-                viewport,
-                lm.position,
-                utils::siValue(lm.latest_observation_covariance),
-                GLOBAL_MAP_ELLIPSE_SIGMA,
-                IM_COL32(0, 0, 0, 0),
-                cone_color_to_imgui(lm.color, 75),
-                0.9f
-            );
-        }
-
-        draw_covariance_ellipse(
-            draw_list,
-            viewport,
-            lm.position,
-            utils::siValue(lm.marginal_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
-            cone_color_to_imgui(lm.color, 48),
-            cone_color_to_imgui(lm.color, 225),
-            1.6f
-        );
-
-        draw_list->AddCircleFilled(
-            pt_px,
-            4.8f,
-            cone_color_to_imgui(lm.color, 250),
-            16
-        );
-        draw_list->AddCircle(
-            pt_px,
-            5.5f,
-            IM_COL32(245, 250, 255, observed_now ? 235 : 175),
-            16,
-            1.2f
-        );
-
-        const std::string label = std::format("L#{}", lm.id.value);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
-            IM_COL32(235, 242, 252, 235),
-            label.c_str()
-        );
     }
 }
 

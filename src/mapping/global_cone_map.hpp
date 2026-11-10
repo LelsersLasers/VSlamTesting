@@ -157,8 +157,6 @@ struct GlobalMapResult {
     std::vector<GlobalLandmark> landmarks{};
     std::vector<FrameLandmarkAssociation> associations{};
     GlobalMapDiagnostics diagnostics{};
-    utils::Position2d map_min{utils::pos2d(0.0, 0.0)};
-    utils::Position2d map_max{utils::pos2d(0.0, 0.0)};
 };
 
 // Maps a LandmarkStatus enum value to a short human-readable string label.

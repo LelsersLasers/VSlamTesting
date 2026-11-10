@@ -888,19 +888,11 @@ void deduplicate_converged_landmarks(
     return associations;
 }
 
-// Tallies final status counts and active world coordinate bounds across all stored landmarks.
-void finalize_diagnostics_and_bounds(
+// Tallies final status counts across all stored landmarks.
+void tally_landmark_status_counts(
     const std::vector<GlobalLandmark>& landmarks,
-    GlobalMapDiagnostics& diag,
-    utils::Position2d& map_min,
-    utils::Position2d& map_max
+    GlobalMapDiagnostics& diag
 ) noexcept {
-    bool bounds_initialized = false;
-    double min_x = 0.0;
-    double max_x = 0.0;
-    double min_y = 0.0;
-    double max_y = 0.0;
-
     for (const GlobalLandmark& lm : landmarks) {
         if (lm.status == LandmarkStatus::Confirmed) {
             ++diag.confirmed_landmarks;
@@ -909,27 +901,7 @@ void finalize_diagnostics_and_bounds(
         } else {
             ++diag.rejected_landmarks;
         }
-
-        if (lm.is_active()) {
-            const double x = utils::siValue(utils::x(lm.position));
-            const double y = utils::siValue(utils::y(lm.position));
-            if (!bounds_initialized) {
-                min_x = x;
-                max_x = x;
-                min_y = y;
-                max_y = y;
-                bounds_initialized = true;
-            } else {
-                min_x = std::min(min_x, x);
-                max_x = std::max(max_x, x);
-                min_y = std::min(min_y, y);
-                max_y = std::max(max_y, y);
-            }
-        }
     }
-
-    map_min = utils::pos2d(min_x, min_y);
-    map_max = utils::pos2d(max_x, max_y);
 }
 
 } // namespace
@@ -1052,15 +1024,11 @@ GlobalMapResult GlobalConeMap::update(
             });
         }
 
-        utils::Position2d map_min{utils::pos2d(0.0, 0.0)};
-        utils::Position2d map_max{utils::pos2d(0.0, 0.0)};
-        finalize_diagnostics_and_bounds(this->stored_landmarks, diag, map_min, map_max);
+        tally_landmark_status_counts(this->stored_landmarks, diag);
         return GlobalMapResult{
             .landmarks = this->stored_landmarks,
             .associations = std::move(skipped),
-            .diagnostics = diag,
-            .map_min = map_min,
-            .map_max = map_max
+            .diagnostics = diag
         };
     }
 
@@ -1118,16 +1086,12 @@ GlobalMapResult GlobalConeMap::update(
         );
     }
 
-    utils::Position2d map_min{utils::pos2d(0.0, 0.0)};
-    utils::Position2d map_max{utils::pos2d(0.0, 0.0)};
-    finalize_diagnostics_and_bounds(this->stored_landmarks, diag, map_min, map_max);
+    tally_landmark_status_counts(this->stored_landmarks, diag);
 
     return GlobalMapResult{
         .landmarks = this->stored_landmarks,
         .associations = std::move(associations),
-        .diagnostics = diag,
-        .map_min = map_min,
-        .map_max = map_max
+        .diagnostics = diag
     };
 }
 

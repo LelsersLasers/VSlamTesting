@@ -26,6 +26,22 @@ struct WorldProjectedCone {
     bool is_registration_inlier{false};
 };
 
+// Lightweight, heap-free landmark display state published to the UI render thread without copying observation histories.
+struct UiLandmark {
+    utils::LandmarkId id{};
+    mapping::LandmarkStatus status{mapping::LandmarkStatus::Tentative};
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d marginal_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    utils::Covariance2d latest_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    uint64_t last_observed_frame{0};
+    uint32_t observation_count{0};
+
+    [[nodiscard]] constexpr bool is_active() const noexcept {
+        return this->status != mapping::LandmarkStatus::Rejected;
+    }
+};
+
 // Immutable, versioned snapshot of monocular pose estimation and persistent global map state
 // published to the UI render thread independently of VisionSnapshot.
 struct SlamSnapshot {
@@ -35,15 +51,12 @@ struct SlamSnapshot {
 
     odometry::OdometryResult odometry{};
     std::vector<WorldProjectedCone> current_world_cones{};
-    std::vector<mapping::GlobalLandmark> landmarks{};
-    std::vector<mapping::FrameLandmarkAssociation> landmark_associations{};
+    std::vector<UiLandmark> landmarks{};
     mapping::GlobalMapDiagnostics map_diagnostics{};
-    utils::Position2d map_min{utils::pos2d(0.0, 0.0)};
-    utils::Position2d map_max{utils::pos2d(0.0, 0.0)};
 };
 
 // Projects current vehicle-frame tracks into the world frame $\mathcal{F}_w$ with propagated pose + observation covariance,
-// and packages an immutable SlamSnapshot (including persistent global landmarks) for the UI.
+// and packages an immutable SlamSnapshot (with lightweight UiLandmark summaries) for the UI.
 [[nodiscard]] inline SlamSnapshot build_slam_snapshot(
     uint64_t frame_index,
     double compute_ms,
@@ -57,8 +70,11 @@ struct SlamSnapshot {
     );
 
     const geometry::Pose2d& w_from_v = odom_res.current_pose;
-    const Eigen::Matrix3d step_pose_cov = odom_res.latest_registration.is_accepted()
-        ? odom_res.latest_registration.covariance
+    const Eigen::Matrix3d world_step_pose_cov = odom_res.latest_registration.is_accepted()
+        ? geometry::rotate_pose_covariance_to_world(
+              w_from_v,
+              odom_res.latest_registration.covariance
+          )
         : Eigen::Matrix3d::Zero();
 
     std::vector<WorldProjectedCone> world_cones;
@@ -72,7 +88,7 @@ struct SlamSnapshot {
         const utils::Position2d world_pos = w_from_v.transform_point(track.position);
         const utils::Covariance2d total_world_cov = geometry::propagate_point_covariance(
             w_from_v,
-            step_pose_cov,
+            world_step_pose_cov,
             track.position,
             track.position_covariance()
         );
@@ -87,17 +103,29 @@ struct SlamSnapshot {
         });
     }
 
+    std::vector<UiLandmark> ui_landmarks;
+    ui_landmarks.reserve(map_res.landmarks.size());
+    for (const mapping::GlobalLandmark& lm : map_res.landmarks) {
+        ui_landmarks.push_back(UiLandmark{
+            .id = lm.id,
+            .status = lm.status,
+            .color = lm.color,
+            .position = lm.position,
+            .marginal_covariance = lm.marginal_covariance,
+            .latest_observation_covariance = lm.latest_observation_covariance,
+            .last_observed_frame = lm.last_observed_frame,
+            .observation_count = lm.observation_count
+        });
+    }
+
     return SlamSnapshot{
         .sequence = 0,
         .frame_index = frame_index,
         .compute_ms = compute_ms,
         .odometry = odom_res,
         .current_world_cones = std::move(world_cones),
-        .landmarks = map_res.landmarks,
-        .landmark_associations = map_res.associations,
-        .map_diagnostics = map_res.diagnostics,
-        .map_min = map_res.map_min,
-        .map_max = map_res.map_max
+        .landmarks = std::move(ui_landmarks),
+        .map_diagnostics = map_res.diagnostics
     };
 }
 

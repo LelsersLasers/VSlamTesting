@@ -335,6 +335,9 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     const ui::SlamSnapshot snap =
         ui::build_slam_snapshot(7, 0.8, odom_f7, {new_track}, res_f7);
     EXPECT_TRUE(snap.landmarks.size() == 1);
+    EXPECT_TRUE(snap.landmarks[0].id == utils::LandmarkId{1});
+    EXPECT_TRUE(snap.landmarks[0].is_active());
+    EXPECT_TRUE(snap.landmarks[0].observation_count == 4);
     EXPECT_TRUE(snap.map_diagnostics.confirmed_landmarks == 1);
 }
 
