@@ -237,45 +237,56 @@ void draw_persistent_landmarks(
     const ImVec2 vehicle_px =
         viewport.to_screen(snapshot.odometry.current_pose.translation);
 
-    // Pass 1: Render Rejected landmarks underneath with a muted red 'X' and faint ellipse.
+    // Pass 1: Render Rejected landmarks underneath with a muted red 'X' marker, showing the
+    // covariance ellipse and '[REJ]' label only while recently rejected to avoid full-lap clutter.
+    constexpr uint64_t recent_rejection_display_frames = 30;
     for (const mapping::GlobalLandmark& lm : snapshot.landmarks) {
         if (lm.status != mapping::LandmarkStatus::Rejected) {
             continue;
         }
 
-        draw_covariance_ellipse(
-            draw_list,
-            viewport,
-            lm.position,
-            utils::siValue(lm.marginal_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
-            IM_COL32(175, 75, 75, 16),
-            IM_COL32(205, 95, 95, 75),
-            1.0f
-        );
+        const bool recently_rejected =
+            (snapshot.frame_index <=
+             lm.last_observed_frame + recent_rejection_display_frames);
+        if (recently_rejected) {
+            draw_covariance_ellipse(
+                draw_list,
+                viewport,
+                lm.position,
+                utils::siValue(lm.marginal_covariance),
+                GLOBAL_MAP_ELLIPSE_SIGMA,
+                IM_COL32(175, 75, 75, 14),
+                IM_COL32(205, 95, 95, 65),
+                1.0f
+            );
+        }
 
         const ImVec2 pt_px = viewport.to_screen(lm.position);
-        constexpr float cross_r = 3.5f;
-        const ImU32 rej_col = IM_COL32(225, 95, 95, 185);
+        constexpr float cross_r = 3.2f;
+        const ImU32 rej_col = recently_rejected
+            ? IM_COL32(225, 95, 95, 185)
+            : IM_COL32(195, 85, 85, 120);
         draw_list->AddLine(
             ImVec2(pt_px.x - cross_r, pt_px.y - cross_r),
             ImVec2(pt_px.x + cross_r, pt_px.y + cross_r),
             rej_col,
-            1.5f
+            1.4f
         );
         draw_list->AddLine(
             ImVec2(pt_px.x - cross_r, pt_px.y + cross_r),
             ImVec2(pt_px.x + cross_r, pt_px.y - cross_r),
             rej_col,
-            1.5f
+            1.4f
         );
 
-        const std::string label = std::format("L#{} [REJ]", lm.id.value);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
-            IM_COL32(215, 115, 115, 170),
-            label.c_str()
-        );
+        if (recently_rejected) {
+            const std::string label = std::format("L#{} [REJ]", lm.id.value);
+            draw_list->AddText(
+                ImVec2(pt_px.x + 6.0f, pt_px.y - 7.0f),
+                IM_COL32(215, 115, 115, 165),
+                label.c_str()
+            );
+        }
     }
 
     // Pass 2: Render Tentative landmarks with hollow rings, marginal covariance ellipses, and 'L#<id>?' labels.

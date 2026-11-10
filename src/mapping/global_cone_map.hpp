@@ -36,9 +36,9 @@ enum class LandmarkAssociationOutcome : uint8_t {
 // Tunable parameters for persistent global cone mapping, uncertainty fusion, and landmark hygiene.
 struct GlobalMapConfig {
     double mahalanobis_gate{3.4};
-    double continuity_mahalanobis_gate{3.6};
+    double continuity_mahalanobis_gate{4.5};
     utils::Length max_association_distance{utils::length(1.85)};
-    utils::Length max_continuity_association_distance{utils::length(2.10)};
+    utils::Length max_continuity_association_distance{utils::length(3.20)};
     double ambiguous_mahalanobis_margin{0.55};
     utils::Length min_ambiguous_separation{utils::length(0.20)};
     utils::Length min_distinct_cone_separation{utils::length(0.85)};
@@ -54,21 +54,28 @@ struct GlobalMapConfig {
     double min_color_evidence_weight{0.10};
     double tentative_landmark_cost_bias{0.15};
 
+    uint32_t min_track_hits_to_initialize{2};
     uint32_t min_observations_to_confirm{3};
     double max_confirmation_variance_m2{0.25};
+    uint32_t min_observations_to_confirm_on_fov_exit{4};
+    double max_fov_exit_confirmation_variance_m2{0.75};
     uint32_t max_tentative_in_fov_misses{3};
-    uint64_t max_tentative_unseen_frames{18};
+    uint64_t max_tentative_unseen_frames{24};
 
-    utils::Length max_initialization_range{utils::length(25.0)};
-    double max_initialization_variance_m2{8.5};
+    utils::Length max_initialization_range{utils::length(18.0)};
+    double max_initialization_variance_m2{3.5};
 
     utils::Length expected_visibility_min_x{utils::length(1.5)};
-    utils::Length expected_visibility_max_range{utils::length(18.0)};
+    utils::Length expected_visibility_max_range{utils::length(14.0)};
     utils::Angle expected_visibility_fov_margin{utils::degAngle(-4.0)};
 
-    // Correlation discount and physical cone-base floor preventing overconfident
-    // collapse from shared calibration errors.
+    // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
+    // narrow-baseline ray-triangulation overshoot and overconfident covariance collapse.
     double repeated_observation_information_gain{0.65};
+    double confirmed_observation_information_gain{0.18};
+    double cross_ray_variance_fraction{0.045};
+    double max_observation_correlation{0.70};
+    double max_confirmed_observation_information{25.0};
     utils::Length cone_base_sigma_floor{utils::length(0.03)};
     utils::Length min_landmark_positional_sigma{utils::length(0.04)};
 
