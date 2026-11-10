@@ -54,7 +54,8 @@ namespace {
 }
 
 // Decoupled vehicle-frame longitudinal and lateral measurement variances $(\sigma_{x,i}^2, \sigma_{y,i}^2)$:
-// $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2, \quad \sigma_{y,i}^2 = \sigma_{y\mid x,p}^2 + \sigma_{y\mid x,q}^2 + \sigma_{y,\text{floor}}^2 $$
+// $$ \sigma_{x,i}^2 = \Sigma_{p,i}(0,0) + \Sigma_{q,i}(0,0) + \sigma_{x,\text{floor}}^2 $$
+// $$ \sigma_{y,i}^2 = \sigma_{y\mid x,p}^2 + \sigma_{y\mid x,q}^2 + \alpha_{\text{rad}}\bigl(\sigma_{\text{rad},y,p}^2 + \sigma_{\text{rad},y,q}^2\bigr) + \sigma_{y,\text{floor}}^2 $$
 struct DecoupledVariances {
     double var_x_m2{1.0};
     double var_y_m2{1.0};
@@ -74,14 +75,20 @@ struct DecoupledVariances {
     const double floor_y_m = utils::siValue(config.lateral_sigma_floor);
     const double mean_x_m = std::max(1.0, 0.5 * (p_m.x() + q_m.x()));
 
+    const double cond_y_p = conditional_lateral_variance(cov_p);
+    const double cond_y_q = conditional_lateral_variance(cov_q);
+    const double radial_y_p = std::max(0.0, cov_p(1, 1) - cond_y_p);
+    const double radial_y_q = std::max(0.0, cov_q(1, 1) - cond_y_q);
+    const double radial_weight = std::max(0.0, config.uncorrelated_radial_lateral_weight);
+
     const double var_x_m2 = std::max(
         1.0e-6,
         cov_p(0, 0) + cov_q(0, 0) + floor_x_m * floor_x_m
     );
     const double var_y_m2 = std::max(
         1.0e-6,
-        conditional_lateral_variance(cov_p) +
-            conditional_lateral_variance(cov_q) +
+        cond_y_p + cond_y_q +
+            radial_weight * (radial_y_p + radial_y_q) +
             floor_y_m * floor_y_m
     );
 
@@ -509,9 +516,9 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         return std::nullopt;
     }
 
-    const double delta_yaw_rad = sum_wy_xy / sum_wy_xx;
-    const double cs = std::cos(delta_yaw_rad);
-    const double sn = std::sin(delta_yaw_rad);
+    double delta_yaw_rad = sum_wy_xy / sum_wy_xx;
+    double cs = std::cos(delta_yaw_rad);
+    double sn = std::sin(delta_yaw_rad);
 
     // 2. Estimate forward displacement $\Delta x$ from rotation-compensated longitudinal shifts:
     // $$ \Delta x = \frac{\sum_{i} w_{x,i}\,\bigl(q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi)\bigr)}{\sum_{i} w_{x,i}} $$
@@ -526,7 +533,32 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         return std::nullopt;
     }
 
-    const double delta_x_m = sum_wx_dx / sum_wx;
+    double delta_x_m = sum_wx_dx / sum_wx;
+
+    // 3. Perform one Gauss-Newton correction on $(\Delta\psi, \Delta x)$ accounting for circular-arc
+    // lateral displacement $\Delta y = \frac{1}{2}\Delta x\Delta\psi$ and exact trigonometric lever arms.
+    double sum_wy_ll = 0.0;
+    double sum_wy_lr = 0.0;
+    for (const WeightedSample& s : samples) {
+        const double lever_m = cs * s.p_m.x() - sn * s.p_m.y() + 0.5 * delta_x_m;
+        const double pred_y_m =
+            sn * s.p_m.x() + cs * s.p_m.y() + 0.5 * delta_x_m * delta_yaw_rad;
+        sum_wy_ll += s.w_y * lever_m * lever_m;
+        sum_wy_lr += s.w_y * lever_m * (s.q_m.y() - pred_y_m);
+    }
+    if (sum_wy_ll > 1.0e-12) {
+        delta_yaw_rad += sum_wy_lr / sum_wy_ll;
+        cs = std::cos(delta_yaw_rad);
+        sn = std::sin(delta_yaw_rad);
+
+        sum_wx_dx = 0.0;
+        for (const WeightedSample& s : samples) {
+            const double rotated_px = cs * s.p_m.x() - sn * s.p_m.y();
+            sum_wx_dx += s.w_x * (s.q_m.x() - rotated_px);
+        }
+        delta_x_m = sum_wx_dx / sum_wx;
+    }
+
     const double delta_y_m = 0.5 * delta_x_m * delta_yaw_rad;
 
     return geometry::Pose2d{

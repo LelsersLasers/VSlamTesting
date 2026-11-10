@@ -56,10 +56,12 @@ struct RegistrationConfig {
     // Decoupled vehicle-frame measurement noise model parameters:
     // - longitudinal_sigma_floor: physical cone base depth floor added in quadrature to $\Sigma_{xx}$
     // - lateral_sigma_floor: physical cone base centroid lateral floor added in quadrature to Schur-complement lateral variance $\Sigma_{yy} - \Sigma_{xy}^2 / \Sigma_{xx}$
+    // - uncorrelated_radial_lateral_weight: fraction of radial-to-lateral variance $\Sigma_{xy}^2 / \Sigma_{xx}$ retained for independent per-cone depth jitter on off-axis bearings
     // - nonholonomic_lateral_sigma: circular-arc kinematic constraint tightness on $r_{\text{nh}} = \Delta y - \frac{1}{2}\Delta x\Delta\psi$
     utils::Length longitudinal_sigma_floor{utils::length(0.05)};
     utils::Length lateral_sigma_floor{utils::length(0.035)};
-    utils::Length nonholonomic_lateral_sigma{utils::length(0.012)};
+    double uncorrelated_radial_lateral_weight{0.0035};
+    utils::Length nonholonomic_lateral_sigma{utils::length(0.003)};
 
     double consensus_mahalanobis_gate{3.2};
     double inlier_mahalanobis_gate{3.0};
