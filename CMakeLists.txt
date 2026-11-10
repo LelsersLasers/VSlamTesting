@@ -98,3 +98,15 @@ add_test(
     COMMAND monocular_odometry_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+add_executable(global_cone_map_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/global_cone_map_test.cpp"
+)
+target_include_directories(global_cone_map_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(global_cone_map_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(global_cone_map_test PRIVATE vslam_core)
+add_test(
+    NAME global_cone_map_test
+    COMMAND global_cone_map_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)

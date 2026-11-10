@@ -1,0 +1,706 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <numbers>
+#include <optional>
+#include <print>
+#include <string>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <Eigen/Core>
+#include <Eigen/Eigenvalues>
+#include <opencv2/videoio.hpp>
+#include <yaml-cpp/yaml.h>
+
+#include "geometry/frames.hpp"
+#include "mapping/global_cone_map.hpp"
+#include "mapping/local_cone_mapper.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
+#include "tracking/cone_tracker.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace {
+
+int32_t g_failures = 0;
+
+void check(bool condition, const char* expr, int32_t line) {
+    if (!condition) {
+        std::println(stderr, "[FAIL] Line {}: {}", line, expr);
+        ++g_failures;
+    }
+}
+
+#define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
+
+mapping::CameraCalibration make_test_calibration() {
+    const std::string yaml_path =
+        std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
+            ? "input/bcn_trackdrive/camera_config.yaml"
+            : "../input/bcn_trackdrive/camera_config.yaml";
+    return mapping::load_camera_calibration(yaml_path);
+}
+
+mapping::LocalConeObservation make_local_obs(
+    uint64_t det_id,
+    const utils::Position2d& pos_veh,
+    const Eigen::Matrix2d& cov_m2,
+    perception::ConeColor color = perception::ConeColor::Blue,
+    float confidence = 0.92f
+) {
+    return mapping::LocalConeObservation{
+        .detection_id = utils::DetectionId{det_id},
+        .position = pos_veh,
+        .covariance = utils::cov2d(cov_m2),
+        .color = color,
+        .confidence = confidence,
+        .bbox = cv::Rect(480, 420, 32, 56),
+        .base_uv = cv::Point2f(496.0f, 476.0f),
+        .sigma_u_px = 2.1,
+        .sigma_v_px = 2.6
+    };
+}
+
+tracking::ConeTrack make_matched_track(
+    uint64_t track_id,
+    const mapping::LocalConeObservation& obs,
+    tracking::TrackState state = tracking::TrackState::Confirmed,
+    uint32_t hits = 3
+) {
+    Eigen::Matrix4d state_cov = Eigen::Matrix4d::Identity();
+    state_cov.topLeftCorner<2, 2>() = utils::siValue(obs.covariance);
+
+    return tracking::ConeTrack{
+        .id = utils::TrackId{track_id},
+        .state = state,
+        .last_status = tracking::AssociationStatus::Matched,
+        .position = obs.position,
+        .velocity = utils::vel2d(-5.0, 0.0),
+        .state_covariance = state_cov,
+        .predicted_position = obs.position,
+        .prev_matched_position = obs.position,
+        .latest_observation = obs,
+        .prev_matched_observation = obs,
+        .color = obs.color,
+        .color_evidence = {1.0, 0.0, 0.0, 0.0},
+        .matched_detection_id = obs.detection_id,
+        .last_mahalanobis = 0.25,
+        .total_hits = hits,
+        .consecutive_hits = hits,
+        .missed_frames = 0,
+        .created_frame = 1,
+        .last_seen_frame = 1
+    };
+}
+
+odometry::OdometryResult make_odom_result(
+    uint64_t frame_index,
+    const geometry::Pose2d& world_from_vehicle,
+    const Eigen::Matrix3d& step_cov = 1.0e-4 * Eigen::Matrix3d::Identity(),
+    odometry::EstimatorState state = odometry::EstimatorState::Tracking
+) {
+    odometry::RegistrationResult reg{};
+    reg.status = (frame_index == 1)
+        ? odometry::RegistrationStatus::InsufficientCorrespondences
+        : odometry::RegistrationStatus::Success;
+    reg.covariance = step_cov;
+    reg.inlier_count = 4;
+
+    odometry::TrajectoryNode node{
+        .pose_id = utils::PoseId{frame_index},
+        .frame_index = frame_index,
+        .timestamp = utils::duration(static_cast<double>(frame_index) / 24.0),
+        .world_from_vehicle = world_from_vehicle,
+        .pose_covariance = step_cov,
+        .relative_motion = geometry::Pose2d::identity(),
+        .relative_covariance = step_cov,
+        .pose_observable = (frame_index > 1 && state == odometry::EstimatorState::Tracking),
+        .estimator_state = state,
+        .scale_observability = odometry::ScaleObservability::Approximate,
+        .inlier_count = 4
+    };
+
+    return odometry::OdometryResult{
+        .frame_index = frame_index,
+        .timestamp = node.timestamp,
+        .estimator_state = state,
+        .scale_observability = odometry::ScaleObservability::Approximate,
+        .pose_observable = node.pose_observable,
+        .frames_since_valid_pose = 0,
+        .data_age = utils::duration(0.0),
+        .current_pose = world_from_vehicle,
+        .current_pose_covariance = step_cov,
+        .latest_registration = reg,
+        .smoothed_speed = utils::speed(5.0),
+        .smoothed_yaw_rate = utils::angularSpeed(0.0),
+        .latest_node = node,
+        .trajectory_min = world_from_vehicle.translation,
+        .trajectory_max = world_from_vehicle.translation
+    };
+}
+
+void test_point_transform_and_covariance_propagation_jacobians() {
+    const geometry::Pose2d pose{
+        .translation = utils::pos2d(3.8, -1.4),
+        .yaw = utils::degAngle(32.0)
+    };
+    const utils::Position2d local_pt = utils::pos2d(8.5, 1.9);
+
+    Eigen::Matrix<double, 2, 3> j_pose;
+    Eigen::Matrix2d j_pt;
+    const utils::Position2d world_pt =
+        geometry::transform_point_with_jacobians(pose, local_pt, j_pose, j_pt);
+    EXPECT_TRUE(
+        utils::distance(world_pt, pose.transform_point(local_pt)) < utils::length(1.0e-12)
+    );
+
+    // Check analytical J_pose against central finite differences.
+    constexpr double eps = 1.0e-6;
+    for (int32_t col = 0; col < 3; ++col) {
+        Eigen::Vector3d delta = Eigen::Vector3d::Zero();
+        delta(col) = eps;
+        const Eigen::Vector2d p_plus =
+            utils::siValue(pose.plus(delta).transform_point(local_pt));
+        const Eigen::Vector2d p_minus =
+            utils::siValue(pose.plus(-delta).transform_point(local_pt));
+        const Eigen::Vector2d num_col = (p_plus - p_minus) / (2.0 * eps);
+        EXPECT_TRUE((j_pose.col(col) - num_col).norm() < 1.0e-6);
+    }
+
+    // Check analytical J_pt against central finite differences.
+    for (int32_t col = 0; col < 2; ++col) {
+        Eigen::Vector2d delta = Eigen::Vector2d::Zero();
+        delta(col) = eps;
+        const Eigen::Vector2d p_plus = utils::siValue(
+            pose.transform_point(utils::pos2d(utils::siValue(local_pt) + delta))
+        );
+        const Eigen::Vector2d p_minus = utils::siValue(
+            pose.transform_point(utils::pos2d(utils::siValue(local_pt) - delta))
+        );
+        const Eigen::Vector2d num_col = (p_plus - p_minus) / (2.0 * eps);
+        EXPECT_TRUE((j_pt.col(col) - num_col).norm() < 1.0e-6);
+    }
+
+    // Verify propagate_point_covariance increases world covariance when pose yaw uncertainty is nonzero.
+    Eigen::Matrix2d obs_cov_m2;
+    obs_cov_m2 << 0.09, 0.01,
+                  0.01, 0.02;
+    Eigen::Matrix3d pose_cov = Eigen::Matrix3d::Zero();
+    pose_cov(0, 0) = 0.01;
+    pose_cov(1, 1) = 0.01;
+    pose_cov(2, 2) = 0.0025;
+
+    const utils::Covariance2d obs_only_world_cov =
+        pose.transform_covariance(utils::cov2d(obs_cov_m2));
+    const utils::Covariance2d propagated_world_cov = geometry::propagate_point_covariance(
+        pose,
+        pose_cov,
+        local_pt,
+        utils::cov2d(obs_cov_m2)
+    );
+    EXPECT_TRUE(
+        utils::siValue(propagated_world_cov).trace() >
+        utils::siValue(obs_only_world_cov).trace() + 0.15
+    );
+}
+
+void test_landmark_initialization_and_separate_track_landmark_ids() {
+    static_assert(!std::is_same_v<utils::TrackId, utils::LandmarkId>);
+    static_assert(!std::is_same_v<utils::PoseId, utils::LandmarkId>);
+
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalConeMap global_map(cal);
+
+    const utils::Position2d true_world_cone = utils::pos2d(10.0, 1.8);
+    const Eigen::Matrix2d local_cov = 0.025 * Eigen::Matrix2d::Identity();
+
+    // Frames 1..3: Vehicle advances along +X_w while observing the cone under TrackId{1}.
+    for (uint64_t f = 1; f <= 3; ++f) {
+        const geometry::Pose2d pose{
+            .translation = utils::pos2d(0.5 * static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const utils::Position2d local_pos = pose.inverse_transform_point(true_world_cone);
+        const mapping::LocalConeObservation obs =
+            make_local_obs(f, local_pos, local_cov, perception::ConeColor::Blue);
+        const tracking::ConeTrack track = make_matched_track(1, obs);
+        const odometry::OdometryResult odom = make_odom_result(f, pose);
+
+        const mapping::GlobalMapResult res = global_map.update({track}, odom);
+        EXPECT_TRUE(res.landmarks.size() == 1);
+        EXPECT_TRUE(res.associations.size() == 1);
+        EXPECT_TRUE(res.landmarks[0].id == utils::LandmarkId{1});
+
+        if (f == 1) {
+            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Tentative);
+            EXPECT_TRUE(
+                res.associations[0].outcome ==
+                mapping::LandmarkAssociationOutcome::InitializedNew
+            );
+        } else if (f == 2) {
+            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Tentative);
+            EXPECT_TRUE(
+                res.associations[0].outcome ==
+                mapping::LandmarkAssociationOutcome::MatchedExisting
+            );
+        } else {
+            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Confirmed);
+            EXPECT_TRUE(res.diagnostics.confirmed_landmarks == 1);
+            EXPECT_TRUE(res.diagnostics.newly_confirmed_count == 1);
+        }
+    }
+
+    // Frame 7: After an occlusion/FOV exit gap, the same cone is re-detected under a brand-new TrackId{42}
+    // from a rotated vehicle pose. Verify it associates with LandmarkId{1} rather than spawning LandmarkId{2}.
+    const geometry::Pose2d rotated_pose{
+        .translation = utils::pos2d(3.2, 0.4),
+        .yaw = utils::degAngle(14.0)
+    };
+    const utils::Position2d reobserved_local =
+        rotated_pose.inverse_transform_point(true_world_cone);
+    const mapping::LocalConeObservation reobs =
+        make_local_obs(99, reobserved_local, local_cov, perception::ConeColor::Blue);
+    const tracking::ConeTrack new_track = make_matched_track(42, reobs);
+    const odometry::OdometryResult odom_f7 = make_odom_result(7, rotated_pose);
+
+    const mapping::GlobalMapResult res_f7 = global_map.update({new_track}, odom_f7);
+    EXPECT_TRUE(res_f7.landmarks.size() == 1);
+    EXPECT_TRUE(res_f7.diagnostics.new_landmarks_count == 0);
+    EXPECT_TRUE(res_f7.diagnostics.matched_count == 1);
+    EXPECT_TRUE(res_f7.associations[0].landmark_id == utils::LandmarkId{1});
+
+    const mapping::GlobalLandmark& lm = res_f7.landmarks[0];
+    EXPECT_TRUE(lm.observation_count == 4);
+    EXPECT_TRUE(lm.observation_history.size() == 4);
+    EXPECT_TRUE(lm.observation_history.front().track_id == utils::TrackId{1});
+    EXPECT_TRUE(lm.observation_history.back().track_id == utils::TrackId{42});
+    EXPECT_TRUE(lm.observation_history.back().pose_id == utils::PoseId{7});
+    EXPECT_TRUE(lm.observation_history.back().detection_id == utils::DetectionId{99});
+    EXPECT_TRUE(lm.observation_history.back().local_observation.sigma_u_px > 0.0);
+}
+
+void test_probabilistic_fusion_and_covariance_distinction() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalConeMap global_map(cal);
+
+    const utils::Position2d true_cone_world = utils::pos2d(16.0, -1.8);
+
+    // Frame 1: Observe from x = 0m (range ~16m) with a +0.90m longitudinal depth error and large depth variance.
+    Eigen::Matrix2d far_cov;
+    far_cov << 1.25, 0.00,
+               0.00, 0.04;
+    const mapping::LocalConeObservation far_obs = make_local_obs(
+        1,
+        utils::pos2d(16.90, -1.80),
+        far_cov,
+        perception::ConeColor::Yellow
+    );
+    const mapping::GlobalMapResult init_res = global_map.update(
+        {make_matched_track(1, far_obs)},
+        make_odom_result(1, geometry::Pose2d::identity())
+    );
+    EXPECT_TRUE(init_res.landmarks.size() == 1);
+    const double initial_err_m = utils::siValue(
+        utils::distance(init_res.landmarks[0].position, true_cone_world)
+    );
+    EXPECT_TRUE(std::abs(initial_err_m - 0.90) < 1.0e-6);
+
+    // Frames 2..15: Car approaches from x = 1m to x = 12m; depth covariance shrinks dramatically at close range.
+    for (uint64_t f = 2; f <= 15; ++f) {
+        const double car_x = 0.85 * static_cast<double>(f - 1);
+        const geometry::Pose2d pose{
+            .translation = utils::pos2d(car_x, 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const utils::Position2d local_true =
+            pose.inverse_transform_point(true_cone_world);
+        const double dist_m = std::max(3.0, utils::siValue(utils::x(local_true)));
+        const double sigma_x = 0.015 * (dist_m / 4.0) * (dist_m / 4.0);
+        const double sigma_y = 0.012 * (dist_m / 4.0);
+
+        Eigen::Matrix2d obs_cov = Eigen::Matrix2d::Zero();
+        obs_cov(0, 0) = std::max(0.004, sigma_x * sigma_x);
+        obs_cov(1, 1) = std::max(0.002, sigma_y * sigma_y);
+
+        const mapping::LocalConeObservation obs =
+            make_local_obs(f, local_true, obs_cov, perception::ConeColor::Yellow);
+        (void)global_map.update(
+            {make_matched_track(1, obs)},
+            make_odom_result(f, pose)
+        );
+    }
+
+    const mapping::GlobalLandmark& fused_lm = global_map.landmarks().front();
+    const double final_err_m =
+        utils::siValue(utils::distance(fused_lm.position, true_cone_world));
+    EXPECT_TRUE(final_err_m < 0.03);
+    EXPECT_TRUE(final_err_m < 0.04 * initial_err_m);
+
+    // Verify observation covariance is explicitly distinguished from fused landmark marginal covariance.
+    Eigen::Matrix2d noisy_obs_cov;
+    noisy_obs_cov << 0.45, 0.0,
+                     0.0,  0.08;
+    const geometry::Pose2d last_pose{
+        .translation = utils::pos2d(12.0, 0.0),
+        .yaw = utils::angle(0.0)
+    };
+    const mapping::LocalConeObservation noisy_obs = make_local_obs(
+        16,
+        last_pose.inverse_transform_point(true_cone_world),
+        noisy_obs_cov,
+        perception::ConeColor::Yellow
+    );
+    const mapping::GlobalMapResult after_noisy = global_map.update(
+        {make_matched_track(1, noisy_obs)},
+        make_odom_result(16, last_pose)
+    );
+    const mapping::GlobalLandmark& updated_lm = after_noisy.landmarks.front();
+    const double marginal_trace =
+        utils::siValue(updated_lm.marginal_covariance).trace();
+    const double latest_obs_trace =
+        utils::siValue(updated_lm.latest_observation_covariance).trace();
+    EXPECT_TRUE(latest_obs_trace > 0.50);
+    EXPECT_TRUE(marginal_trace < 0.05);
+
+    // Verify shared-calibration floor prevents marginal covariance from collapsing to zero.
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eig(
+        utils::siValue(updated_lm.marginal_covariance)
+    );
+    const double min_expected_var = 0.04 * 0.04 * 0.99;
+    EXPECT_TRUE(eig.eigenvalues()(0) >= min_expected_var);
+    EXPECT_TRUE(eig.eigenvalues()(1) >= min_expected_var);
+}
+
+void test_anti_merge_false_landmark_rejection_and_deduplication() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+
+    // 1. Co-observed close cones (e.g., double orange gate 1.1m apart) must NEVER be merged.
+    {
+        mapping::GlobalConeMap gate_map(cal);
+        const utils::Position2d gate_cone_1 = utils::pos2d(8.0, 1.5);
+        const utils::Position2d gate_cone_2 = utils::pos2d(9.1, 1.5);
+        Eigen::Matrix2d elongated_cov;
+        elongated_cov << 0.25, 0.0,
+                         0.0,  0.03;
+
+        for (uint64_t f = 1; f <= 6; ++f) {
+            const geometry::Pose2d pose{
+                .translation = utils::pos2d(0.3 * static_cast<double>(f - 1), 0.0),
+                .yaw = utils::angle(0.0)
+            };
+            const mapping::LocalConeObservation obs1 = make_local_obs(
+                1,
+                pose.inverse_transform_point(gate_cone_1),
+                elongated_cov,
+                perception::ConeColor::Orange
+            );
+            const mapping::LocalConeObservation obs2 = make_local_obs(
+                2,
+                pose.inverse_transform_point(gate_cone_2),
+                elongated_cov,
+                perception::ConeColor::Orange
+            );
+            const mapping::GlobalMapResult res = gate_map.update(
+                {make_matched_track(1, obs1), make_matched_track(2, obs2)},
+                make_odom_result(f, pose)
+            );
+            EXPECT_TRUE(res.diagnostics.deduplicated_count == 0);
+        }
+        EXPECT_TRUE(gate_map.landmarks().size() == 2);
+        EXPECT_TRUE(gate_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(gate_map.landmarks()[1].status == mapping::LandmarkStatus::Confirmed);
+    }
+
+    // 2. False positive detection inside the active camera FOV must transition Tentative -> Rejected.
+    {
+        mapping::GlobalConeMap fp_map(cal);
+        const Eigen::Matrix2d cov = 0.03 * Eigen::Matrix2d::Identity();
+        const mapping::LocalConeObservation real_obs =
+            make_local_obs(1, utils::pos2d(9.0, 1.6), cov, perception::ConeColor::Blue);
+        const mapping::LocalConeObservation spurious_obs =
+            make_local_obs(2, utils::pos2d(7.5, -1.0), cov, perception::ConeColor::Yellow);
+
+        // Frame 1: Both real and spurious cones are observed.
+        const mapping::GlobalMapResult f1 = fp_map.update(
+            {make_matched_track(1, real_obs), make_matched_track(2, spurious_obs)},
+            make_odom_result(1, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(f1.diagnostics.tentative_landmarks == 2);
+
+        // Frames 2..4: Only the real Blue cone continues to be observed while the spurious Yellow cone
+        // remains well inside the camera FOV without being detected.
+        mapping::GlobalMapResult latest_res{};
+        for (uint64_t f = 2; f <= 4; ++f) {
+            latest_res = fp_map.update(
+                {make_matched_track(1, real_obs)},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(latest_res.diagnostics.confirmed_landmarks == 1);
+        EXPECT_TRUE(latest_res.diagnostics.rejected_landmarks == 1);
+        EXPECT_TRUE(latest_res.diagnostics.tentative_landmarks == 0);
+        EXPECT_TRUE(fp_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(fp_map.landmarks()[1].status == mapping::LandmarkStatus::Rejected);
+    }
+
+    // 3. Disjoint-frame duplicate landmarks that converge to the same cone must be deduplicated cleanly.
+    {
+        mapping::GlobalConeMap dup_map(cal);
+        Eigen::Matrix2d wide_cov;
+        wide_cov << 0.40, 0.0,
+                    0.0,  0.08;
+        Eigen::Matrix2d tight_cov = 0.02 * Eigen::Matrix2d::Identity();
+
+        // Frame 1: Landmark 1 initialized at (10.55, 1.50) with wide depth variance under Track 1.
+        (void)dup_map.update(
+            {make_matched_track(
+                1,
+                make_local_obs(1, utils::pos2d(10.55, 1.50), wide_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(1, geometry::Pose2d::identity())
+        );
+        // Frame 2: Track 2 spawns a separate landmark at (8.55, 1.50) outside Landmark 1's 1.85m Euclidean gate.
+        (void)dup_map.update(
+            {make_matched_track(
+                2,
+                make_local_obs(1, utils::pos2d(8.55, 1.50), wide_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(2, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(dup_map.landmarks().size() == 2);
+
+        // Frame 3: Track 1 gets a closer observation at (9.80, 1.50), pulling Landmark 1 toward ~9.85m.
+        (void)dup_map.update(
+            {make_matched_track(
+                1,
+                make_local_obs(1, utils::pos2d(9.80, 1.50), tight_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(3, geometry::Pose2d::identity())
+        );
+        // Frame 4: Track 2 gets a closer observation at (9.40, 1.50), pulling Landmark 2 within 0.50m of Landmark 1.
+        const mapping::GlobalMapResult merged_res = dup_map.update(
+            {make_matched_track(
+                2,
+                make_local_obs(1, utils::pos2d(9.40, 1.50), tight_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(4, geometry::Pose2d::identity())
+        );
+
+        EXPECT_TRUE(merged_res.diagnostics.deduplicated_count == 1);
+        EXPECT_TRUE(merged_res.diagnostics.confirmed_landmarks == 1);
+        EXPECT_TRUE(merged_res.diagnostics.rejected_landmarks == 1);
+    }
+
+    // 4. Unobservable pose (EstimatorState::Lost) must skip map updates without corrupting landmarks.
+    {
+        mapping::GlobalConeMap map_guard(cal);
+        const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
+        const mapping::LocalConeObservation obs =
+            make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue);
+        const odometry::OdometryResult lost_odom = make_odom_result(
+            5,
+            geometry::Pose2d::identity(),
+            Eigen::Matrix3d::Identity(),
+            odometry::EstimatorState::Lost
+        );
+        const mapping::GlobalMapResult res =
+            map_guard.update({make_matched_track(1, obs)}, lost_odom);
+        EXPECT_TRUE(res.landmarks.empty());
+        EXPECT_TRUE(res.associations.size() == 1);
+        EXPECT_TRUE(
+            res.associations[0].outcome ==
+            mapping::LandmarkAssociationOutcome::UnobservablePoseSkipped
+        );
+    }
+}
+
+void test_video_sequence_global_map_stability() {
+    const std::string video_path = "input/bcn_trackdrive/video.mp4";
+    const std::string config_path = "input/bcn_trackdrive/camera_config.yaml";
+    if (!std::filesystem::exists(video_path) ||
+        !std::filesystem::exists(config_path) ||
+        !std::filesystem::exists("models/yolov9t_fsoco.onnx")) {
+        std::println("Skipping video sequence global map check (input files not found in cwd).");
+        return;
+    }
+
+    const YAML::Node config_root = YAML::LoadFile(config_path);
+    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    const perception::RoiMask roi_mask(roi_config);
+    const mapping::CameraCalibration camera_cal =
+        mapping::load_camera_calibration(config_root);
+    const mapping::LocalConeMapper local_mapper(camera_cal);
+    perception::YoloConeDetector detector;
+    tracking::ConeTracker tracker(camera_cal);
+    odometry::MonocularOdometry odometry_estimator(camera_cal);
+    mapping::GlobalConeMap global_map(camera_cal);
+
+    cv::VideoCapture cap(video_path);
+    EXPECT_TRUE(cap.isOpened());
+    const double fps = std::max(1.0, cap.get(cv::CAP_PROP_FPS));
+    const utils::Duration dt = utils::duration(1.0 / fps);
+
+    // Record each landmark's position when it first reaches >= 5 observations (or close-range refinement)
+    // and compare with its final position after the car passes it.
+    std::unordered_map<utils::LandmarkId, utils::Position2d> anchor_positions;
+    size_t total_matched_associations = 0;
+    size_t cross_track_reassociations = 0;
+
+    constexpr int32_t num_eval_frames = 120;
+    cv::Mat frame;
+    mapping::GlobalMapResult last_map_res{};
+
+    for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        last_map_res = global_map.update(tr.tracks, ores);
+
+        total_matched_associations += last_map_res.diagnostics.matched_count;
+
+        for (const mapping::GlobalLandmark& lm : last_map_res.landmarks) {
+            const Eigen::Vector2d pos_m = utils::siValue(lm.position);
+            EXPECT_TRUE(std::isfinite(pos_m.x()) && std::isfinite(pos_m.y()));
+            EXPECT_TRUE(utils::siValue(lm.marginal_covariance).allFinite());
+
+            // Anchor each confirmed landmark once it has been localized within passing range (<= 10m, >= 5 obs).
+            const double latest_local_range_m = lm.observation_history.empty()
+                ? 100.0
+                : utils::siValue(utils::norm(lm.observation_history.back().local_observation.position));
+            if (lm.status == mapping::LandmarkStatus::Confirmed &&
+                lm.observation_count >= 5 &&
+                latest_local_range_m <= 10.0 &&
+                !anchor_positions.contains(lm.id)) {
+                anchor_positions.emplace(lm.id, lm.position);
+            }
+        }
+    }
+
+    // Check how many confirmed landmarks were observed by more than one TrackId, and measure positional stability.
+    std::vector<double> position_drifts_m;
+    for (const mapping::GlobalLandmark& lm : last_map_res.landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Confirmed) {
+            continue;
+        }
+        std::unordered_set<utils::TrackId> distinct_tracks;
+        for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
+            distinct_tracks.insert(rec.track_id);
+        }
+        if (distinct_tracks.size() > 1) {
+            ++cross_track_reassociations;
+        }
+        if (const auto it = anchor_positions.find(lm.id); it != anchor_positions.end()) {
+            const double shift_m =
+                utils::siValue(utils::distance(lm.position, it->second));
+            position_drifts_m.push_back(shift_m);
+        }
+    }
+
+    std::ranges::sort(position_drifts_m);
+    const double median_shift_m = position_drifts_m.empty()
+        ? 0.0
+        : position_drifts_m[position_drifts_m.size() / 2];
+
+    std::println(
+        "[Video Global Map Check (f=0..120)] confirmed: {} | tentative: {} | rejected: {} | matched obs: {} | multi-track landmarks: {} | median post-confirm shift: {:.3f}m",
+        last_map_res.diagnostics.confirmed_landmarks,
+        last_map_res.diagnostics.tentative_landmarks,
+        last_map_res.diagnostics.rejected_landmarks,
+        total_matched_associations,
+        cross_track_reassociations,
+        median_shift_m
+    );
+
+    EXPECT_TRUE(last_map_res.diagnostics.confirmed_landmarks >= 15);
+    EXPECT_TRUE(total_matched_associations >= 650);
+    EXPECT_TRUE(!position_drifts_m.empty());
+    EXPECT_TRUE(median_shift_m < 0.35);
+
+    // 2. Evaluate mid-lap cornering segment (frames 300..380) to verify landmark stability under high yaw rate.
+    tracker.reset();
+    odometry_estimator.reset();
+    global_map.reset();
+    cap.set(cv::CAP_PROP_POS_FRAMES, 300.0);
+
+    std::unordered_map<utils::LandmarkId, utils::Position2d> corner_anchors;
+    size_t corner_matched_associations = 0;
+    mapping::GlobalMapResult last_corner_res{};
+
+    for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        last_corner_res = global_map.update(tr.tracks, ores);
+
+        corner_matched_associations += last_corner_res.diagnostics.matched_count;
+
+        for (const mapping::GlobalLandmark& lm : last_corner_res.landmarks) {
+            const double latest_local_range_m = lm.observation_history.empty()
+                ? 100.0
+                : utils::siValue(utils::norm(lm.observation_history.back().local_observation.position));
+            if (lm.status == mapping::LandmarkStatus::Confirmed &&
+                lm.observation_count >= 5 &&
+                latest_local_range_m <= 10.0 &&
+                !corner_anchors.contains(lm.id)) {
+                corner_anchors.emplace(lm.id, lm.position);
+            }
+        }
+    }
+
+    std::vector<double> corner_drifts_m;
+    for (const mapping::GlobalLandmark& lm : last_corner_res.landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Confirmed) {
+            continue;
+        }
+        if (const auto it = corner_anchors.find(lm.id); it != corner_anchors.end()) {
+            corner_drifts_m.push_back(utils::siValue(utils::distance(lm.position, it->second)));
+        }
+    }
+    std::ranges::sort(corner_drifts_m);
+    const double corner_median_shift_m = corner_drifts_m.empty()
+        ? 0.0
+        : corner_drifts_m[corner_drifts_m.size() / 2];
+
+    std::println(
+        "[Corner Global Map Check (f=300..380)] confirmed: {} | tentative: {} | rejected: {} | matched obs: {} | median post-confirm shift: {:.3f}m",
+        last_corner_res.diagnostics.confirmed_landmarks,
+        last_corner_res.diagnostics.tentative_landmarks,
+        last_corner_res.diagnostics.rejected_landmarks,
+        corner_matched_associations,
+        corner_median_shift_m
+    );
+
+    EXPECT_TRUE(last_corner_res.diagnostics.confirmed_landmarks >= 12);
+    EXPECT_TRUE(corner_matched_associations >= 350);
+    EXPECT_TRUE(!corner_drifts_m.empty());
+    EXPECT_TRUE(corner_median_shift_m < 0.35);
+}
+
+} // namespace
+
+int main() {
+    test_point_transform_and_covariance_propagation_jacobians();
+    test_landmark_initialization_and_separate_track_landmark_ids();
+    test_probabilistic_fusion_and_covariance_distinction();
+    test_anti_merge_false_landmark_rejection_and_deduplication();
+    test_video_sequence_global_map_stability();
+
+    if (g_failures > 0) {
+        std::println(stderr, "{} test check(s) failed.", g_failures);
+        return 1;
+    }
+    std::println("All persistent global cone map unit and video sequence tests passed.");
+    return 0;
+}

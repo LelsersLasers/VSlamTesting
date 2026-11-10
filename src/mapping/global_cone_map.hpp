@@ -1,0 +1,212 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include <Eigen/Core>
+
+#include "geometry/frames.hpp"
+#include "mapping/local_cone_mapper.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "tracking/cone_tracker.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace mapping {
+
+// Lifecycle state of a persistent world-frame cone landmark.
+enum class LandmarkStatus : uint8_t {
+    Tentative = 0,
+    Confirmed = 1,
+    Rejected = 2
+};
+
+// Per-frame association outcome for a local cone observation evaluated against the global map.
+enum class LandmarkAssociationOutcome : uint8_t {
+    MatchedExisting = 0,
+    InitializedNew = 1,
+    AmbiguousRejected = 2,
+    OutOfInitializationRange = 3,
+    UnobservablePoseSkipped = 4
+};
+
+// Tunable parameters for persistent global cone mapping, uncertainty fusion, and landmark hygiene.
+struct GlobalMapConfig {
+    double mahalanobis_gate{3.4};
+    double continuity_mahalanobis_gate{3.6};
+    utils::Length max_association_distance{utils::length(1.85)};
+    utils::Length max_continuity_association_distance{utils::length(2.10)};
+    double ambiguous_mahalanobis_margin{0.55};
+    utils::Length min_ambiguous_separation{utils::length(0.20)};
+    utils::Length min_distinct_cone_separation{utils::length(0.85)};
+
+    double track_continuity_cost_bonus{0.55};
+    uint64_t recent_track_lock_frames{5};
+    double huber_mahalanobis_threshold{1.5};
+
+    double unknown_color_penalty{0.35};
+    double orange_variant_penalty{0.20};
+    double low_confidence_color_mismatch_penalty{2.0};
+    float confident_color_threshold{0.50f};
+    double min_color_evidence_weight{0.10};
+    double tentative_landmark_cost_bias{0.15};
+
+    uint32_t min_observations_to_confirm{3};
+    double max_confirmation_variance_m2{0.25};
+    uint32_t max_tentative_in_fov_misses{3};
+    uint64_t max_tentative_unseen_frames{18};
+
+    utils::Length max_initialization_range{utils::length(25.0)};
+    double max_initialization_variance_m2{8.5};
+
+    utils::Length expected_visibility_min_x{utils::length(1.5)};
+    utils::Length expected_visibility_max_range{utils::length(18.0)};
+    utils::Angle expected_visibility_fov_margin{utils::degAngle(-4.0)};
+
+    // Correlation discount and physical cone-base floor preventing overconfident
+    // collapse from shared calibration errors.
+    double repeated_observation_information_gain{0.65};
+    utils::Length cone_base_sigma_floor{utils::length(0.03)};
+    utils::Length min_landmark_positional_sigma{utils::length(0.04)};
+
+    utils::Length max_local_pose_trans_sigma{utils::length(0.35)};
+    utils::Angle max_local_pose_yaw_sigma{utils::degAngle(3.0)};
+    utils::Length drift_sigma_per_missed_frame{utils::length(0.04)};
+
+    utils::Length duplicate_merge_max_distance{utils::length(0.65)};
+    double duplicate_merge_mahalanobis_gate{3.0};
+};
+
+// Single historical observation linking a trajectory pose, local track, and raw measurement to a global landmark.
+struct LandmarkObservationRecord {
+    utils::PoseId pose_id{};
+    uint64_t frame_index{0};
+    utils::TrackId track_id{};
+    utils::DetectionId detection_id{};
+    LocalConeObservation local_observation{};
+    utils::Position2d world_position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d world_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+};
+
+// Persistent 2D cone landmark maintained in the world coordinate frame $\mathcal{F}_w$.
+struct GlobalLandmark {
+    utils::LandmarkId id{};
+    LandmarkStatus status{LandmarkStatus::Tentative};
+
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d marginal_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    utils::Covariance2d latest_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+
+    Eigen::Matrix2d information_matrix{Eigen::Matrix2d::Identity()};
+    Eigen::Vector2d information_vector{Eigen::Vector2d::Zero()};
+
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    perception::ColorEvidence color_evidence{0.0, 0.0, 0.0, 0.0};
+
+    std::vector<LandmarkObservationRecord> observation_history{};
+    std::optional<utils::TrackId> latest_track_id{};
+
+    utils::PoseId created_pose_id{};
+    utils::PoseId last_observed_pose_id{};
+    uint64_t created_frame{0};
+    uint64_t last_observed_frame{0};
+
+    uint32_t observation_count{0};
+    uint32_t expected_in_fov_misses{0};
+
+    // Returns true when the landmark is active for data association and optimization (Tentative or Confirmed).
+    [[nodiscard]] constexpr bool is_active() const noexcept {
+        return this->status != LandmarkStatus::Rejected;
+    }
+};
+
+// Diagnostic record linking a current-frame local cone observation to its global landmark outcome.
+struct FrameLandmarkAssociation {
+    utils::TrackId track_id{};
+    utils::DetectionId detection_id{};
+    std::optional<utils::LandmarkId> landmark_id{};
+    LandmarkStatus landmark_status{LandmarkStatus::Tentative};
+    LandmarkAssociationOutcome outcome{LandmarkAssociationOutcome::InitializedNew};
+    utils::Position2d world_observation_position{utils::pos2d(0.0, 0.0)};
+    utils::Covariance2d world_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    double mahalanobis_distance{0.0};
+};
+
+// Aggregate per-frame and cumulative persistent global cone map statistics.
+struct GlobalMapDiagnostics {
+    uint64_t frame_index{0};
+    size_t confirmed_landmarks{0};
+    size_t tentative_landmarks{0};
+    size_t rejected_landmarks{0};
+    size_t matched_count{0};
+    size_t new_landmarks_count{0};
+    size_t ambiguous_count{0};
+    size_t newly_confirmed_count{0};
+    size_t newly_rejected_count{0};
+    size_t deduplicated_count{0};
+};
+
+// Output of a single GlobalConeMap update step.
+struct GlobalMapResult {
+    std::vector<GlobalLandmark> landmarks{};
+    std::vector<FrameLandmarkAssociation> associations{};
+    GlobalMapDiagnostics diagnostics{};
+    utils::Position2d map_min{utils::pos2d(0.0, 0.0)};
+    utils::Position2d map_max{utils::pos2d(0.0, 0.0)};
+};
+
+// Maps a LandmarkStatus enum value to a short human-readable string label.
+[[nodiscard]] const char* landmark_status_to_label(LandmarkStatus status) noexcept;
+
+// Maps a LandmarkAssociationOutcome enum value to a short human-readable string label.
+[[nodiscard]] const char* landmark_association_outcome_to_label(
+    LandmarkAssociationOutcome outcome
+) noexcept;
+
+// Projects a vehicle-frame LocalConeObservation into the world frame $\mathcal{F}_w$ using $T_{w \leftarrow v}$
+// and propagates both local observation covariance and bounded pose covariance.
+[[nodiscard]] LandmarkObservationRecord project_observation_to_world(
+    const LocalConeObservation& local_obs,
+    utils::TrackId track_id,
+    utils::PoseId pose_id,
+    uint64_t frame_index,
+    const geometry::Pose2d& world_from_vehicle,
+    const Eigen::Matrix3d& local_pose_covariance,
+    utils::Length cone_base_sigma_floor = utils::length(0.03)
+) noexcept;
+
+// Stateful persistent world-frame cone map performing covariance-aware data association,
+// canonical information fusion, false-landmark rejection, and safe duplicate handling.
+class GlobalConeMap {
+public:
+    explicit GlobalConeMap(
+        const CameraCalibration& calibration,
+        const GlobalMapConfig& config = {}
+    );
+
+    // Associates active current-frame cone observations with persistent landmarks, fuses repeated
+    // measurements, initializes new tentative landmarks, and updates landmark statuses.
+    [[nodiscard]] GlobalMapResult update(
+        const std::vector<tracking::ConeTrack>& tracks,
+        const odometry::OdometryResult& odometry
+    );
+
+    // Clears all stored landmarks and resets counters while keeping LandmarkId assignment monotonic.
+    void reset() noexcept;
+
+    // Returns the full list of stored landmarks (Tentative, Confirmed, and Rejected).
+    [[nodiscard]] const std::vector<GlobalLandmark>& landmarks() const noexcept {
+        return this->stored_landmarks;
+    }
+
+private:
+    CameraCalibration calibration;
+    GlobalMapConfig config;
+    std::vector<GlobalLandmark> stored_landmarks{};
+    uint64_t next_landmark_id{1};
+};
+
+} // namespace mapping
