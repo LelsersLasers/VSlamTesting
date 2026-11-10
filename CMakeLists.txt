@@ -6,6 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Choose the type of build." FORCE)
+endif()
+
 set(CXX_IMPLICIT_INCLUDES ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
 list(FILTER CXX_IMPLICIT_INCLUDES EXCLUDE REGEX "lib/gcc/")
 set(CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES ${CXX_IMPLICIT_INCLUDES})
@@ -25,6 +29,7 @@ file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/*.cpp"
 )
 file(GLOB_RECURSE UI_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/*.cpp"
@@ -108,5 +113,17 @@ target_link_libraries(global_cone_map_test PRIVATE vslam_core)
 add_test(
     NAME global_cone_map_test
     COMMAND global_cone_map_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+add_executable(factor_graph_slam_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/factor_graph_slam_test.cpp"
+)
+target_include_directories(factor_graph_slam_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(factor_graph_slam_test PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+target_link_libraries(factor_graph_slam_test PRIVATE vslam_core)
+add_test(
+    NAME factor_graph_slam_test
+    COMMAND factor_graph_slam_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
