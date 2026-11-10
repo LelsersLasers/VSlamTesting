@@ -7,7 +7,6 @@
 #include <utility>
 
 #include <Eigen/Eigenvalues>
-#include <Eigen/LU>
 
 #include "tracking/hungarian.hpp"
 
@@ -30,40 +29,8 @@ struct LandmarkAssociationMatrices {
     Eigen::MatrixXd cost_matrix{};
 };
 
-// Read-only classification of matched and ambiguous landmark/observation pairs prior to state updates.
-struct LandmarkAssociationClassification {
-    std::vector<std::optional<size_t>> obs_matched_active_idx{};
-    std::vector<bool> obs_ambiguous{};
-    std::vector<double> obs_mahalanobis{};
-    std::vector<std::optional<utils::LandmarkId>> obs_competing_landmark_id{};
-    std::vector<LandmarkStatus> obs_competing_landmark_status{};
-};
-
-// Inverts a 2x2 symmetric positive-definite matrix with a small diagonal regularization floor.
-[[nodiscard]] Eigen::Matrix2d invert_2x2_spd(
-    const Eigen::Matrix2d& mat,
-    double min_diag = 1.0e-6
-) noexcept {
-    Eigen::Matrix2d reg = 0.5 * (mat + mat.transpose());
-    reg(0, 0) = std::max(reg(0, 0), min_diag);
-    reg(1, 1) = std::max(reg(1, 1), min_diag);
-
-    const double det = reg(0, 0) * reg(1, 1) - reg(0, 1) * reg(1, 0);
-    if (det <= 1.0e-12) {
-        return (1.0 / min_diag) * Eigen::Matrix2d::Identity();
-    }
-
-    Eigen::Matrix2d inv;
-    inv(0, 0) =  reg(1, 1) / det;
-    inv(1, 1) =  reg(0, 0) / det;
-    inv(0, 1) = -reg(0, 1) / det;
-    inv(1, 0) = -reg(1, 0) / det;
-    return inv;
-}
-
-// Enforces a cross-ray variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$ on a world
-// observation covariance matrix so radial depth errors from earlier viewing angles do not cause false
-// Mahalanobis rejections as the camera viewing ray rotates during approach and cornering.
+// Enforces a rotationally invariant cross-ray variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$
+// and shared calibration variance floor $\lambda \ge \sigma_{\min}^2$ in the covariance eigenbasis.
 [[nodiscard]] Eigen::Matrix2d condition_world_observation_covariance(
     const Eigen::Matrix2d& raw_cov,
     const GlobalMapConfig& config
@@ -74,32 +41,33 @@ struct LandmarkAssociationClassification {
         return sym;
     }
 
-    Eigen::Vector2d evals = solver.eigenvalues();
+    const double min_sigma_m = std::max(
+        1.0e-3,
+        utils::siValue(config.min_landmark_positional_sigma)
+    );
+    const double min_var_m2 = min_sigma_m * min_sigma_m;
     const double cross_fraction = std::clamp(config.cross_ray_variance_fraction, 0.0, 1.0);
-    evals(1) = std::max(evals(1), 1.0e-6);
-    evals(0) = std::max({evals(0), cross_fraction * evals(1), 1.0e-6});
+
+    Eigen::Vector2d evals = solver.eigenvalues();
+    evals(1) = std::max(evals(1), min_var_m2);
+    evals(0) = std::max({evals(0), cross_fraction * evals(1), min_var_m2});
 
     const Eigen::Matrix2d& evecs = solver.eigenvectors();
     return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
 }
 
-// Computes the conditioned world-frame observation information matrix $\Lambda_{\text{meas}} = \Sigma_{\text{cond},w}^{-1}$
-// with bounded off-diagonal correlation so narrow-baseline ray intersections cannot extrapolate landmark positions.
-[[nodiscard]] Eigen::Matrix2d compute_decoupled_observation_information(
+// Computes the conditioned world-frame observation information matrix $\Lambda_{\text{meas}} = \Sigma_{\text{cond},w}^{-1}$.
+[[nodiscard]] Eigen::Matrix2d compute_observation_information(
     const Eigen::Matrix2d& raw_cov,
     const GlobalMapConfig& config
 ) noexcept {
-    Eigen::Matrix2d cond_cov =
-        condition_world_observation_covariance(raw_cov, config);
-    const double corr_cap = std::clamp(config.max_observation_correlation, 0.0, 0.95);
-    const double max_corr = corr_cap * std::sqrt(cond_cov(0, 0) * cond_cov(1, 1));
-    cond_cov(0, 1) = std::clamp(cond_cov(0, 1), -max_corr, max_corr);
-    cond_cov(1, 0) = cond_cov(0, 1);
-    return invert_2x2_spd(cond_cov);
+    return geometry::invert_2x2_spd(
+        condition_world_observation_covariance(raw_cov, config)
+    );
 }
 
-// Caps the eigenvalues of a 2x2 information matrix $\Lambda$ at $1 / \sigma_{\min}^2$ so repeated
-// measurements with shared calibration errors cannot collapse marginal covariance to zero.
+// Caps the eigenvalues of a 2x2 information matrix $\Lambda$ at $1 / \sigma_{\min}^2$ when computing
+// marginal covariance so repeated measurements with shared calibration errors cannot collapse uncertainty to zero.
 [[nodiscard]] Eigen::Matrix2d clamp_information_matrix(
     const Eigen::Matrix2d& info_mat,
     const GlobalMapConfig& config
@@ -124,27 +92,13 @@ struct LandmarkAssociationClassification {
     return (evecs * evals.asDiagonal() * evecs.transpose()).eval();
 }
 
-// Extracts a bounded world-frame $3 \times 3$ local pose covariance for measurement projection.
-[[nodiscard]] Eigen::Matrix3d extract_bounded_local_pose_covariance(
-    const odometry::OdometryResult& odometry,
+// Bounds the translational and yaw variances of a $3 \times 3$ pose covariance matrix,
+// dropping translation-yaw cross-terms so lever-arm anti-correlation does not artificially
+// shrink propagated world-frame landmark observation uncertainty.
+[[nodiscard]] Eigen::Matrix3d bound_pose_covariance(
+    const Eigen::Matrix3d& raw_cov,
     const GlobalMapConfig& config
 ) noexcept {
-    Eigen::Matrix3d raw_cov = Eigen::Matrix3d::Zero();
-    if (odometry.latest_registration.is_accepted()) {
-        raw_cov = odometry.latest_registration.covariance;
-    } else if (odometry.latest_node.has_value() &&
-               !odometry.latest_node->relative_covariance.isZero(1.0e-12)) {
-        raw_cov = odometry.latest_node->relative_covariance;
-    } else {
-        raw_cov = odometry.current_pose_covariance;
-    }
-
-    // Rotate the local vehicle-frame step covariance into the world frame via $R(\psi_w)$.
-    const Eigen::Matrix2d r_w = odometry.current_pose.rotation_matrix();
-    Eigen::Matrix3d world_cov = raw_cov;
-    world_cov.topLeftCorner<2, 2>() =
-        (r_w * raw_cov.topLeftCorner<2, 2>() * r_w.transpose()).eval();
-
     const double max_trans_var =
         utils::siValue(config.max_local_pose_trans_sigma) *
         utils::siValue(config.max_local_pose_trans_sigma);
@@ -152,18 +106,44 @@ struct LandmarkAssociationClassification {
         utils::siValue(config.max_local_pose_yaw_sigma) *
         utils::siValue(config.max_local_pose_yaw_sigma);
 
-    world_cov(0, 0) = std::clamp(world_cov(0, 0), 0.0, max_trans_var);
-    world_cov(1, 1) = std::clamp(world_cov(1, 1), 0.0, max_trans_var);
-    world_cov(2, 2) = std::clamp(world_cov(2, 2), 0.0, max_yaw_var);
-    const double max_off_diag = std::sqrt(world_cov(0, 0) * world_cov(1, 1));
-    world_cov(0, 1) = std::clamp(world_cov(0, 1), -max_off_diag, max_off_diag);
-    world_cov(1, 0) = world_cov(0, 1);
-    world_cov(0, 2) = 0.0;
-    world_cov(2, 0) = 0.0;
-    world_cov(1, 2) = 0.0;
-    world_cov(2, 1) = 0.0;
+    Eigen::Matrix3d bounded = Eigen::Matrix3d::Zero();
+    bounded(0, 0) = std::clamp(raw_cov(0, 0), 0.0, max_trans_var);
+    bounded(1, 1) = std::clamp(raw_cov(1, 1), 0.0, max_trans_var);
+    bounded(2, 2) = std::clamp(raw_cov(2, 2), 0.0, max_yaw_var);
 
-    return world_cov;
+    const double max_xy = std::sqrt(bounded(0, 0) * bounded(1, 1));
+    const double sym_xy = 0.5 * (raw_cov(0, 1) + raw_cov(1, 0));
+    bounded(0, 1) = std::clamp(sym_xy, -max_xy, max_xy);
+    bounded(1, 0) = bounded(0, 1);
+    return bounded;
+}
+
+// Extracts a bounded world-frame $3 \times 3$ pose covariance for measurement projection.
+// Vehicle-frame relative step covariances are bounded in the vehicle frame first and then rotated
+// into the world frame via $J_{\text{rot}} \Sigma_{\text{local}} J_{\text{rot}}^\top$, while a world-frame
+// fallback covariance is bounded directly without double-rotating.
+[[nodiscard]] Eigen::Matrix3d extract_bounded_world_pose_covariance(
+    const odometry::OdometryResult& odometry,
+    const GlobalMapConfig& config
+) noexcept {
+    if (odometry.latest_registration.is_accepted()) {
+        const Eigen::Matrix3d bounded_local =
+            bound_pose_covariance(odometry.latest_registration.covariance, config);
+        return geometry::rotate_pose_covariance_to_world(
+            odometry.current_pose,
+            bounded_local
+        );
+    }
+    if (odometry.latest_node.has_value() &&
+        !odometry.latest_node->relative_covariance.isZero(1.0e-12)) {
+        const Eigen::Matrix3d bounded_local =
+            bound_pose_covariance(odometry.latest_node->relative_covariance, config);
+        return geometry::rotate_pose_covariance_to_world(
+            odometry.current_pose,
+            bounded_local
+        );
+    }
+    return bound_pose_covariance(odometry.current_pose_covariance, config);
 }
 
 // Computes additive cost penalty for color compatibility between a landmark and observation,
@@ -173,22 +153,19 @@ struct LandmarkAssociationClassification {
     const LocalConeObservation& obs,
     const GlobalMapConfig& config
 ) noexcept {
-    if (landmark.color == perception::ConeColor::Unknown ||
-        obs.color == perception::ConeColor::Unknown) {
-        return config.unknown_color_penalty;
-    }
-    if (landmark.color == obs.color) {
-        return 0.0;
-    }
-    if (perception::is_orange_family(landmark.color) &&
-        perception::is_orange_family(obs.color)) {
-        return config.orange_variant_penalty;
-    }
-    if (landmark.status == LandmarkStatus::Confirmed ||
-        obs.confidence >= config.confident_color_threshold) {
-        return std::nullopt;
-    }
-    return config.low_confidence_color_mismatch_penalty;
+    return perception::compute_color_match_penalty(
+        landmark.color,
+        landmark.status == LandmarkStatus::Confirmed,
+        obs.color,
+        obs.confidence,
+        perception::ColorMatchConfig{
+            .unknown_color_penalty = config.unknown_color_penalty,
+            .orange_variant_penalty = config.orange_variant_penalty,
+            .low_confidence_color_mismatch_penalty = config.low_confidence_color_mismatch_penalty,
+            .confident_color_threshold = config.confident_color_threshold,
+            .min_color_evidence_weight = config.min_color_evidence_weight
+        }
+    );
 }
 
 // Computes world-frame Mahalanobis distance between a persistent landmark and a projected observation:
@@ -203,7 +180,10 @@ struct LandmarkAssociationClassification {
         utils::siValue(obs_rec.world_position) - utils::siValue(landmark.position);
 
     const uint64_t missed_gap = (current_frame > landmark.last_observed_frame + 1)
-        ? std::min<uint64_t>(25, current_frame - landmark.last_observed_frame - 1)
+        ? std::min<uint64_t>(
+              config.max_drift_missed_frames,
+              current_frame - landmark.last_observed_frame - 1
+          )
         : 0;
     const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
     const double drift_var_m2 =
@@ -217,14 +197,7 @@ struct LandmarkAssociationClassification {
         utils::siValue(landmark.marginal_covariance) + obs_cov;
     s_cov.diagonal().array() += drift_var_m2;
 
-    const double det = s_cov(0, 0) * s_cov(1, 1) - s_cov(0, 1) * s_cov(1, 0);
-    if (det <= 1.0e-12) {
-        return std::nullopt;
-    }
-
-    const Eigen::Matrix2d s_inv = invert_2x2_spd(s_cov);
-    const double d2 = residual_m.transpose() * s_inv * residual_m;
-    return std::sqrt(std::max(0.0, d2));
+    return geometry::mahalanobis_distance_2d(residual_m, s_cov);
 }
 
 // Builds the gated Mahalanobis and assignment cost matrices between active landmarks and current observations.
@@ -334,8 +307,9 @@ struct LandmarkAssociationClassification {
     return mats;
 }
 
-// Classifies Hungarian assignments between active landmarks and frame observations, flagging ambiguous matches.
-[[nodiscard]] LandmarkAssociationClassification classify_landmark_associations(
+// Classifies Hungarian assignments between active landmarks and frame observations using the shared
+// 4-pass gated classifier plus track-ownership and physical-separation duplicate guards.
+[[nodiscard]] tracking::GatedAssociationResult classify_landmark_associations(
     const std::vector<GlobalLandmark>& landmarks,
     const LandmarkAssociationMatrices& mats,
     const std::vector<ProjectedFrameObservation>& frame_obs,
@@ -345,174 +319,69 @@ struct LandmarkAssociationClassification {
     const size_t num_active = mats.active_landmark_indices.size();
     const size_t num_obs = frame_obs.size();
 
-    LandmarkAssociationClassification result{
-        .obs_matched_active_idx = std::vector<std::optional<size_t>>(num_obs, std::nullopt),
-        .obs_ambiguous = std::vector<bool>(num_obs, false),
-        .obs_mahalanobis = std::vector<double>(num_obs, 0.0),
-        .obs_competing_landmark_id = std::vector<std::optional<utils::LandmarkId>>(num_obs, std::nullopt),
-        .obs_competing_landmark_status = std::vector<LandmarkStatus>(num_obs, LandmarkStatus::Tentative)
-    };
-
-    constexpr double inf = std::numeric_limits<double>::infinity();
-    std::vector<double> lm_assigned_maha(num_active, inf);
-    std::vector<double> obs_assigned_maha(num_obs, inf);
-    for (const tracking::AssignmentPair& pair : candidate_matches) {
-        const double maha = mats.maha_matrix(
-            static_cast<Eigen::Index>(pair.row),
-            static_cast<Eigen::Index>(pair.col)
-        );
-        lm_assigned_maha[pair.row] = maha;
-        obs_assigned_maha[pair.col] = maha;
+    std::vector<Eigen::Vector2d> obs_positions_m;
+    obs_positions_m.reserve(num_obs);
+    for (const ProjectedFrameObservation& obs : frame_obs) {
+        obs_positions_m.push_back(utils::siValue(obs.record.world_position));
     }
 
-    struct EvaluatedMatch {
-        tracking::AssignmentPair pair;
-        double best_maha{0.0};
-        std::vector<size_t> competing_obs{};
-        bool is_ambiguous{false};
-    };
+    std::vector<uint8_t> landmark_priority;
+    landmark_priority.reserve(num_active);
+    for (size_t idx : mats.active_landmark_indices) {
+        landmark_priority.push_back(
+            landmarks[idx].status == LandmarkStatus::Confirmed ? uint8_t{1} : uint8_t{0}
+        );
+    }
 
-    const double min_sep_m = utils::siValue(config.min_ambiguous_separation);
-    std::vector<EvaluatedMatch> evaluated;
-    evaluated.reserve(candidate_matches.size());
-
-    // Pass 1: Check each candidate match for competing observations or competing landmarks.
+    std::vector<uint8_t> candidate_exempt_mask;
+    candidate_exempt_mask.reserve(candidate_matches.size());
     for (const tracking::AssignmentPair& pair : candidate_matches) {
-        const size_t r = pair.row;
-        const size_t c = pair.col;
-        const GlobalLandmark& assigned_lm = landmarks[mats.active_landmark_indices[r]];
-        const ProjectedFrameObservation& assigned_obs = frame_obs[c];
-        const double best_maha = lm_assigned_maha[r];
-        const double max_comp_maha =
-            std::min(config.mahalanobis_gate, best_maha + config.ambiguous_mahalanobis_margin);
-
+        const GlobalLandmark& assigned_lm = landmarks[mats.active_landmark_indices[pair.row]];
+        const ProjectedFrameObservation& assigned_obs = frame_obs[pair.col];
         const bool has_track_continuity =
             assigned_lm.latest_track_id.has_value() &&
             *assigned_lm.latest_track_id == assigned_obs.track_id;
-
-        std::vector<size_t> comp_obs;
-        if (!has_track_continuity) {
-            for (size_t j = 0; j < num_obs; ++j) {
-                if (j == c) {
-                    continue;
-                }
-                const double alt_maha =
-                    mats.maha_matrix(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(j));
-                if (obs_assigned_maha[j] + config.ambiguous_mahalanobis_margin < alt_maha) {
-                    continue;
-                }
-                if (alt_maha <= max_comp_maha) {
-                    const double sep_m = utils::siValue(utils::distance(
-                        frame_obs[j].record.world_position,
-                        assigned_obs.record.world_position
-                    ));
-                    if (sep_m > min_sep_m) {
-                        comp_obs.push_back(j);
-                    }
-                }
-            }
-        }
-
-        bool has_competing_landmark = false;
-        if (!has_track_continuity) {
-            for (size_t i = 0; i < num_active; ++i) {
-                if (i == r) {
-                    continue;
-                }
-                const GlobalLandmark& alt_lm = landmarks[mats.active_landmark_indices[i]];
-                if (assigned_lm.status == LandmarkStatus::Confirmed &&
-                    alt_lm.status == LandmarkStatus::Tentative) {
-                    continue;
-                }
-                const double alt_maha =
-                    mats.maha_matrix(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(c));
-                if (lm_assigned_maha[i] + config.ambiguous_mahalanobis_margin < alt_maha) {
-                    continue;
-                }
-                if (alt_maha <= max_comp_maha) {
-                    has_competing_landmark = true;
-                    break;
-                }
-            }
-        }
-
-        evaluated.push_back(EvaluatedMatch{
-            .pair = pair,
-            .best_maha = best_maha,
-            .competing_obs = std::move(comp_obs),
-            .is_ambiguous = !comp_obs.empty() || has_competing_landmark
-        });
+        candidate_exempt_mask.push_back(has_track_continuity ? uint8_t{1} : uint8_t{0});
     }
 
-    // Pass 2: Commit unambiguous matches first.
-    std::vector<std::optional<size_t>> lm_matched_obs(num_active, std::nullopt);
-    for (const EvaluatedMatch& ev : evaluated) {
-        if (ev.is_ambiguous) {
-            continue;
-        }
-        result.obs_matched_active_idx[ev.pair.col] = ev.pair.row;
-        result.obs_mahalanobis[ev.pair.col] = ev.best_maha;
-        lm_matched_obs[ev.pair.row] = ev.pair.col;
-    }
+    tracking::GatedAssociationResult result = tracking::classify_gated_associations(
+        mats.maha_matrix,
+        candidate_matches,
+        obs_positions_m,
+        landmark_priority,
+        tracking::GatedAssociationConfig{
+            .mahalanobis_gate = config.mahalanobis_gate,
+            .ambiguous_mahalanobis_margin = config.ambiguous_mahalanobis_margin,
+            .min_ambiguous_col_separation_m = utils::siValue(config.min_ambiguous_separation)
+        },
+        candidate_exempt_mask
+    );
 
-    // Pass 3: Mark rejected ambiguous pairs and their unmatched competing observations.
-    for (const EvaluatedMatch& ev : evaluated) {
-        if (!ev.is_ambiguous) {
-            continue;
-        }
-        const GlobalLandmark& lm = landmarks[mats.active_landmark_indices[ev.pair.row]];
-        auto mark_ambiguous = [&](size_t obs_idx, double maha_dist) {
-            if (result.obs_matched_active_idx[obs_idx].has_value()) {
-                return;
-            }
-            result.obs_ambiguous[obs_idx] = true;
-            result.obs_mahalanobis[obs_idx] = maha_dist;
-            result.obs_competing_landmark_id[obs_idx] = lm.id;
-            result.obs_competing_landmark_status[obs_idx] = lm.status;
-        };
-
-        mark_ambiguous(ev.pair.col, ev.best_maha);
-        for (size_t alt_c : ev.competing_obs) {
-            const double alt_maha = mats.maha_matrix(
-                static_cast<Eigen::Index>(ev.pair.row),
-                static_cast<Eigen::Index>(alt_c)
-            );
-            mark_ambiguous(alt_c, alt_maha);
-        }
-    }
-
-    // Pass 4: Prevent any remaining unmatched observation that fell inside an unmatched landmark's gate,
-    // is too close to an already-matched landmark, or belongs to a TrackId that already owns an active landmark
-    // from spawning a duplicate landmark.
-    const double min_distinct_sep_m =
-        utils::siValue(config.min_distinct_cone_separation);
+    // Supplement Pass 4: block any remaining unmatched observation that belongs to a TrackId already
+    // owning a recent active landmark or lies within min_distinct_cone_separation of an active landmark.
+    const double min_distinct_sep_m = utils::siValue(config.min_distinct_cone_separation);
     for (size_t c = 0; c < num_obs; ++c) {
-        if (result.obs_matched_active_idx[c].has_value() || result.obs_ambiguous[c]) {
+        if (result.col_matched_row[c].has_value() ||
+            result.col_ambiguous_row[c].has_value()) {
             continue;
         }
         for (size_t r = 0; r < num_active; ++r) {
             const GlobalLandmark& lm = landmarks[mats.active_landmark_indices[r]];
-            const double d_maha =
-                mats.maha_matrix(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c));
             const bool owns_same_recent_track =
                 lm.latest_track_id.has_value() &&
                 *lm.latest_track_id == frame_obs[c].track_id &&
                 (frame_obs[c].record.frame_index <=
                  lm.last_observed_frame + config.recent_track_lock_frames);
-
             const double dist_to_lm_m = utils::siValue(
                 utils::distance(lm.position, frame_obs[c].record.world_position)
             );
-            const bool inside_unmatched_lm_gate =
-                !lm_matched_obs[r].has_value() && d_maha <= config.mahalanobis_gate;
-            const bool too_close_to_matched_lm =
-                lm_matched_obs[r].has_value() && dist_to_lm_m < min_distinct_sep_m;
-
-            if (owns_same_recent_track || inside_unmatched_lm_gate || too_close_to_matched_lm) {
-                result.obs_ambiguous[c] = true;
-                result.obs_mahalanobis[c] = std::isfinite(d_maha) ? d_maha : 0.0;
-                result.obs_competing_landmark_id[c] = lm.id;
-                result.obs_competing_landmark_status[c] = lm.status;
+            if (owns_same_recent_track || dist_to_lm_m < min_distinct_sep_m) {
+                const double d_maha = mats.maha_matrix(
+                    static_cast<Eigen::Index>(r),
+                    static_cast<Eigen::Index>(c)
+                );
+                result.col_ambiguous_row[c] = r;
+                result.col_mahalanobis[c] = std::isfinite(d_maha) ? d_maha : 0.0;
                 break;
             }
         }
@@ -521,9 +390,9 @@ struct LandmarkAssociationClassification {
     return result;
 }
 
-// Probabilistically fuses a new world-frame observation into an existing landmark using canonical information form
-// with Huber robust downweighting for high-innovation measurements:
-// $$ w_{\text{eff}} = w_{\text{indep}} \cdot \min\!\left(1,\; \frac{k_{\text{Huber}}}{d_M}\right), \quad \Lambda_i^+ = \text{clamp}\!\left(\Lambda_i + w_{\text{eff}} \Sigma_{\text{meas},w}^{-1}\right) $$
+// Probabilistically fuses a new world-frame observation into an existing landmark using cumulative
+// canonical information form with Huber robust downweighting for high-innovation measurements:
+// $$ w_{\text{eff}} = w_{\text{indep}} \cdot \min\!\left(1,\; \frac{k_{\text{Huber}}}{d_M}\right), \quad \Lambda_i^+ = \Lambda_i + w_{\text{eff}} \Lambda_{\text{meas}}, \quad \boldsymbol{\eta}_i^+ = \boldsymbol{\eta}_i + w_{\text{eff}} \Lambda_{\text{meas}}\mathbf{z}_w $$
 void fuse_observation_into_landmark(
     GlobalLandmark& landmark,
     const LandmarkObservationRecord& obs_rec,
@@ -532,49 +401,46 @@ void fuse_observation_into_landmark(
     GlobalMapDiagnostics& diag
 ) {
     const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
-    const Eigen::Matrix2d meas_cov_m2 =
+    Eigen::Matrix2d meas_cov_m2 =
         utils::siValue(obs_rec.world_observation_covariance);
-    const Eigen::Matrix2d meas_info =
-        compute_decoupled_observation_information(meas_cov_m2, config);
 
-    const double raw_base_gain =
-        (landmark.status == LandmarkStatus::Confirmed && landmark.observation_count >= 5)
-            ? config.confirmed_observation_information_gain
-            : config.repeated_observation_information_gain;
-    const double base_gain = std::clamp(raw_base_gain, 0.02, 1.0);
+    // Account for accumulated dead-reckoning pose drift over the frames elapsed since this
+    // landmark was anchored so late close-range observations do not pull confirmed landmarks.
+    const uint64_t frame_span = (obs_rec.frame_index > landmark.created_frame)
+        ? std::min<uint64_t>(
+              config.max_drift_missed_frames,
+              obs_rec.frame_index - landmark.created_frame
+          )
+        : 0;
+    const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
+    meas_cov_m2.diagonal().array() +=
+        static_cast<double>(frame_span) * drift_sigma_m * drift_sigma_m;
+
+    const Eigen::Matrix2d meas_info =
+        compute_observation_information(meas_cov_m2, config);
+
+    const double base_gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
     const double huber_weight =
         (mahalanobis_dist > config.huber_mahalanobis_threshold && mahalanobis_dist > 1.0e-6)
             ? (config.huber_mahalanobis_threshold / mahalanobis_dist)
             : 1.0;
     const double gain = base_gain * huber_weight;
 
-    Eigen::Matrix2d effective_meas_info = meas_info;
-    if (landmark.status == LandmarkStatus::Confirmed && landmark.observation_count >= 5) {
-        const double max_conf_info =
-            std::max(1.0, config.max_confirmed_observation_information);
-        const double corr_cap = std::clamp(config.max_observation_correlation, 0.0, 0.95);
-        effective_meas_info(0, 0) = std::min(effective_meas_info(0, 0), max_conf_info);
-        effective_meas_info(1, 1) = std::min(effective_meas_info(1, 1), max_conf_info);
-        const double max_off =
-            corr_cap * std::sqrt(effective_meas_info(0, 0) * effective_meas_info(1, 1));
-        effective_meas_info(0, 1) = std::clamp(effective_meas_info(0, 1), -max_off, max_off);
-        effective_meas_info(1, 0) = effective_meas_info(0, 1);
-    }
+    const Eigen::Matrix2d updated_info =
+        landmark.information_matrix + gain * meas_info;
+    const Eigen::Vector2d updated_eta =
+        landmark.information_vector + gain * (meas_info * z_w);
+    const Eigen::Vector2d fused_pos_m =
+        geometry::invert_2x2_spd(updated_info) * updated_eta;
 
-    const Eigen::Matrix2d raw_info =
-        landmark.information_matrix + gain * effective_meas_info;
-    const Eigen::Vector2d raw_eta =
-        landmark.information_vector + gain * (effective_meas_info * z_w);
-    const Eigen::Vector2d fused_pos_m = invert_2x2_spd(raw_info) * raw_eta;
-
-    const Eigen::Matrix2d clamped_info = clamp_information_matrix(raw_info, config);
-    const Eigen::Matrix2d marginal_cov_m2 = invert_2x2_spd(clamped_info);
+    const Eigen::Matrix2d clamped_info = clamp_information_matrix(updated_info, config);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
 
     landmark.position = utils::pos2d(fused_pos_m);
     landmark.marginal_covariance = utils::cov2d(marginal_cov_m2);
     landmark.latest_observation_covariance = obs_rec.world_observation_covariance;
-    landmark.information_matrix = clamped_info;
-    landmark.information_vector = clamped_info * fused_pos_m;
+    landmark.information_matrix = updated_info;
+    landmark.information_vector = updated_eta;
 
     const double color_weight = std::max(
         config.min_color_evidence_weight,
@@ -613,11 +479,11 @@ void fuse_observation_into_landmark(
     const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
     const Eigen::Matrix2d meas_cov_m2 =
         utils::siValue(obs_rec.world_observation_covariance);
-    const Eigen::Matrix2d clamped_info = clamp_information_matrix(
-        compute_decoupled_observation_information(meas_cov_m2, config),
-        config
-    );
-    const Eigen::Matrix2d marginal_cov_m2 = invert_2x2_spd(clamped_info);
+    const Eigen::Matrix2d initial_info =
+        compute_observation_information(meas_cov_m2, config);
+    const Eigen::Matrix2d clamped_info =
+        clamp_information_matrix(initial_info, config);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
 
     const double color_weight = std::max(
         config.min_color_evidence_weight,
@@ -642,8 +508,8 @@ void fuse_observation_into_landmark(
         .position = obs_rec.world_position,
         .marginal_covariance = utils::cov2d(marginal_cov_m2),
         .latest_observation_covariance = obs_rec.world_observation_covariance,
-        .information_matrix = clamped_info,
-        .information_vector = clamped_info * z_w,
+        .information_matrix = initial_info,
+        .information_vector = initial_info * z_w,
         .color = color_est.dominant_color,
         .color_evidence = color_est.evidence,
         .observation_history = {obs_rec},
@@ -690,18 +556,6 @@ void reject_false_tentative_landmarks(
         }
 
         const uint64_t unseen_frames = current_frame - lm.last_observed_frame;
-        const double marginal_trace_m2 =
-            utils::siValue(lm.marginal_covariance).trace();
-        if (!expected_in_fov &&
-            lm.expected_in_fov_misses < config.max_tentative_in_fov_misses &&
-            lm.observation_count >= config.min_observations_to_confirm_on_fov_exit &&
-            marginal_trace_m2 <= config.max_fov_exit_confirmation_variance_m2 &&
-            unseen_frames >= 3) {
-            lm.status = LandmarkStatus::Confirmed;
-            ++diag.newly_confirmed_count;
-            continue;
-        }
-
         if (lm.expected_in_fov_misses >= config.max_tentative_in_fov_misses ||
             unseen_frames > config.max_tentative_unseen_frames) {
             lm.status = LandmarkStatus::Rejected;
@@ -712,15 +566,29 @@ void reject_false_tentative_landmarks(
 
 // Returns true if two landmarks have ever been observed in the same video frame, meaning they
 // were simultaneously visible as two distinct cones and must never be merged.
+// Uses an O(1) frame-interval check followed by an O(H_a + H_b) two-pointer scan on sorted histories.
 [[nodiscard]] bool have_overlapping_observation_frames(
     const GlobalLandmark& a,
     const GlobalLandmark& b
 ) noexcept {
-    for (const LandmarkObservationRecord& rec_a : a.observation_history) {
-        for (const LandmarkObservationRecord& rec_b : b.observation_history) {
-            if (rec_a.frame_index == rec_b.frame_index) {
-                return true;
-            }
+    if (a.observation_history.empty() || b.observation_history.empty() ||
+        a.last_observed_frame < b.created_frame ||
+        b.last_observed_frame < a.created_frame) {
+        return false;
+    }
+
+    size_t ia = 0;
+    size_t ib = 0;
+    while (ia < a.observation_history.size() && ib < b.observation_history.size()) {
+        const uint64_t fa = a.observation_history[ia].frame_index;
+        const uint64_t fb = b.observation_history[ib].frame_index;
+        if (fa == fb) {
+            return true;
+        }
+        if (fa < fb) {
+            ++ia;
+        } else {
+            ++ib;
         }
     }
     return false;
@@ -749,30 +617,29 @@ void merge_duplicate_into_primary(
 ) {
     const bool was_tentative = (primary.status == LandmarkStatus::Tentative);
 
-    const Eigen::Matrix2d raw_info =
+    const Eigen::Matrix2d updated_info =
         primary.information_matrix +
         config.repeated_observation_information_gain * duplicate.information_matrix;
-    const Eigen::Vector2d raw_eta =
+    const Eigen::Vector2d updated_eta =
         primary.information_vector +
         config.repeated_observation_information_gain * duplicate.information_vector;
-    const Eigen::Vector2d fused_pos_m = invert_2x2_spd(raw_info) * raw_eta;
+    const Eigen::Vector2d fused_pos_m =
+        geometry::invert_2x2_spd(updated_info) * updated_eta;
 
-    const Eigen::Matrix2d clamped_info = clamp_information_matrix(raw_info, config);
-    const Eigen::Matrix2d marginal_cov_m2 = invert_2x2_spd(clamped_info);
+    const Eigen::Matrix2d clamped_info = clamp_information_matrix(updated_info, config);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::invert_2x2_spd(clamped_info);
     primary.position = utils::pos2d(fused_pos_m);
     primary.marginal_covariance = utils::cov2d(marginal_cov_m2);
-    primary.information_matrix = clamped_info;
-    primary.information_vector = clamped_info * fused_pos_m;
+    primary.information_matrix = updated_info;
+    primary.information_vector = updated_eta;
 
-    for (size_t k = 0; k < primary.color_evidence.size(); ++k) {
-        primary.color_evidence[k] += duplicate.color_evidence[k];
-    }
-    const auto best_it = std::ranges::max_element(primary.color_evidence);
-    if (*best_it > 0.0) {
-        primary.color = static_cast<perception::ConeColor>(
-            std::distance(primary.color_evidence.begin(), best_it)
-        );
-    }
+    const perception::ColorEstimate merged_color = perception::merge_color_evidence(
+        primary.color_evidence,
+        duplicate.color_evidence,
+        primary.color
+    );
+    primary.color_evidence = merged_color.evidence;
+    primary.color = merged_color.dominant_color;
 
     primary.observation_history.insert(
         primary.observation_history.end(),
@@ -788,6 +655,8 @@ void merge_duplicate_into_primary(
 
     primary.observation_count =
         static_cast<uint32_t>(primary.observation_history.size());
+    primary.created_frame =
+        std::min(primary.created_frame, duplicate.created_frame);
     if (duplicate.last_observed_frame >= primary.last_observed_frame) {
         primary.last_observed_frame = duplicate.last_observed_frame;
         primary.last_observed_pose_id = duplicate.last_observed_pose_id;
@@ -832,21 +701,18 @@ void deduplicate_converged_landmarks(
                 continue;
             }
 
-            const double dist_m =
-                utils::siValue(utils::distance(landmarks[i].position, landmarks[j].position));
-            if (dist_m > max_dup_dist_m) {
+            const Eigen::Vector2d diff_m =
+                utils::siValue(landmarks[i].position) - utils::siValue(landmarks[j].position);
+            if (diff_m.norm() > max_dup_dist_m) {
                 continue;
             }
 
-            const Eigen::Vector2d diff_m =
-                utils::siValue(landmarks[i].position) - utils::siValue(landmarks[j].position);
             const Eigen::Matrix2d combined_cov =
                 utils::siValue(landmarks[i].marginal_covariance) +
                 utils::siValue(landmarks[j].marginal_covariance);
-            const double d_maha = std::sqrt(
-                std::max(0.0, (diff_m.transpose() * invert_2x2_spd(combined_cov) * diff_m)(0, 0))
-            );
-            if (d_maha > config.duplicate_merge_mahalanobis_gate) {
+            const std::optional<double> d_maha =
+                geometry::mahalanobis_distance_2d(diff_m, combined_cov);
+            if (!d_maha.has_value() || *d_maha > config.duplicate_merge_mahalanobis_gate) {
                 continue;
             }
 
@@ -865,6 +731,161 @@ void deduplicate_converged_landmarks(
             }
         }
     }
+}
+
+// Collects current-frame matched track observations and projects them into the world frame.
+[[nodiscard]] std::vector<ProjectedFrameObservation> project_current_frame_observations(
+    const std::vector<tracking::ConeTrack>& tracks,
+    const odometry::OdometryResult& odometry,
+    utils::PoseId current_pose_id,
+    const GlobalMapConfig& config
+) {
+    const Eigen::Matrix3d world_pose_cov =
+        extract_bounded_world_pose_covariance(odometry, config);
+
+    std::vector<ProjectedFrameObservation> frame_obs;
+    frame_obs.reserve(tracks.size());
+
+    for (const tracking::ConeTrack& track : tracks) {
+        if (track.missed_frames > 0 || !track.matched_detection_id.has_value()) {
+            continue;
+        }
+        LocalConeObservation local_obs = track.latest_observation;
+        if (local_obs.color == perception::ConeColor::Unknown &&
+            track.color != perception::ConeColor::Unknown) {
+            local_obs.color = track.color;
+        }
+
+        frame_obs.push_back(ProjectedFrameObservation{
+            .track_id = track.id,
+            .track_state = track.state,
+            .track_hits = track.total_hits,
+            .record = project_observation_to_world(
+                local_obs,
+                track.id,
+                current_pose_id,
+                odometry.frame_index,
+                odometry.current_pose,
+                world_pose_cov,
+                config.cone_base_sigma_floor
+            )
+        });
+    }
+    return frame_obs;
+}
+
+// Applies classified associations by fusing matched observations, recording ambiguous rejections,
+// and initializing new Tentative landmarks for eligible unmatched observations.
+[[nodiscard]] std::vector<FrameLandmarkAssociation> apply_landmark_associations(
+    std::vector<GlobalLandmark>& stored_landmarks,
+    uint64_t& next_landmark_id,
+    const LandmarkAssociationMatrices& matrices,
+    const std::vector<ProjectedFrameObservation>& frame_obs,
+    const tracking::GatedAssociationResult& classification,
+    bool can_initialize_new_landmarks,
+    const GlobalMapConfig& config,
+    GlobalMapDiagnostics& diag
+) {
+    std::vector<FrameLandmarkAssociation> associations;
+    associations.reserve(frame_obs.size());
+    const double max_init_range_m = utils::siValue(config.max_initialization_range);
+
+    for (size_t c = 0; c < frame_obs.size(); ++c) {
+        const ProjectedFrameObservation& obs = frame_obs[c];
+
+        if (const std::optional<size_t> active_idx = classification.col_matched_row[c]) {
+            const size_t lm_idx = matrices.active_landmark_indices[*active_idx];
+            GlobalLandmark& lm = stored_landmarks[lm_idx];
+
+            fuse_observation_into_landmark(
+                lm,
+                obs.record,
+                classification.col_mahalanobis[c],
+                config,
+                diag
+            );
+            ++diag.matched_count;
+
+            associations.push_back(FrameLandmarkAssociation{
+                .track_id = obs.track_id,
+                .detection_id = obs.record.detection_id,
+                .landmark_id = lm.id,
+                .landmark_status = lm.status,
+                .outcome = LandmarkAssociationOutcome::MatchedExisting,
+                .world_observation_position = obs.record.world_position,
+                .world_observation_covariance = obs.record.world_observation_covariance,
+                .mahalanobis_distance = classification.col_mahalanobis[c]
+            });
+            continue;
+        }
+
+        if (const std::optional<size_t> comp_active_idx = classification.col_ambiguous_row[c]) {
+            const GlobalLandmark& comp_lm =
+                stored_landmarks[matrices.active_landmark_indices[*comp_active_idx]];
+            ++diag.ambiguous_count;
+            associations.push_back(FrameLandmarkAssociation{
+                .track_id = obs.track_id,
+                .detection_id = obs.record.detection_id,
+                .landmark_id = comp_lm.id,
+                .landmark_status = comp_lm.status,
+                .outcome = LandmarkAssociationOutcome::AmbiguousRejected,
+                .world_observation_position = obs.record.world_position,
+                .world_observation_covariance = obs.record.world_observation_covariance,
+                .mahalanobis_distance = classification.col_mahalanobis[c]
+            });
+            continue;
+        }
+
+        const double local_range_m =
+            utils::siValue(utils::norm(obs.record.local_observation.position));
+        const double local_var_trace_m2 =
+            utils::siValue(obs.record.local_observation.covariance).trace();
+        const bool track_ready_for_init =
+            (obs.track_hits >= config.min_track_hits_to_initialize) ||
+            (obs.track_state == tracking::TrackState::Confirmed) ||
+            (config.min_observations_to_confirm <= 1);
+
+        if (!can_initialize_new_landmarks ||
+            !track_ready_for_init ||
+            local_range_m > max_init_range_m ||
+            local_var_trace_m2 > config.max_initialization_variance_m2) {
+            associations.push_back(FrameLandmarkAssociation{
+                .track_id = obs.track_id,
+                .detection_id = obs.record.detection_id,
+                .landmark_id = std::nullopt,
+                .landmark_status = LandmarkStatus::Tentative,
+                .outcome = can_initialize_new_landmarks
+                    ? LandmarkAssociationOutcome::OutOfInitializationRange
+                    : LandmarkAssociationOutcome::UnobservablePoseSkipped,
+                .world_observation_position = obs.record.world_position,
+                .world_observation_covariance = obs.record.world_observation_covariance,
+                .mahalanobis_distance = 0.0
+            });
+            continue;
+        }
+
+        const utils::LandmarkId new_id{next_landmark_id++};
+        GlobalLandmark new_lm = create_initial_landmark(new_id, obs.record, config);
+        const LandmarkStatus initial_status = new_lm.status;
+        if (initial_status == LandmarkStatus::Confirmed) {
+            ++diag.newly_confirmed_count;
+        }
+        stored_landmarks.push_back(std::move(new_lm));
+        ++diag.new_landmarks_count;
+
+        associations.push_back(FrameLandmarkAssociation{
+            .track_id = obs.track_id,
+            .detection_id = obs.record.detection_id,
+            .landmark_id = new_id,
+            .landmark_status = initial_status,
+            .outcome = LandmarkAssociationOutcome::InitializedNew,
+            .world_observation_position = obs.record.world_position,
+            .world_observation_covariance = obs.record.world_observation_covariance,
+            .mahalanobis_distance = 0.0
+        });
+    }
+
+    return associations;
 }
 
 // Tallies final status counts and active world coordinate bounds across all stored landmarks.
@@ -1010,45 +1031,16 @@ GlobalMapResult GlobalConeMap::update(
     const utils::PoseId current_pose_id = odometry.latest_node.has_value()
         ? odometry.latest_node->pose_id
         : utils::PoseId{current_frame};
-    const Eigen::Matrix3d local_pose_cov =
-        extract_bounded_local_pose_covariance(odometry, this->config);
 
-    // 1. Collect current-frame matched track observations and project them into the world frame.
-    std::vector<ProjectedFrameObservation> frame_obs;
-    frame_obs.reserve(tracks.size());
-
-    for (const tracking::ConeTrack& track : tracks) {
-        if (track.missed_frames > 0 || !track.matched_detection_id.has_value()) {
-            continue;
-        }
-        LocalConeObservation local_obs = track.latest_observation;
-        if (local_obs.color == perception::ConeColor::Unknown &&
-            track.color != perception::ConeColor::Unknown) {
-            local_obs.color = track.color;
-        }
-
-        frame_obs.push_back(ProjectedFrameObservation{
-            .track_id = track.id,
-            .track_state = track.state,
-            .track_hits = track.total_hits,
-            .record = project_observation_to_world(
-                local_obs,
-                track.id,
-                current_pose_id,
-                current_frame,
-                odometry.current_pose,
-                local_pose_cov,
-                this->config.cone_base_sigma_floor
-            )
-        });
-    }
-
-    std::vector<FrameLandmarkAssociation> associations;
-    associations.reserve(frame_obs.size());
+    // 1. Project active current-frame cone observations into the world frame.
+    const std::vector<ProjectedFrameObservation> frame_obs =
+        project_current_frame_observations(tracks, odometry, current_pose_id, this->config);
 
     if (!pose_valid_for_mapping) {
+        std::vector<FrameLandmarkAssociation> skipped;
+        skipped.reserve(frame_obs.size());
         for (const ProjectedFrameObservation& obs : frame_obs) {
-            associations.push_back(FrameLandmarkAssociation{
+            skipped.push_back(FrameLandmarkAssociation{
                 .track_id = obs.track_id,
                 .detection_id = obs.record.detection_id,
                 .landmark_id = std::nullopt,
@@ -1065,7 +1057,7 @@ GlobalMapResult GlobalConeMap::update(
         finalize_diagnostics_and_bounds(this->stored_landmarks, diag, map_min, map_max);
         return GlobalMapResult{
             .landmarks = this->stored_landmarks,
-            .associations = std::move(associations),
+            .associations = std::move(skipped),
             .diagnostics = diag,
             .map_min = map_min,
             .map_max = map_max
@@ -1087,7 +1079,7 @@ GlobalMapResult GlobalConeMap::update(
         tracking::solve_hungarian(matrices.cost_matrix, max_valid_cost);
 
     // 3. Classify candidate matches into unambiguous associations vs. ambiguity rejections.
-    const LandmarkAssociationClassification classification =
+    const tracking::GatedAssociationResult classification =
         classify_landmark_associations(
             this->stored_landmarks,
             matrices,
@@ -1097,100 +1089,16 @@ GlobalMapResult GlobalConeMap::update(
         );
 
     // 4. Fuse unambiguous matches and initialize new Tentative landmarks for valid unmatched observations.
-    const double max_init_range_m = utils::siValue(this->config.max_initialization_range);
-
-    for (size_t c = 0; c < frame_obs.size(); ++c) {
-        const ProjectedFrameObservation& obs = frame_obs[c];
-
-        if (const std::optional<size_t> active_idx = classification.obs_matched_active_idx[c]) {
-            const size_t lm_idx = matrices.active_landmark_indices[*active_idx];
-            GlobalLandmark& lm = this->stored_landmarks[lm_idx];
-
-            fuse_observation_into_landmark(
-                lm,
-                obs.record,
-                classification.obs_mahalanobis[c],
-                this->config,
-                diag
-            );
-            ++diag.matched_count;
-
-            associations.push_back(FrameLandmarkAssociation{
-                .track_id = obs.track_id,
-                .detection_id = obs.record.detection_id,
-                .landmark_id = lm.id,
-                .landmark_status = lm.status,
-                .outcome = LandmarkAssociationOutcome::MatchedExisting,
-                .world_observation_position = obs.record.world_position,
-                .world_observation_covariance = obs.record.world_observation_covariance,
-                .mahalanobis_distance = classification.obs_mahalanobis[c]
-            });
-            continue;
-        }
-
-        if (classification.obs_ambiguous[c]) {
-            ++diag.ambiguous_count;
-            associations.push_back(FrameLandmarkAssociation{
-                .track_id = obs.track_id,
-                .detection_id = obs.record.detection_id,
-                .landmark_id = classification.obs_competing_landmark_id[c],
-                .landmark_status = classification.obs_competing_landmark_status[c],
-                .outcome = LandmarkAssociationOutcome::AmbiguousRejected,
-                .world_observation_position = obs.record.world_position,
-                .world_observation_covariance = obs.record.world_observation_covariance,
-                .mahalanobis_distance = classification.obs_mahalanobis[c]
-            });
-            continue;
-        }
-
-        const double local_range_m =
-            utils::siValue(utils::norm(obs.record.local_observation.position));
-        const double local_var_trace_m2 =
-            utils::siValue(obs.record.local_observation.covariance).trace();
-        const bool track_ready_for_init =
-            (obs.track_hits >= this->config.min_track_hits_to_initialize) ||
-            (obs.track_state == tracking::TrackState::Confirmed) ||
-            (this->config.min_observations_to_confirm <= 1);
-
-        if (!can_initialize_new_landmarks ||
-            !track_ready_for_init ||
-            local_range_m > max_init_range_m ||
-            local_var_trace_m2 > this->config.max_initialization_variance_m2) {
-            associations.push_back(FrameLandmarkAssociation{
-                .track_id = obs.track_id,
-                .detection_id = obs.record.detection_id,
-                .landmark_id = std::nullopt,
-                .landmark_status = LandmarkStatus::Tentative,
-                .outcome = can_initialize_new_landmarks
-                    ? LandmarkAssociationOutcome::OutOfInitializationRange
-                    : LandmarkAssociationOutcome::UnobservablePoseSkipped,
-                .world_observation_position = obs.record.world_position,
-                .world_observation_covariance = obs.record.world_observation_covariance,
-                .mahalanobis_distance = 0.0
-            });
-            continue;
-        }
-
-        const utils::LandmarkId new_id{this->next_landmark_id++};
-        GlobalLandmark new_lm = create_initial_landmark(new_id, obs.record, this->config);
-        const LandmarkStatus initial_status = new_lm.status;
-        if (initial_status == LandmarkStatus::Confirmed) {
-            ++diag.newly_confirmed_count;
-        }
-        this->stored_landmarks.push_back(std::move(new_lm));
-        ++diag.new_landmarks_count;
-
-        associations.push_back(FrameLandmarkAssociation{
-            .track_id = obs.track_id,
-            .detection_id = obs.record.detection_id,
-            .landmark_id = new_id,
-            .landmark_status = initial_status,
-            .outcome = LandmarkAssociationOutcome::InitializedNew,
-            .world_observation_position = obs.record.world_position,
-            .world_observation_covariance = obs.record.world_observation_covariance,
-            .mahalanobis_distance = 0.0
-        });
-    }
+    std::vector<FrameLandmarkAssociation> associations = apply_landmark_associations(
+        this->stored_landmarks,
+        this->next_landmark_id,
+        matrices,
+        frame_obs,
+        classification,
+        can_initialize_new_landmarks,
+        this->config,
+        diag
+    );
 
     // 5. Reject unconfirmed Tentative landmarks that are repeatedly missed inside the active camera FOV,
     // and safely deduplicate disjoint-frame landmarks that have converged onto the same physical cone.

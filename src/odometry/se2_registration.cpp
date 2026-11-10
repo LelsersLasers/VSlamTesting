@@ -393,8 +393,9 @@ ExtractedCorrespondences extract_correspondences(
             .weight = 1.0
         };
         const DecoupledVariances vars = compute_decoupled_variances(corr, config);
-        const double state_factor =
-            (track.state == tracking::TrackState::Confirmed) ? 1.0 : 0.65;
+        const double state_factor = (track.state == tracking::TrackState::Confirmed)
+            ? 1.0
+            : config.tentative_track_weight;
         corr.weight =
             state_factor / std::max(1.0e-4, vars.var_x_m2 + vars.var_y_m2);
 
@@ -497,8 +498,9 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
         const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
         const DecoupledVariances vars = compute_decoupled_variances(c, config);
-        const double state_factor =
-            (c.track_state == tracking::TrackState::Confirmed) ? 1.0 : 0.65;
+        const double state_factor = (c.track_state == tracking::TrackState::Confirmed)
+            ? 1.0
+            : config.tentative_track_weight;
         const double w_x = state_factor / vars.var_x_m2;
         const double w_y = state_factor / vars.var_y_m2;
 

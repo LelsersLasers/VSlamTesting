@@ -81,6 +81,7 @@ struct RegistrationConfig {
     double shared_trans_fraction_sigma{0.035};
     utils::Length shared_trans_floor_sigma{utils::length(0.012)};
     utils::Angle shared_yaw_floor_sigma{utils::degAngle(0.18)};
+    double tentative_track_weight{0.65};
 };
 
 // Analytical residual, combined observation covariance, and Jacobian for one correspondence.

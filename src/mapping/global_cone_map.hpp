@@ -56,9 +56,7 @@ struct GlobalMapConfig {
 
     uint32_t min_track_hits_to_initialize{2};
     uint32_t min_observations_to_confirm{3};
-    double max_confirmation_variance_m2{0.25};
-    uint32_t min_observations_to_confirm_on_fov_exit{4};
-    double max_fov_exit_confirmation_variance_m2{0.75};
+    double max_confirmation_variance_m2{0.45};
     uint32_t max_tentative_in_fov_misses{3};
     uint64_t max_tentative_unseen_frames{24};
 
@@ -72,16 +70,14 @@ struct GlobalMapConfig {
     // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
     // narrow-baseline ray-triangulation overshoot and overconfident covariance collapse.
     double repeated_observation_information_gain{0.65};
-    double confirmed_observation_information_gain{0.18};
     double cross_ray_variance_fraction{0.045};
-    double max_observation_correlation{0.70};
-    double max_confirmed_observation_information{25.0};
     utils::Length cone_base_sigma_floor{utils::length(0.03)};
     utils::Length min_landmark_positional_sigma{utils::length(0.04)};
 
     utils::Length max_local_pose_trans_sigma{utils::length(0.35)};
     utils::Angle max_local_pose_yaw_sigma{utils::degAngle(3.0)};
     utils::Length drift_sigma_per_missed_frame{utils::length(0.04)};
+    uint64_t max_drift_missed_frames{25};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
