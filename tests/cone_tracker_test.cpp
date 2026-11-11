@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
@@ -161,23 +162,112 @@ void test_ground_to_pixel_roundtrip() {
             .base_uv = cv::Point2f(620.0f, 590.0f),
             .color = perception::ConeColor::Blue,
             .confidence = 0.92f
+        },
+        perception::ConeDetection{
+            .id = utils::DetectionId{2},
+            .bbox = cv::Rect(600, 500, 48, 90),
+            .base_uv = cv::Point2f(620.0f, 590.0f),
+            .color = perception::ConeColor::BigOrange,
+            .confidence = 0.92f
         }
     };
 
     const std::vector<mapping::LocalConeObservation> obs = mapper.project(dets);
-    EXPECT_TRUE(obs.size() == 1);
-    if (!obs.empty()) {
+    EXPECT_TRUE(obs.size() == 2);
+    if (obs.size() == 2) {
         EXPECT_TRUE(obs[0].detection_id == utils::DetectionId{1});
         EXPECT_TRUE(obs[0].sigma_u_px > 0.0);
         EXPECT_TRUE(obs[0].sigma_v_px > 0.0);
 
-        const std::optional<cv::Point2f> reprojected_uv =
-            mapper.project_ground_to_pixel(obs[0].position);
-        EXPECT_TRUE(reprojected_uv.has_value());
-        if (reprojected_uv.has_value()) {
-            EXPECT_TRUE(std::abs(reprojected_uv->x - 620.0f) < 1.0e-2f);
-            EXPECT_TRUE(std::abs(reprojected_uv->y - 590.0f) < 1.0e-2f);
+        // 1. Verify exact pixel roundtrips for both small (Blue) and BigOrange cones.
+        const std::optional<cv::Point2f> reprojected_blue =
+            mapper.project_ground_to_pixel(obs[0].position, obs[0].color);
+        const std::optional<cv::Point2f> reprojected_big =
+            mapper.project_ground_to_pixel(obs[1].position, obs[1].color);
+        EXPECT_TRUE(reprojected_blue.has_value());
+        EXPECT_TRUE(reprojected_big.has_value());
+        if (reprojected_blue.has_value() && reprojected_big.has_value()) {
+            EXPECT_TRUE(std::abs(reprojected_blue->x - 620.0f) < 1.0e-2f);
+            EXPECT_TRUE(std::abs(reprojected_blue->y - 590.0f) < 1.0e-2f);
+            EXPECT_TRUE(std::abs(reprojected_big->x - 620.0f) < 1.0e-2f);
+            EXPECT_TRUE(std::abs(reprojected_big->y - 590.0f) < 1.0e-2f);
         }
+
+        // 2. Verify that both ground positions are shifted radially outward from the camera mount
+        // by their respective physical cone base radii (0.114 m vs. 0.1425 m) along the viewing ray.
+        const Eigen::Vector2d cam_xy_m =
+            utils::siValue(mapper.camera_to_vehicle().mount_position()).head<2>();
+        const Eigen::Vector2d blue_xy_m = utils::siValue(obs[0].position);
+        const Eigen::Vector2d big_xy_m = utils::siValue(obs[1].position);
+        const Eigen::Vector2d unit_xy = (blue_xy_m - cam_xy_m).normalized();
+        const Eigen::Vector2d diff_big_blue = big_xy_m - blue_xy_m;
+        const double expected_radius_diff_m =
+            utils::siValue(perception::BIG_ORANGE_CONE_BASE_RADIUS) -
+            utils::siValue(perception::SMALL_CONE_BASE_RADIUS);
+        EXPECT_TRUE((diff_big_blue - expected_radius_diff_m * unit_xy).norm() < 1.0e-12);
+
+        // Removing the small cone radius offset must project back to the exact front-edge pixel (620, 590) with zero radius.
+        const utils::Position2d front_edge_pos = utils::pos2d(
+            blue_xy_m - utils::siValue(perception::SMALL_CONE_BASE_RADIUS) * unit_xy
+        );
+        const std::optional<cv::Point2f> raw_front_uv =
+            mapper.project_ground_to_pixel(front_edge_pos, utils::length(0.0));
+        EXPECT_TRUE(raw_front_uv.has_value());
+        if (raw_front_uv.has_value()) {
+            EXPECT_TRUE(std::abs(raw_front_uv->x - 620.0f) < 1.0e-2f);
+            EXPECT_TRUE(std::abs(raw_front_uv->y - 590.0f) < 1.0e-2f);
+        }
+
+        // 3. Check analytical covariance propagation (including radial-unit-vector tangent Jacobian)
+        // against central finite differences of (u, v, pitch, roll).
+        mapping::UncertaintyConfig unc_cfg;
+        unc_cfg.covariance_regularization_m2 = 0.0;
+        const mapping::LocalConeMapper clean_mapper(cal, unc_cfg);
+        const mapping::LocalConeObservation big_obs = clean_mapper.project({dets[1]}).front();
+
+        auto eval_ground = [&](double du_px, double dv_px, double dpitch_rad, double droll_rad) {
+            mapping::CameraCalibration pert_cal = cal;
+            // Dynamic vehicle chassis pitch/roll perturbations rotate the vehicle-frame ray:
+            // $\mathbf{r}_v(\delta\theta, \delta\phi) \approx (I + [\delta\phi\,\mathbf{e}_x + \delta\theta\,\mathbf{e}_y]_\times)\,\mathbf{r}_v$.
+            const Eigen::Vector3d ray_cam(
+                (620.0 + du_px - pert_cal.cx_px) / pert_cal.fx_px,
+                (590.0 + dv_px - pert_cal.cy_px) / pert_cal.fy_px,
+                1.0
+            );
+            Eigen::Vector3d ray_veh =
+                mapper.camera_to_vehicle().camera_to_vehicle_ray(ray_cam);
+            const Eigen::Vector3d omega(droll_rad, dpitch_rad, 0.0);
+            ray_veh += omega.cross(ray_veh);
+
+            const double cam_z_m =
+                utils::siValue(utils::z(mapper.camera_to_vehicle().mount_position()));
+            const Eigen::Vector2d front_m =
+                cam_xy_m - (cam_z_m / ray_veh.z()) * ray_veh.head<2>();
+            const double r_m = utils::siValue(perception::BIG_ORANGE_CONE_BASE_RADIUS);
+            return (front_m + r_m * ray_veh.head<2>().normalized()).eval();
+        };
+
+        constexpr double eps_px = 1.0e-4;
+        constexpr double eps_ang = 1.0e-6;
+        Eigen::Matrix<double, 2, 4> num_jac;
+        num_jac.col(0) = (eval_ground(eps_px, 0.0, 0.0, 0.0) - eval_ground(-eps_px, 0.0, 0.0, 0.0)) / (2.0 * eps_px);
+        num_jac.col(1) = (eval_ground(0.0, eps_px, 0.0, 0.0) - eval_ground(0.0, -eps_px, 0.0, 0.0)) / (2.0 * eps_px);
+        num_jac.col(2) = (eval_ground(0.0, 0.0, eps_ang, 0.0) - eval_ground(0.0, 0.0, -eps_ang, 0.0)) / (2.0 * eps_ang);
+        num_jac.col(3) = (eval_ground(0.0, 0.0, 0.0, eps_ang) - eval_ground(0.0, 0.0, 0.0, -eps_ang)) / (2.0 * eps_ang);
+
+        const double sigma_pitch_rad = utils::siValue(unc_cfg.dynamic_pitch_sigma);
+        const double sigma_roll_rad = utils::siValue(unc_cfg.dynamic_roll_sigma);
+        const Eigen::Vector4d input_var(
+            big_obs.sigma_u_px * big_obs.sigma_u_px,
+            big_obs.sigma_v_px * big_obs.sigma_v_px,
+            sigma_pitch_rad * sigma_pitch_rad,
+            sigma_roll_rad * sigma_roll_rad
+        );
+        const Eigen::Matrix2d expected_cov_m2 =
+            num_jac * input_var.asDiagonal() * num_jac.transpose();
+        EXPECT_TRUE(
+            (utils::siValue(big_obs.covariance) - expected_cov_m2).cwiseAbs().maxCoeff() < 1.0e-9
+        );
     }
 }
 
