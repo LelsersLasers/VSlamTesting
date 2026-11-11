@@ -20,9 +20,9 @@ intrinsics:
 extrinsics:
   x_m: 0.45
   y_m: -0.04
-  z_m: 1.32
+  z_m: 1.27
   roll_deg: 0.0
-  pitch_deg: 17.20
+  pitch_deg: 17.13
   yaw_deg: -3.65
 
 # Region of Interest (ROI) mask parameters in pixel coordinates:

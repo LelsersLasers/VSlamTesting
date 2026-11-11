@@ -39,6 +39,7 @@ struct ComputedCameraMetrics {
     double rmse_height_px{0.0};
     utils::Length z_cos_pitch{utils::length(0.0)};
     size_t num_inliers{0};
+    std::vector<ConeSample> inlier_samples{};
 };
 
 // Camera intrinsics and extrinsics derived once a horizontal field of view is specified.
@@ -144,7 +145,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
 }
 
 // Fits the perspective scale relation without assuming focal length:
-// $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad k = \frac{H_{\text{cone}}}{Z_{\text{cam}} \cos\theta} $$
+// $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad \frac{H_{\text{cone}}}{k} = Z_{\text{cam}} \cos\theta + r_{\text{cone}} \sin\theta $$
 [[nodiscard]] static std::expected<ComputedCameraMetrics, std::string> compute_camera_metrics(
     int32_t width_px,
     int32_t height_px,
@@ -160,6 +161,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
     }
 
     std::vector<uint8_t> inlier_mask(samples.size(), 1);
+    std::vector<uint8_t> fitted_mask = inlier_mask;
     std::optional<RegressionPassResult> latest_pass{};
 
     for (int32_t pass = 0; pass < 2; ++pass) {
@@ -168,6 +170,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         if (!pass_res.has_value()) {
             break;
         }
+        fitted_mask = inlier_mask;
         inlier_mask = pass_res->inlier_mask;
         latest_pass = std::move(pass_res);
     }
@@ -180,8 +183,16 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         ));
     }
 
+    std::vector<ConeSample> inlier_samples;
+    inlier_samples.reserve(samples.size());
+    for (size_t i = 0; i < samples.size(); ++i) {
+        if (fitted_mask[i] != 0) {
+            inlier_samples.push_back(samples[i]);
+        }
+    }
+
     // Horizon row is where cone pixel height vanishes:
-    // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}}\cos\theta = \frac{H_{\text{cone}}}{k} $$
+    // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}}\cos\theta + r_{\text{cone}}\sin\theta = \frac{H_{\text{cone}}}{k} $$
     return ComputedCameraMetrics{
         .width_px = width_px,
         .height_px = height_px,
@@ -192,12 +203,13 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         .horizon_y_px = -latest_pass->intercept_c / latest_pass->slope_k,
         .rmse_height_px = latest_pass->rmse_height_px,
         .z_cos_pitch = perception::SMALL_CONE_HEIGHT / latest_pass->slope_k,
-        .num_inliers = latest_pass->num_inliers
+        .num_inliers = latest_pass->num_inliers,
+        .inlier_samples = std::move(inlier_samples)
     };
 }
 
-// Evaluates focal length, vertical FOV, pitch angle, and camera height for a given HFOV:
-// $$ f_x = f_y = \frac{c_x}{\tan(\text{HFOV}/2)}, \quad \text{VFOV} = 2\arctan\left(\frac{c_y}{f_y}\right), \quad \theta = \arctan\left(\frac{c_y - v_{\text{horizon}}}{f_y}\right), \quad Z_{\text{cam}} = \frac{Z_{\text{cam}}\cos\theta}{\cos\theta} $$
+// Evaluates focal length, vertical FOV, pitch angle, and cone-radius-corrected camera height for a given HFOV:
+// $$ f_x = f_y = \frac{c_x}{\tan(\text{HFOV}/2)}, \quad \text{VFOV} = 2\arctan\left(\frac{c_y}{f_y}\right), \quad \theta = \arctan\left(\frac{c_y - v_{\text{horizon}}}{f_y}\right), \quad Z_{\text{cam}} = \frac{\frac{H_{\text{cone}}}{k} - r_{\text{cone}}\sin\theta}{\cos\theta} $$
 static HfovDerivedMetrics derive_metrics_for_hfov(
     const ComputedCameraMetrics& base,
     utils::Angle hfov
@@ -210,9 +222,51 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
 
     d.vfov = utils::angle(2.0 * std::atan(base.cy_px / d.fy_px));
 
-    const double pitch_rad = std::atan((base.cy_px - base.horizon_y_px) / d.fy_px);
+    const double h_cone_m = utils::siValue(perception::SMALL_CONE_HEIGHT);
+    const double r_cone_m = utils::siValue(perception::SMALL_CONE_BASE_RADIUS);
+
+    double pitch_rad = std::atan((base.cy_px - base.horizon_y_px) / d.fy_px);
+    double z_cam_m =
+        (utils::siValue(base.z_cos_pitch) - r_cone_m * std::sin(pitch_rad)) /
+        std::cos(pitch_rad);
+
+    // Refine horizon_y and slope k for second-order perspective foreshortening between the
+    // cone's front base perimeter $(X_{\text{base}}, 0)$ and apex $(X_{\text{base}} + r_{\text{cone}}, H_{\text{cone}})$,
+    // which differ in optical depth by $\Delta Z_c = r_{\text{cone}}\cos\theta - H_{\text{cone}}\sin\theta$:
+    // $$ v_{\text{corr}, i} = v_i - \frac{\cos\theta}{Z_{\text{cam}}\,f_y}\bigl(r_{\text{cone}}\cos\theta - H_{\text{cone}}\sin\theta\bigr)(v_i - v_{\text{horizon}})^2 $$
+    if (base.inlier_samples.size() >= MIN_CALIBRATION_INLIERS && z_cam_m > 0.1) {
+        const double delta_z_c =
+            r_cone_m * std::cos(pitch_rad) - h_cone_m * std::sin(pitch_rad);
+        const double foreshortening_coeff =
+            (std::cos(pitch_rad) * delta_z_c) / (z_cam_m * d.fy_px);
+
+        Eigen::MatrixXd mat_a(
+            static_cast<Eigen::Index>(base.inlier_samples.size()), 2
+        );
+        Eigen::VectorXd vec_b(
+            static_cast<Eigen::Index>(base.inlier_samples.size())
+        );
+        for (size_t i = 0; i < base.inlier_samples.size(); ++i) {
+            const double dv = base.inlier_samples[i].v_px - base.horizon_y_px;
+            const double v_corr =
+                base.inlier_samples[i].v_px - foreshortening_coeff * dv * dv;
+            mat_a(static_cast<Eigen::Index>(i), 0) = v_corr;
+            mat_a(static_cast<Eigen::Index>(i), 1) = 1.0;
+            vec_b(static_cast<Eigen::Index>(i)) = base.inlier_samples[i].height_px;
+        }
+
+        const Eigen::Vector2d sol = mat_a.colPivHouseholderQr().solve(vec_b);
+        const double refined_k = std::max(1.0e-4, sol(0));
+        const double refined_horizon_y = -sol(1) / refined_k;
+
+        pitch_rad = std::atan((base.cy_px - refined_horizon_y) / d.fy_px);
+        z_cam_m =
+            ((h_cone_m / refined_k) - r_cone_m * std::sin(pitch_rad)) /
+            std::cos(pitch_rad);
+    }
+
     d.pitch = utils::angle(pitch_rad);
-    d.z_m = base.z_cos_pitch / std::cos(pitch_rad);
+    d.z_m = utils::length(z_cam_m);
     return d;
 }
 
