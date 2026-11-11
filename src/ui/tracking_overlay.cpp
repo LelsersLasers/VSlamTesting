@@ -87,7 +87,7 @@ void draw_associated_observation(
     const cv::Point base_px = clamp_to_image(obs.base_uv, canvas.cols, canvas.rows);
     if (assoc.predicted_track_position.has_value()) {
         if (const std::optional<cv::Point2f> pred_uv =
-                local_mapper.project_ground_to_pixel(*assoc.predicted_track_position)) {
+                local_mapper.project_ground_to_pixel(*assoc.predicted_track_position, obs.color)) {
             const cv::Point pred_px = clamp_to_image(*pred_uv, canvas.cols, canvas.rows);
             const cv::Scalar innov_col = is_ambiguous
                 ? cv::Scalar(220, 40, 255)
@@ -167,7 +167,7 @@ void draw_coasting_tracks(
         }
 
         const std::optional<cv::Point2f> pred_uv =
-            local_mapper.project_ground_to_pixel(track.predicted_position);
+            local_mapper.project_ground_to_pixel(track.predicted_position, track.color);
         if (!pred_uv.has_value()) {
             continue;
         }

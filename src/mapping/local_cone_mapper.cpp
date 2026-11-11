@@ -17,11 +17,14 @@ struct GroundRayIntersection {
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
 };
 
-// Intersects the camera ray through $(u, v)$ with the flat vehicle ground plane $Z_v = 0$:
-// $$ \mathbf{r}_c = \begin{bmatrix} (u - c_x)/f_x \\ (v - c_y)/f_y \\ 1 \end{bmatrix}, \quad \mathbf{r}_v = R_{\text{veh}\leftarrow\text{cam}}\, \mathbf{r}_c, \quad \mathbf{p}_g = \begin{bmatrix} X_{\text{cam}} \\ Y_{\text{cam}} \end{bmatrix} - \frac{Z_{\text{cam}}}{r_{v,z}} \begin{bmatrix} r_{v,x} \\ r_{v,y} \end{bmatrix} $$
+// Intersects the camera ray through $(u, v)$ with the flat vehicle ground plane $Z_v = 0$ (hitting the cone's front
+// base perimeter) and shifts by $+r_{\text{cone}}$ along the horizontal camera-to-cone unit vector $\hat{\mathbf{u}}_{xy}$
+// to recover the true cone vertical axis on the ground plane:
+// $$ \mathbf{r}_c = \begin{bmatrix} (u - c_x)/f_x \\ (v - c_y)/f_y \\ 1 \end{bmatrix}, \quad \mathbf{r}_v = R_{\text{veh}\leftarrow\text{cam}}\, \mathbf{r}_c, \quad \hat{\mathbf{u}}_{xy} = \frac{1}{\sqrt{r_{v,x}^2 + r_{v,y}^2}} \begin{bmatrix} r_{v,x} \\ r_{v,y} \end{bmatrix}, \quad \mathbf{p}_g = \begin{bmatrix} X_{\text{cam}} \\ Y_{\text{cam}} \end{bmatrix} - \frac{Z_{\text{cam}}}{r_{v,z}} \begin{bmatrix} r_{v,x} \\ r_{v,y} \end{bmatrix} + r_{\text{cone}}\, \hat{\mathbf{u}}_{xy} $$
 [[nodiscard]] std::optional<GroundRayIntersection> intersect_pixel_ray_with_ground(
     double u_px,
     double v_px,
+    utils::Length cone_radius,
     const geometry::CameraToVehicleTransform& cam_to_veh,
     const CameraCalibration& calibration
 ) noexcept {
@@ -39,25 +42,32 @@ struct GroundRayIntersection {
     // Rotate the optical ray into the ISO 8855 vehicle frame $\mathcal{F}_v$.
     const Eigen::Vector3d ray_veh = cam_to_veh.camera_to_vehicle_ray(ray_cam);
 
-    // Reject rays pointing at or above the horizon (non-negative $Z_v$ component).
-    if (ray_veh.z() >= -1.0e-4) {
+    // Reject rays pointing at or above the horizon (non-negative $Z_v$ component) or vertically degenerate rays.
+    const double ray_xy_norm = std::hypot(ray_veh.x(), ray_veh.y());
+    if (ray_veh.z() >= -1.0e-4 || ray_xy_norm <= 1.0e-9) {
         return std::nullopt;
     }
 
-    // Intersect ray with the ground plane $Z_v = 0$ using mp-units Length quantities.
+    // Intersect ray with the ground plane $Z_v = 0$ and offset by $+r_{\text{cone}}$ along $\hat{\mathbf{u}}_{xy}$.
     const utils::Position3d& mount_pos = cam_to_veh.mount_position();
     const utils::Length cam_x = utils::x(mount_pos);
     const utils::Length cam_y = utils::y(mount_pos);
     const utils::Length cam_z = utils::z(mount_pos);
     const double ray_scale = -1.0 / ray_veh.z();
 
-    const utils::Length ground_x = cam_x + cam_z * (ray_scale * ray_veh.x());
-    const utils::Length ground_y = cam_y + cam_z * (ray_scale * ray_veh.y());
+    const utils::Length front_x = cam_x + cam_z * (ray_scale * ray_veh.x());
+    const utils::Length front_y = cam_y + cam_z * (ray_scale * ray_veh.y());
 
-    // Reject intersections behind the camera mount position along $+X_v$.
-    if (ground_x <= cam_x) {
+    // Reject intersections whose front contact point lies behind the camera mount position along $+X_v$.
+    if (front_x <= cam_x) {
         return std::nullopt;
     }
+
+    const utils::Length radius = std::max(utils::length(0.0), cone_radius);
+    const double unit_x = ray_veh.x() / ray_xy_norm;
+    const double unit_y = ray_veh.y() / ray_xy_norm;
+    const utils::Length ground_x = front_x + radius * unit_x;
+    const utils::Length ground_y = front_y + radius * unit_y;
 
     return GroundRayIntersection{
         .ray_veh = ray_veh,
@@ -65,18 +75,32 @@ struct GroundRayIntersection {
     };
 }
 
-// Evaluates the quotient-rule partial derivative of ground position $\mathbf{p}_g$ with respect to a ray derivative $\mathbf{r}'_v$:
-// $$ \frac{\partial \mathbf{p}_g}{\partial q} = -\frac{Z_{\text{cam}}}{r_{v,z}^2} \begin{bmatrix} r'_{v,x}\, r_{v,z} - r_{v,x}\, r'_{v,z} \\ r'_{v,y}\, r_{v,z} - r_{v,y}\, r'_{v,z} \end{bmatrix} $$
+// Evaluates the analytical partial derivative of the radius-adjusted ground position $\mathbf{p}_g$
+// with respect to a ray derivative $\mathbf{r}'_v$:
+// $$ \frac{\partial \mathbf{p}_g}{\partial q} = -\frac{Z_{\text{cam}}}{r_{v,z}^2} \begin{bmatrix} r'_{v,x}\, r_{v,z} - r_{v,x}\, r'_{v,z} \\ r'_{v,y}\, r_{v,z} - r_{v,y}\, r'_{v,z} \end{bmatrix} + \frac{r_{\text{cone}}\,(r_{v,x} r'_{v,y} - r_{v,y} r'_{v,x})}{(r_{v,x}^2 + r_{v,y}^2)^{3/2}} \begin{bmatrix} -r_{v,y} \\ r_{v,x} \end{bmatrix} $$
 [[nodiscard]] Eigen::Vector2d ground_jacobian_column(
     const Eigen::Vector3d& ray_veh,
     const Eigen::Vector3d& d_ray_veh,
-    double cam_z_m
+    double cam_z_m,
+    double cone_radius_m
 ) noexcept {
     const double scale = -cam_z_m / (ray_veh.z() * ray_veh.z());
-    return Eigen::Vector2d(
+    Eigen::Vector2d col(
         scale * (d_ray_veh.x() * ray_veh.z() - ray_veh.x() * d_ray_veh.z()),
         scale * (d_ray_veh.y() * ray_veh.z() - ray_veh.y() * d_ray_veh.z())
     );
+
+    const double r_xy_sq = ray_veh.x() * ray_veh.x() + ray_veh.y() * ray_veh.y();
+    if (cone_radius_m > 0.0 && r_xy_sq > 1.0e-18) {
+        const double r_xy_cubed = r_xy_sq * std::sqrt(r_xy_sq);
+        const double cross_z =
+            ray_veh.x() * d_ray_veh.y() - ray_veh.y() * d_ray_veh.x();
+        const double radial_scale = (cone_radius_m * cross_z) / r_xy_cubed;
+        col.x() -= radial_scale * ray_veh.y();
+        col.y() += radial_scale * ray_veh.x();
+    }
+
+    return col;
 }
 
 // Propagates pixel $(u, v)$ and dynamic vehicle chassis $(\delta\theta, \delta\phi)$ uncertainties into a $2 \times 2$ ground covariance:
@@ -85,11 +109,13 @@ struct GroundRayIntersection {
     const Eigen::Vector3d& ray_veh,
     double sigma_u_px,
     double sigma_v_px,
+    utils::Length cone_radius,
     const geometry::CameraToVehicleTransform& cam_to_veh,
     const CameraCalibration& calibration,
     const UncertaintyConfig& uncertainty_config
 ) {
     const double cam_z_m = utils::siValue(utils::z(cam_to_veh.mount_position()));
+    const double cone_radius_m = std::max(0.0, utils::siValue(cone_radius));
     const Eigen::Matrix3d& r_veh_from_cam = cam_to_veh.rotation_veh_from_cam();
 
     // Ray partial derivatives with respect to pixel coordinates $(u, v)$:
@@ -103,10 +129,10 @@ struct GroundRayIntersection {
     const Eigen::Vector3d d_ray_droll(0.0, -ray_veh.z(), ray_veh.y());
 
     Eigen::Matrix<double, 2, 4> jacobian;
-    jacobian.col(0) = ground_jacobian_column(ray_veh, d_ray_du, cam_z_m);
-    jacobian.col(1) = ground_jacobian_column(ray_veh, d_ray_dv, cam_z_m);
-    jacobian.col(2) = ground_jacobian_column(ray_veh, d_ray_dpitch, cam_z_m);
-    jacobian.col(3) = ground_jacobian_column(ray_veh, d_ray_droll, cam_z_m);
+    jacobian.col(0) = ground_jacobian_column(ray_veh, d_ray_du, cam_z_m, cone_radius_m);
+    jacobian.col(1) = ground_jacobian_column(ray_veh, d_ray_dv, cam_z_m, cone_radius_m);
+    jacobian.col(2) = ground_jacobian_column(ray_veh, d_ray_dpitch, cam_z_m, cone_radius_m);
+    jacobian.col(3) = ground_jacobian_column(ray_veh, d_ray_droll, cam_z_m, cone_radius_m);
 
     const double sigma_pitch_rad = utils::siValue(uncertainty_config.dynamic_pitch_sigma);
     const double sigma_roll_rad = utils::siValue(uncertainty_config.dynamic_roll_sigma);
@@ -135,10 +161,12 @@ struct GroundRayIntersection {
 ) {
     const utils::DetectionId det_id = det.id.is_valid() ? det.id : fallback_id;
     const cv::Point2f base_pt = det.base_center();
+    const utils::Length cone_radius = perception::cone_base_radius(det.color);
 
     const std::optional<GroundRayIntersection> hit = intersect_pixel_ray_with_ground(
         static_cast<double>(base_pt.x),
         static_cast<double>(base_pt.y),
+        cone_radius,
         cam_to_veh,
         calibration
     );
@@ -174,6 +202,7 @@ struct GroundRayIntersection {
         hit->ray_veh,
         sigma_u_px,
         sigma_v_px,
+        cone_radius,
         cam_to_veh,
         calibration,
         uncertainty_config
@@ -281,11 +310,24 @@ std::vector<LocalConeObservation> LocalConeMapper::project(
 }
 
 std::optional<cv::Point2f> LocalConeMapper::project_ground_to_pixel(
-    const utils::Position2d& ground_pos
+    const utils::Position2d& ground_pos,
+    utils::Length base_radius
 ) const noexcept {
-    // Transform 3D vehicle ground point $(X_g, Y_g, 0)$ into the camera optical frame $\mathcal{F}_c$.
+    // Shift 2D cone ground center $(X_g, Y_g)$ by $-r_{\text{cone}}$ along the horizontal camera-to-cone
+    // viewing ray to recover the front base perimeter contact point on $Z_v = 0$.
     const Eigen::Vector2d ground_m = utils::siValue(ground_pos);
-    const utils::Position3d pt_veh = utils::pos3d(ground_m.x(), ground_m.y(), 0.0);
+    const Eigen::Vector3d mount_m = utils::siValue(this->cam_to_veh.mount_position());
+    const Eigen::Vector2d delta_xy = ground_m - mount_m.head<2>();
+    const double dist_xy_m = delta_xy.norm();
+    const double radius_m = std::max(0.0, utils::siValue(base_radius));
+    if (dist_xy_m <= std::max(1.0e-4, radius_m)) {
+        return std::nullopt;
+    }
+
+    const Eigen::Vector2d front_xy_m =
+        ground_m - (radius_m / dist_xy_m) * delta_xy;
+    const utils::Position3d pt_veh =
+        utils::pos3d(front_xy_m.x(), front_xy_m.y(), 0.0);
     const Eigen::Vector3d ray_cam =
         utils::siValue(this->cam_to_veh.vehicle_to_camera_point(pt_veh));
     if (ray_cam.z() <= 1.0e-4) {

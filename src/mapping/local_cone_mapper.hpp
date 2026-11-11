@@ -101,11 +101,25 @@ public:
         const std::vector<perception::ConeDetection>& detections
     ) const;
 
-    // Back-projects a 2D ground position ($Z_v = 0$) into image pixel coordinates $(u, v)$,
-    // returning std::nullopt if the point lies behind the camera optical plane.
+    // Back-projects a 2D cone ground center ($Z_v = 0$) into its front-base-edge pixel $(u_b, v_b)$
+    // by shifting $-r_{\text{cone}}$ toward the camera mount along the horizontal viewing ray,
+    // returning std::nullopt if the point lies at/behind the camera optical plane.
     [[nodiscard]] std::optional<cv::Point2f> project_ground_to_pixel(
-        const utils::Position2d& ground_pos
+        const utils::Position2d& ground_pos,
+        utils::Length base_radius = perception::SMALL_CONE_BASE_RADIUS
     ) const noexcept;
+
+    // Back-projects a 2D cone ground center ($Z_v = 0$) into its front-base-edge pixel $(u_b, v_b)$
+    // using the canonical physical base radius for the specified ConeColor.
+    [[nodiscard]] std::optional<cv::Point2f> project_ground_to_pixel(
+        const utils::Position2d& ground_pos,
+        perception::ConeColor color
+    ) const noexcept {
+        return this->project_ground_to_pixel(
+            ground_pos,
+            perception::cone_base_radius(color)
+        );
+    }
 
     // Returns the underlying SE(3) camera-to-vehicle transform.
     [[nodiscard]] const geometry::CameraToVehicleTransform& camera_to_vehicle() const noexcept {
