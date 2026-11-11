@@ -1021,7 +1021,7 @@ void test_first_observation_high_variance_gate() {
     EXPECT_TRUE(fallback_prob.cone_factor_count == 1);
 }
 
-void test_zero_split_brain_posterior_authority() {
+void test_high_drift_landmark_confirmation_and_loop_reassociation() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
@@ -1030,51 +1030,11 @@ void test_zero_split_brain_posterior_authority() {
 
     mapping::GlobalConeMap global_map(cal);
     estimator::SlamBackendConfig backend_cfg;
-    backend_cfg.optimize_every_n_frames = 3;
+    backend_cfg.optimize_every_n_frames = 2;
+    backend_cfg.planar_arc_lateral_sigma = utils::length(0.0);
+    backend_cfg.constant_velocity_lon_sigma = utils::length(0.0);
+    backend_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
     estimator::SlamBackend backend(backend_cfg);
-
-    const utils::Position2d true_cone_1 = utils::pos2d(9.0, 1.8);
-    const utils::Position2d true_cone_2 = utils::pos2d(11.0, -1.7);
-    std::vector<odometry::TrajectoryNode> raw_traj;
-
-    auto step_frame = [&](uint64_t f, const geometry::Pose2d& pose, const std::vector<tracking::ConeTrack>& tracks) {
-        const geometry::Pose2d rel = raw_traj.empty()
-            ? geometry::Pose2d::identity()
-            : geometry::Pose2d::between(raw_traj.back().world_from_vehicle, pose);
-        const Eigen::Matrix3d step_cov = 1.0e-3 * Eigen::Matrix3d::Identity();
-        odometry::TrajectoryNode node{
-            .pose_id = utils::PoseId{f},
-            .frame_index = f,
-            .timestamp = utils::duration(static_cast<double>(f) * 0.04),
-            .world_from_vehicle = pose,
-            .pose_covariance = step_cov,
-            .relative_motion = rel,
-            .relative_covariance = step_cov,
-            .pose_observable = (f > 1),
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
-            .inlier_count = 3
-        };
-        raw_traj.push_back(node);
-
-        odometry::OdometryResult raw_odom{
-            .frame_index = f,
-            .timestamp = node.timestamp,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
-            .pose_observable = (f > 1),
-            .current_pose = pose,
-            .current_pose_covariance = step_cov,
-            .latest_node = node
-        };
-        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
-        const estimator::SlamBackendResult sres = backend.update(raw_traj, mres.landmarks);
-        if (sres.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
-        }
-        return sres;
-    };
 
     auto make_track = [](uint64_t tid, uint64_t f, const utils::Position2d& local_pos, double var_m2) {
         mapping::LocalConeObservation lobs{
@@ -1100,70 +1060,95 @@ void test_zero_split_brain_posterior_authority() {
         };
     };
 
-    // Frames 1..3: Observe Cone 1; Frame 3 runs SLAM optimization and syncs posterior to GlobalConeMap.
-    for (uint64_t f = 1; f <= 3; ++f) {
+    std::vector<odometry::TrajectoryNode> raw_traj;
+    auto push_pose = [&](uint64_t f, const geometry::Pose2d& pose, double rel_trans_var_m2) {
+        const geometry::Pose2d rel = raw_traj.empty()
+            ? geometry::Pose2d::identity()
+            : geometry::Pose2d::between(raw_traj.back().world_from_vehicle, pose);
+        Eigen::Matrix3d step_cov = Eigen::Matrix3d::Zero();
+        step_cov(0, 0) = rel_trans_var_m2;
+        step_cov(1, 1) = rel_trans_var_m2;
+        step_cov(2, 2) = 1.0e-4;
+        odometry::TrajectoryNode node{
+            .pose_id = utils::PoseId{f},
+            .frame_index = f,
+            .timestamp = utils::duration(static_cast<double>(f) * 0.04),
+            .world_from_vehicle = pose,
+            .pose_covariance = step_cov,
+            .relative_motion = rel,
+            .relative_covariance = step_cov,
+            .pose_observable = (f > 1),
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .inlier_count = 3
+        };
+        raw_traj.push_back(node);
+        return odometry::OdometryResult{
+            .frame_index = f,
+            .timestamp = node.timestamp,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .pose_observable = (f > 1),
+            .current_pose = pose,
+            .current_pose_covariance = step_cov,
+            .latest_node = node
+        };
+    };
+
+    // Frame 1: Anchor pose T_0, then Frame 2 steps 40m away with 2.0 m^2 relative variance (global trace > 4.0 m^2 >> 0.45 m^2).
+    (void)global_map.update({}, push_pose(1, geometry::Pose2d::identity(), 1.0e-6));
+    (void)backend.update(raw_traj, global_map.landmarks());
+
+    const utils::Position2d far_cone = utils::pos2d(48.0, 2.0);
+    for (uint64_t f = 2; f <= 4; ++f) {
         const geometry::Pose2d pose{
-            .translation = utils::pos2d(0.6 * static_cast<double>(f - 1), 0.0),
+            .translation = utils::pos2d(40.0 + 0.5 * static_cast<double>(f - 2), 0.0),
             .yaw = utils::angle(0.0)
         };
-        const estimator::SlamBackendResult sres = step_frame(
-            f,
-            pose,
-            {make_track(1, f, pose.inverse_transform_point(true_cone_1), 0.02)}
+        const double rel_var = (f == 2) ? 2.0 : 1.0e-3;
+        const odometry::OdometryResult raw_odom = push_pose(f, pose, rel_var);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        const mapping::GlobalMapResult mres = global_map.update(
+            {make_track(1, f, pose.inverse_transform_point(far_cone), 0.02)},
+            pred_odom
         );
-        EXPECT_TRUE(sres.diagnostics.optimized_this_frame);
-    }
-
-    EXPECT_TRUE(global_map.landmarks().size() == 1);
-    EXPECT_TRUE(global_map.landmarks()[0].has_slam_posterior);
-    const utils::Position2d synced_pos_f3 = global_map.landmarks()[0].position;
-    const Eigen::Matrix2d synced_cov_f3 =
-        utils::siValue(global_map.landmarks()[0].marginal_covariance);
-
-    // Frames 4 & 5 (inter-solve frames): Cone 1 receives slightly perturbed observations, and Cone 2 is initialized.
-    for (uint64_t f : {uint64_t{4}, uint64_t{5}}) {
-        const geometry::Pose2d pose{
-            .translation = utils::pos2d(0.6 * static_cast<double>(f - 1), 0.0),
-            .yaw = utils::angle(0.0)
-        };
-        const utils::Position2d perturbed_c1 =
-            pose.inverse_transform_point(utils::pos2d(9.18, 1.85));
-        const estimator::SlamBackendResult sres = step_frame(
-            f,
-            pose,
-            {
-                make_track(1, f, perturbed_c1, 0.03),
-                make_track(2, f, pose.inverse_transform_point(true_cone_2), 0.04)
-            }
-        );
-        EXPECT_TRUE(!sres.diagnostics.optimized_this_frame);
-        EXPECT_TRUE(sres.diagnostics.pose_variables == f);
-    }
-
-    // Cone 1 must record observation_count == 5 while preserving Frame 3's SLAM position & covariance untouched!
-    EXPECT_TRUE(global_map.landmarks().size() == 2);
-    const mapping::GlobalLandmark& lm1_f5 = global_map.landmarks()[0];
-    const mapping::GlobalLandmark& lm2_f5 = global_map.landmarks()[1];
-    EXPECT_TRUE(lm1_f5.observation_count == 5);
-    EXPECT_TRUE(lm1_f5.has_slam_posterior);
-    EXPECT_TRUE(utils::distance(lm1_f5.position, synced_pos_f3) == utils::length(0.0));
-    EXPECT_TRUE((utils::siValue(lm1_f5.marginal_covariance) - synced_cov_f3).norm() == 0.0);
-
-    // Cone 2 (unoptimized Tentative between solves) has has_slam_posterior == false until Frame 6 solves.
-    EXPECT_TRUE(!lm2_f5.has_slam_posterior);
-    EXPECT_TRUE(lm2_f5.observation_count == 2);
-
-    const geometry::Pose2d pose6{.translation = utils::pos2d(3.0, 0.0), .yaw = utils::angle(0.0)};
-    const estimator::SlamBackendResult sres6 = step_frame(
-        6,
-        pose6,
-        {
-            make_track(1, 6, pose6.inverse_transform_point(true_cone_1), 0.02),
-            make_track(2, 6, pose6.inverse_transform_point(true_cone_2), 0.02)
+        const estimator::SlamBackendResult sres = backend.update(raw_traj, mres.landmarks);
+        if (sres.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
         }
+    }
+
+    // Despite global marginal covariance trace > 4.0 m^2 (far above max_confirmation_variance_m2 = 0.45),
+    // local triangulation precision promotes the cone to Confirmed, preventing mass rejection later!
+    EXPECT_TRUE(global_map.landmarks().size() == 1);
+    EXPECT_TRUE(global_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+    // And after SLAM sync on Frame 4, the unobserved historical landmark carries global marginal uncertainty (> 3.0 m^2),
+    // allowing long-term loop-closure re-association across ~1.2m of open-loop drift!
+    EXPECT_TRUE(utils::siValue(global_map.landmarks()[0].marginal_covariance).trace() > 3.0);
+
+    // Advance 30 empty frames past max_tentative_unseen_frames (24): Confirmed landmark must stay Confirmed, never Rejected!
+    for (uint64_t f = 5; f <= 35; ++f) {
+        const geometry::Pose2d pose{
+            .translation = utils::pos2d(60.0 + 0.5 * static_cast<double>(f - 5), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const odometry::OdometryResult raw_odom = push_pose(f, pose, 1.0e-3);
+        (void)global_map.update({}, backend.predict_odometry(raw_odom));
+    }
+    EXPECT_TRUE(global_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+
+    // Re-approach at Frame 36 with 1.15m of open-loop drift: must re-associate to Landmark #1 instead of spawning a duplicate!
+    const geometry::Pose2d drifted_return_pose{.translation = utils::pos2d(41.15, 0.0), .yaw = utils::angle(0.0)};
+    const utils::Position2d true_local_from_40 =
+        geometry::Pose2d{.translation = utils::pos2d(40.0, 0.0), .yaw = utils::angle(0.0)}.inverse_transform_point(far_cone);
+    const odometry::OdometryResult return_odom = push_pose(36, drifted_return_pose, 1.0e-3);
+    const mapping::GlobalMapResult loop_mres = global_map.update(
+        {make_track(9, 36, true_local_from_40, 0.03)},
+        return_odom
     );
-    EXPECT_TRUE(sres6.diagnostics.optimized_this_frame);
-    EXPECT_TRUE(global_map.landmarks()[1].has_slam_posterior);
+    EXPECT_TRUE(loop_mres.landmarks.size() == 1);
+    EXPECT_TRUE(loop_mres.diagnostics.matched_count == 1);
+    EXPECT_TRUE(loop_mres.diagnostics.new_landmarks_count == 0);
 }
 
 void test_video_sequence_factor_graph_slam() {
@@ -1532,7 +1517,7 @@ int main() {
     test_lm_rejected_step_stall_guard();
     test_variable_dt_constant_velocity_motion_factor();
     test_first_observation_high_variance_gate();
-    test_zero_split_brain_posterior_authority();
+    test_high_drift_landmark_confirmation_and_loop_reassociation();
     test_slam_snapshot_retroactive_publication();
     test_video_sequence_factor_graph_slam();
 

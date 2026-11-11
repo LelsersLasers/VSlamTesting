@@ -332,9 +332,9 @@ struct LandmarkAssociationMatrices {
     return result;
 }
 
-// Records an associated observation onto an existing landmark. When the landmark already holds an
-// authoritative factor-graph posterior (has_slam_posterior), its position and marginal_covariance are
-// preserved untouched until the next SLAM solve; otherwise a provisional 2x2 Bayes update refines it.
+// Fuses an associated observation onto an existing landmark via incremental Fisher information around
+// its current position (preserving SLAM-synced positions across inter-solve frames without storing an eta vector)
+// and updates local triangulation covariance for confirmation and consecutive-frame association.
 void fuse_observation_into_landmark(
     GlobalLandmark& landmark,
     const LandmarkObservationRecord& obs_rec,
@@ -342,42 +342,43 @@ void fuse_observation_into_landmark(
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
-    if (!landmark.has_slam_posterior) {
-        const Eigen::Vector2d prior_pos_m = utils::siValue(landmark.position);
-        const Eigen::Matrix2d prior_cov_m2 = utils::siValue(landmark.marginal_covariance);
-        const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
+    const Eigen::Vector2d prior_pos_m = utils::siValue(landmark.position);
+    const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
 
-        const double base_gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
-        const double huber_weight =
-            (mahalanobis_dist > config.huber_mahalanobis_threshold && mahalanobis_dist > 1.0e-6)
-                ? (config.huber_mahalanobis_threshold / mahalanobis_dist)
-                : 1.0;
-        const double gain = base_gain * huber_weight;
+    const double base_gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
+    const double huber_weight =
+        (mahalanobis_dist > config.huber_mahalanobis_threshold && mahalanobis_dist > 1.0e-6)
+            ? (config.huber_mahalanobis_threshold / mahalanobis_dist)
+            : 1.0;
+    const double w_eff = base_gain * huber_weight;
 
-        Eigen::Matrix2d raw_meas_cov_m2 = utils::siValue(obs_rec.world_observation_covariance);
-        const uint64_t frame_span = (obs_rec.frame_index > landmark.created_frame)
-            ? std::min<uint64_t>(
-                  config.max_drift_missed_frames,
-                  obs_rec.frame_index - landmark.created_frame
-              )
-            : 0;
-        const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
-        raw_meas_cov_m2.diagonal().array() +=
-            static_cast<double>(frame_span) * drift_sigma_m * drift_sigma_m;
+    Eigen::Matrix2d raw_meas_cov_m2 = utils::siValue(obs_rec.world_observation_covariance);
+    const uint64_t frame_span = (obs_rec.frame_index > landmark.created_frame)
+        ? std::min<uint64_t>(
+              config.max_drift_missed_frames,
+              obs_rec.frame_index - landmark.created_frame
+          )
+        : 0;
+    const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
+    raw_meas_cov_m2.diagonal().array() +=
+        static_cast<double>(frame_span) * drift_sigma_m * drift_sigma_m;
 
-        const Eigen::Matrix2d meas_cov_m2 =
-            condition_world_observation_covariance(raw_meas_cov_m2, config) / gain;
-        const Eigen::Matrix2d k_gain =
-            prior_cov_m2 * geometry::invert_2x2_spd(prior_cov_m2 + meas_cov_m2);
-        const Eigen::Vector2d fused_pos_m = prior_pos_m + k_gain * (z_w - prior_pos_m);
-        const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
-            (Eigen::Matrix2d::Identity() - k_gain) * prior_cov_m2,
-            config.min_landmark_positional_sigma
-        );
+    const Eigen::Matrix2d meas_info = geometry::invert_2x2_spd(
+        condition_world_observation_covariance(raw_meas_cov_m2, config)
+    );
+    const Eigen::Matrix2d weighted_meas_info = w_eff * meas_info;
+    const Eigen::Matrix2d updated_info = landmark.local_information + weighted_meas_info;
+    const Eigen::Matrix2d unfloored_cov_m2 = geometry::invert_2x2_spd(updated_info);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
+        unfloored_cov_m2,
+        config.min_landmark_positional_sigma
+    );
 
-        landmark.position = utils::pos2d(fused_pos_m);
-        landmark.marginal_covariance = utils::cov2d(marginal_cov_m2);
-    }
+    const Eigen::Vector2d fused_pos_m =
+        prior_pos_m + unfloored_cov_m2 * (weighted_meas_info * (z_w - prior_pos_m));
+    landmark.position = utils::pos2d(fused_pos_m);
+    landmark.local_information = updated_info;
+    landmark.marginal_covariance = utils::cov2d(marginal_cov_m2);
 
     landmark.latest_observation_covariance = obs_rec.world_observation_covariance;
 
@@ -401,10 +402,9 @@ void fuse_observation_into_landmark(
     ++landmark.observation_count;
     landmark.expected_in_fov_misses = 0;
 
-    const double marginal_trace_m2 = utils::siValue(landmark.marginal_covariance).trace();
     if (landmark.status == LandmarkStatus::Tentative &&
         landmark.observation_count >= config.min_observations_to_confirm &&
-        marginal_trace_m2 <= config.max_confirmation_variance_m2) {
+        marginal_cov_m2.trace() <= config.max_confirmation_variance_m2) {
         landmark.status = LandmarkStatus::Confirmed;
         ++diag.newly_confirmed_count;
     }
@@ -416,9 +416,14 @@ void fuse_observation_into_landmark(
     const LandmarkObservationRecord& obs_rec,
     const GlobalMapConfig& config
 ) {
-    const Eigen::Matrix2d marginal_cov_m2 = condition_world_observation_covariance(
+    const Eigen::Matrix2d conditioned_obs_cov_m2 = condition_world_observation_covariance(
         utils::siValue(obs_rec.world_observation_covariance),
         config
+    );
+    const Eigen::Matrix2d initial_info = geometry::invert_2x2_spd(conditioned_obs_cov_m2);
+    const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
+        conditioned_obs_cov_m2,
+        config.min_landmark_positional_sigma
     );
 
     const double color_weight = std::max(
@@ -444,7 +449,7 @@ void fuse_observation_into_landmark(
         .position = obs_rec.world_position,
         .marginal_covariance = utils::cov2d(marginal_cov_m2),
         .latest_observation_covariance = obs_rec.world_observation_covariance,
-        .has_slam_posterior = false,
+        .local_information = initial_info,
         .color = color_est.dominant_color,
         .color_evidence = color_est.evidence,
         .observation_history = {obs_rec},
@@ -554,19 +559,19 @@ void merge_duplicate_into_primary(
 
     const Eigen::Vector2d pos_p = utils::siValue(primary.position);
     const Eigen::Vector2d pos_d = utils::siValue(duplicate.position);
-    const Eigen::Matrix2d cov_p = utils::siValue(primary.marginal_covariance);
     const double gain = std::clamp(config.repeated_observation_information_gain, 0.02, 1.0);
-    const Eigen::Matrix2d cov_d = utils::siValue(duplicate.marginal_covariance) / gain;
-
-    const Eigen::Matrix2d k_gain = cov_p * geometry::invert_2x2_spd(cov_p + cov_d);
-    const Eigen::Vector2d fused_pos_m = pos_p + k_gain * (pos_d - pos_p);
+    const Eigen::Matrix2d weighted_dup_info = gain * duplicate.local_information;
+    const Eigen::Matrix2d updated_info = primary.local_information + weighted_dup_info;
+    const Eigen::Matrix2d unfloored_cov_m2 = geometry::invert_2x2_spd(updated_info);
+    const Eigen::Vector2d fused_pos_m =
+        pos_p + unfloored_cov_m2 * (weighted_dup_info * (pos_d - pos_p));
     const Eigen::Matrix2d marginal_cov_m2 = geometry::condition_covariance_2d(
-        (Eigen::Matrix2d::Identity() - k_gain) * cov_p,
+        unfloored_cov_m2,
         config.min_landmark_positional_sigma
     );
     primary.position = utils::pos2d(fused_pos_m);
+    primary.local_information = updated_info;
     primary.marginal_covariance = utils::cov2d(marginal_cov_m2);
-    primary.has_slam_posterior = false;
 
     const perception::ColorEstimate merged_color = perception::merge_color_evidence(
         primary.color_evidence,
@@ -954,13 +959,13 @@ void GlobalConeMap::sync_optimized_landmarks(
             continue;
         }
 
+        const double local_cov_trace_m2 = utils::siValue(lm.marginal_covariance).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        lm.has_slam_posterior = true;
 
         if (lm.status == LandmarkStatus::Tentative &&
             lm.observation_count >= this->config.min_observations_to_confirm &&
-            opt_cov_m2.trace() <= this->config.max_confirmation_variance_m2) {
+            std::min(local_cov_trace_m2, opt_cov_m2.trace()) <= this->config.max_confirmation_variance_m2) {
             lm.status = LandmarkStatus::Confirmed;
         }
     }
