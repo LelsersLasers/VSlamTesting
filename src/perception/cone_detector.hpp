@@ -8,6 +8,7 @@
 #include <opencv2/core.hpp>
 
 #include "utils/ids.hpp"
+#include "utils/quantities.hpp"
 
 namespace perception {
 
@@ -19,6 +20,28 @@ enum class ConeColor : uint8_t {
     BigOrange = 3,
     Unknown = 4
 };
+
+// Standard Formula Student (FSG/FSS) physical cone heights and base radii.
+// Small cones (Blue, Yellow, Orange): 0.325 m height, 0.228 m width -> 0.114 m radius.
+// Big orange gate cones (BigOrange):  0.505 m height, 0.285 m width -> 0.1425 m radius.
+inline constexpr utils::Length SMALL_CONE_HEIGHT = utils::length(0.325);
+inline constexpr utils::Length SMALL_CONE_BASE_RADIUS = utils::length(0.114);
+inline constexpr utils::Length BIG_ORANGE_CONE_HEIGHT = utils::length(0.505);
+inline constexpr utils::Length BIG_ORANGE_CONE_BASE_RADIUS = utils::length(0.1425);
+
+// Returns the physical height of a cone class (0.505 m for BigOrange, 0.325 m otherwise).
+[[nodiscard]] constexpr utils::Length cone_height(ConeColor color) noexcept {
+    return (color == ConeColor::BigOrange)
+        ? BIG_ORANGE_CONE_HEIGHT
+        : SMALL_CONE_HEIGHT;
+}
+
+// Returns the physical base radius of a cone class (0.1425 m for BigOrange, 0.114 m otherwise).
+[[nodiscard]] constexpr utils::Length cone_base_radius(ConeColor color) noexcept {
+    return (color == ConeColor::BigOrange)
+        ? BIG_ORANGE_CONE_BASE_RADIUS
+        : SMALL_CONE_BASE_RADIUS;
+}
 
 // Accumulated confidence-weighted evidence across the 4 known cone color classes (Blue, Yellow, Orange, BigOrange).
 using ColorEvidence = std::array<double, 4>;

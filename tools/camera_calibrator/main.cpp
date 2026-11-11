@@ -17,8 +17,6 @@
 #include "perception/yolo_cone_detector.hpp"
 #include "utils/quantities.hpp"
 
-// Standard Formula Student small cone physical height (325 mm).
-inline constexpr utils::Length SMALL_CONE_HEIGHT = utils::length(0.325);
 inline constexpr size_t MIN_CALIBRATION_INLIERS = 6;
 inline constexpr double INLIER_RELATIVE_ERROR_LIMIT = 0.25;
 
@@ -193,7 +191,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         .slope_dh_dv = latest_pass->slope_k,
         .horizon_y_px = -latest_pass->intercept_c / latest_pass->slope_k,
         .rmse_height_px = latest_pass->rmse_height_px,
-        .z_cos_pitch = SMALL_CONE_HEIGHT / latest_pass->slope_k,
+        .z_cos_pitch = perception::SMALL_CONE_HEIGHT / latest_pass->slope_k,
         .num_inliers = latest_pass->num_inliers
     };
 }
