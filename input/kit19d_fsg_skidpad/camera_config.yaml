@@ -1,0 +1,45 @@
+# KA-RaceIng (KIT19d) Driverless Skidpad - FSG 2019
+# Source: https://www.youtube.com/watch?v=Fs6a0Aqu4YA
+# Preprocessing: Full uncropped 1920x1080 @ 59.94fps onboard sequence (47.1s); +2.8 deg camera roll tilt
+
+video:
+  file: "video.mp4"
+  width: 1920
+  height: 1080
+  fps: 59.949
+
+intrinsics:
+  fx: 994.1
+  fy: 994.1
+  cx: 960.0
+  cy: 540.0
+  hfov_deg: 88.0
+  vfov_deg: 57.0
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.35
+  y_m: 0.22
+  z_m: 1.35
+  roll_deg: 2.80
+  pitch_deg: 4.31
+  yaw_deg: 2.00
+
+roi:
+  horizon_y: 470
+  ego_polygon:
+    - [615, 1080]
+    - [625, 965]
+    - [710, 950]
+    - [795, 850]
+    - [985, 880]
+    - [1010, 720]
+    - [1140, 680]
+    - [1240, 700]
+    - [1340, 775]
+    - [1405, 815]
+    - [1585, 835]
+    - [1710, 835]
+    - [1790, 920]
+    - [1790, 1080]

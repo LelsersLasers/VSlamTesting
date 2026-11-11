@@ -1,0 +1,52 @@
+# Chalmers Formula Student (#95) Full 10-Lap Driverless Trackdrive - FSG 2024
+# Source: https://www.youtube.com/watch?v=xi28kF3kCN8
+# Preprocessing: Trimmed 26.833s..325.100s (full 10 laps, 298.3s), scaled CRF 24 (< 100 MiB); HUD and roll-hoop masked via ROI
+
+video:
+  file: "video.mp4"
+  width: 1920
+  height: 1080
+  fps: 30.000
+
+intrinsics:
+  fx: 1029.5
+  fy: 1029.5
+  cx: 960.0
+  cy: 540.0
+  hfov_deg: 86.0
+  vfov_deg: 55.4
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.35
+  y_m: 0.18
+  z_m: 1.01
+  roll_deg: 0.00
+  pitch_deg: 5.27
+  yaw_deg: -0.50
+
+roi:
+  horizon_y: 445
+  ego_polygon:
+    - [0, 505]
+    - [255, 505]
+    - [280, 750]
+    - [280, 1040]
+    - [575, 1040]
+    - [580, 805]
+    - [685, 805]
+    - [705, 730]
+    - [920, 680]
+    - [1035, 650]
+    - [1065, 650]
+    - [1165, 685]
+    - [1260, 740]
+    - [1300, 795]
+    - [1425, 795]
+    - [1440, 920]
+    - [1600, 730]
+    - [1685, 430]
+    - [1920, 430]
+    - [1920, 1080]
+    - [0, 1080]

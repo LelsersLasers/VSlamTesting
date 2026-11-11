@@ -1,0 +1,47 @@
+# UPC ecoRacing / BCN eMotorsport (Xaloc) Driverless Autocross
+# Source: https://www.youtube.com/watch?v=ly_ax8w-T7E
+# Preprocessing: Trimmed 14.033s..60.033s continuous high-speed lap, cropped to left onboard sub-window (crop=984:964:0:58)
+
+video:
+  file: "video.mp4"
+  width: 984
+  height: 964
+  fps: 30.000
+
+intrinsics:
+  fx: 652.9
+  fy: 652.9
+  cx: 492.0
+  cy: 482.0
+  hfov_deg: 74.0
+  vfov_deg: 72.9
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.35
+  y_m: 0.00
+  z_m: 0.98
+  roll_deg: 0.00
+  pitch_deg: 6.81
+  yaw_deg: -0.80
+
+roi:
+  horizon_y: 405
+  ego_polygon:
+    - [0, 800]
+    - [45, 710]
+    - [55, 550]
+    - [115, 530]
+    - [225, 540]
+    - [300, 465]
+    - [375, 440]
+    - [585, 445]
+    - [655, 480]
+    - [710, 545]
+    - [845, 545]
+    - [890, 600]
+    - [895, 720]
+    - [984, 835]
+    - [984, 964]
+    - [0, 964]

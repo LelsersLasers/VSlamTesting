@@ -1,0 +1,44 @@
+# Revolve NTNU Driverless Autocross
+# Source: https://www.youtube.com/watch?v=siKk7a-x4KU
+# Preprocessing: Cropped to left onboard sub-window (crop=936:1052:0:0, 35.9s @ 59.94fps)
+
+video:
+  file: "video.mp4"
+  width: 936
+  height: 1052
+  fps: 59.940
+
+intrinsics:
+  fx: 680.9
+  fy: 680.9
+  cx: 468.0
+  cy: 526.0
+  hfov_deg: 69.0
+  vfov_deg: 75.4
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.35
+  y_m: 0.00
+  z_m: 1.05
+  roll_deg: 0.00
+  pitch_deg: 6.52
+  yaw_deg: 1.40
+
+roi:
+  horizon_y: 470
+  ego_polygon:
+    - [0, 820]
+    - [95, 815]
+    - [165, 770]
+    - [250, 745]
+    - [310, 690]
+    - [470, 595]
+    - [505, 595]
+    - [595, 695]
+    - [635, 725]
+    - [845, 775]
+    - [936, 835]
+    - [936, 1052]
+    - [0, 1052]

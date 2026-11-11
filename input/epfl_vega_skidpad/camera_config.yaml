@@ -1,0 +1,41 @@
+# EPFL Racing Team (Vega) Driverless Skidpad
+# Source: https://www.youtube.com/watch?v=or30GHHftkE
+# Preprocessing: Trimmed 2.000s..30.533s to remove start countdown overlay; top/bottom telemetry HUD masked via ROI
+
+video:
+  file: "video.mp4"
+  width: 720
+  height: 1280
+  fps: 30.000
+
+intrinsics:
+  fx: 599.1
+  fy: 599.1
+  cx: 360.0
+  cy: 640.0
+  hfov_deg: 62.0
+  vfov_deg: 93.8
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.35
+  y_m: 0.00
+  z_m: 1.13
+  roll_deg: 0.00
+  pitch_deg: 3.34
+  yaw_deg: 0.00
+
+roi:
+  horizon_y: 615
+  ego_polygon:
+    - [0, 835]
+    - [90, 830]
+    - [160, 775]
+    - [225, 675]
+    - [485, 675]
+    - [560, 775]
+    - [640, 840]
+    - [720, 845]
+    - [720, 1280]
+    - [0, 1280]

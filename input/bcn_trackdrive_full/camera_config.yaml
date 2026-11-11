@@ -1,0 +1,41 @@
+# BCN eMotorsport (#E54) Full 10-Lap Driverless Trackdrive - Formula Student Spain
+# Source: https://www.youtube.com/watch?v=iHJ2J9BOTPo
+# Preprocessing: Trimmed 9.000s..266.667s (full 10 laps, 257.7s), scaled CRF 23 (< 100 MiB)
+
+video:
+  file: "video.mp4"
+  width: 1920
+  height: 1080
+  fps: 24.000
+
+intrinsics:
+  fx: 960.0
+  fy: 960.0
+  cx: 960.0
+  cy: 540.0
+  hfov_deg: 90.0
+  vfov_deg: 58.7
+
+# Vehicle frame (ISO 8855): +X forward, +Y left, +Z up (origin on ground below rear axle)
+# Positive pitch_deg = pitched downward toward track surface
+extrinsics:
+  x_m: 0.45
+  y_m: -0.04
+  z_m: 1.32
+  roll_deg: 0.00
+  pitch_deg: 17.20
+  yaw_deg: -3.65
+
+roi:
+  horizon_y: 243
+  ego_polygon:
+    - [190, 1080]
+    - [195, 740]
+    - [260, 670]
+    - [450, 590]
+    - [590, 505]
+    - [860, 505]
+    - [950, 610]
+    - [1130, 630]
+    - [1280, 830]
+    - [1280, 1080]
