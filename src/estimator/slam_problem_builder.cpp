@@ -112,19 +112,19 @@ struct PoseMultiviewSummary {
     const SlamBackendConfig& config
 ) noexcept {
     const Eigen::Matrix2d raw_cov = utils::siValue(local_obs.covariance);
-    const Eigen::Matrix2d decoupled = geometry::decouple_vehicle_ray_covariance(
-        raw_cov,
-        utils::length(0.0),
-        config.cone_lateral_sigma_floor,
-        config.uncorrelated_radial_lateral_weight
-    );
-
     const size_t max_corr = std::max<size_t>(1, config.max_correlated_depth_frames);
     const size_t capped_count =
         std::max<size_t>(1, std::min(observation_count_for_landmark, max_corr));
     const double rho = std::max(0.0, config.depth_correlation_rho);
     const double depth_corr_scale = 1.0 + rho * static_cast<double>(capped_count - 1);
     const double floor_x_m = std::max(0.0, utils::siValue(config.cone_longitudinal_sigma_floor));
+
+    const Eigen::Matrix2d decoupled = geometry::decouple_vehicle_ray_covariance(
+        raw_cov,
+        utils::length(0.0),
+        config.cone_lateral_sigma_floor,
+        config.uncorrelated_radial_lateral_weight
+    );
 
     Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
     cov(0, 0) = std::max(
@@ -267,12 +267,34 @@ BuiltSlamProblem build_slam_problem(
         problem.initial_state.set_landmark(lm_var, init_lm_pos);
         ++problem.landmark_variable_count;
 
+        // Partition valid_records into continuous observation passes separated by >= reobservation_min_frame_gap
+        // so equicorrelated depth inflation applies per pass rather than summing across distinct laps.
+        std::vector<size_t> pass_obs_counts(valid_records.size(), valid_records.size());
+        if (valid_records.size() > 1 && config.reobservation_min_frame_gap > 0) {
+            size_t pass_start = 0;
+            for (size_t i = 1; i <= valid_records.size(); ++i) {
+                const bool pass_boundary =
+                    (i == valid_records.size()) ||
+                    (valid_records[i]->frame_index > valid_records[i - 1]->frame_index &&
+                     (valid_records[i]->frame_index - valid_records[i - 1]->frame_index) >=
+                         config.reobservation_min_frame_gap);
+                if (pass_boundary) {
+                    const size_t pass_len = i - pass_start;
+                    for (size_t j = pass_start; j < i; ++j) {
+                        pass_obs_counts[j] = pass_len;
+                    }
+                    pass_start = i;
+                }
+            }
+        }
+
         const bool is_multiview = (valid_records.size() >= 2);
-        for (const mapping::LandmarkObservationRecord* rec : valid_records) {
+        for (size_t idx = 0; idx < valid_records.size(); ++idx) {
+            const mapping::LandmarkObservationRecord* rec = valid_records[idx];
             const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
             const Eigen::Matrix2d obs_cov = build_cone_factor_covariance(
                 rec->local_observation,
-                valid_records.size(),
+                pass_obs_counts[idx],
                 config
             );
 

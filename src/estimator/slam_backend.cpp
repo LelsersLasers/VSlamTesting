@@ -23,7 +23,9 @@ geometry::Pose2d SlamBackend::predict_world_pose(
 ) const noexcept {
     if (this->latest_result_.optimized_trajectory.empty() ||
         odometry_result.frame_index <= 1 ||
-        !odometry_result.latest_node.has_value()) {
+        !odometry_result.latest_node.has_value() ||
+        this->latest_result_.optimized_trajectory.back().frame_index + 1 !=
+            odometry_result.frame_index) {
         return odometry_result.current_pose;
     }
 
@@ -37,7 +39,9 @@ odometry::OdometryResult SlamBackend::predict_odometry(
 ) const noexcept {
     if (this->latest_result_.optimized_trajectory.empty() ||
         raw_odometry.frame_index <= 1 ||
-        !raw_odometry.latest_node.has_value()) {
+        !raw_odometry.latest_node.has_value() ||
+        this->latest_result_.optimized_trajectory.back().frame_index + 1 !=
+            raw_odometry.frame_index) {
         return raw_odometry;
     }
 
