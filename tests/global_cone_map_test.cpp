@@ -640,6 +640,93 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         EXPECT_TRUE(close_res.diagnostics.matched_count == 1);
         EXPECT_TRUE(reobs_map.landmarks()[0].observation_count == 4);
     }
+
+    // 6. Symmetric active-track binding: a track that currently owns L#1 within recent_track_lock_frames
+    // cannot jump to a different same-pass landmark L#2 on the next frame and pull L#2 onto L#1.
+    {
+        mapping::GlobalConeMap sym_map(cal);
+        const Eigen::Matrix2d cov = 0.04 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)sym_map.update(
+                {
+                    make_matched_track(
+                        1,
+                        make_local_obs(1, utils::pos2d(6.0, 1.0), cov, perception::ConeColor::Blue)
+                    ),
+                    make_matched_track(
+                        2,
+                        make_local_obs(2, utils::pos2d(6.0, 2.2), cov, perception::ConeColor::Blue)
+                    )
+                },
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(sym_map.landmarks().size() == 2);
+        const double l2_initial_y = utils::siValue(utils::y(sym_map.landmarks()[1].position));
+
+        // Frame 4: Track 2 disappears while Track 1 produces an observation near L#2 (6.0, 2.15).
+        // Because Track 1 is bound to L#1 within recent_track_lock_frames on the same pass, it must
+        // not jump to L#2 or pull L#2 toward L#1.
+        (void)sym_map.update(
+            {make_matched_track(
+                1,
+                make_local_obs(3, utils::pos2d(6.0, 2.15), cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(4, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(sym_map.landmarks()[1].latest_track_id == utils::TrackId{2});
+        EXPECT_TRUE(std::abs(utils::siValue(utils::y(sym_map.landmarks()[1].position)) - l2_initial_y) < 1.0e-9);
+    }
+
+    // 7. Inter-pass loop-closure track handoff deduplication: when a current-pass duplicate L#2 is
+    // spawned by Track 9 before loop closure and Track 9 then hands off onto earlier-pass Confirmed L#1,
+    // L#2 is merged into L#1 and marked Rejected without double-counting L#2's local Fisher information.
+    {
+        mapping::GlobalConeMap handoff_map(cal);
+        const Eigen::Matrix2d tight_cov = 0.02 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)handoff_map.update(
+                {make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), tight_cov, perception::ConeColor::Yellow)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(handoff_map.landmarks().size() == 1);
+        EXPECT_TRUE(handoff_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+
+        // Frames 100..102 (>= created_frame + 90): Before loop closure corrects pose drift, Track 9
+        // projects 1.2m away from L#1 (d_maha > 3.4 mahalanobis_gate), spawning current-pass L#2.
+        const Eigen::Matrix2d pass2_cov = 0.03 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 100; f <= 102; ++f) {
+            (void)handoff_map.update(
+                {make_matched_track(
+                    9,
+                    make_local_obs(2, utils::pos2d(9.2, 1.5), pass2_cov, perception::ConeColor::Yellow)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(handoff_map.landmarks().size() == 2);
+        EXPECT_TRUE(handoff_map.landmarks()[1].is_active());
+
+        // Frame 103: Loop closure pulls Track 9's projection onto L#1 at (8.05, 1.5). Track 9 hands off
+        // from L#2 to L#1 and folds L#2 into L#1.
+        const mapping::GlobalMapResult handoff_res = handoff_map.update(
+            {make_matched_track(
+                9,
+                make_local_obs(4, utils::pos2d(8.05, 1.5), pass2_cov, perception::ConeColor::Yellow)
+            )},
+            make_odom_result(103, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(handoff_res.diagnostics.matched_count == 1);
+        EXPECT_TRUE(handoff_res.diagnostics.deduplicated_count == 1);
+        EXPECT_TRUE(handoff_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(handoff_map.landmarks()[0].latest_track_id == utils::TrackId{9});
+        EXPECT_TRUE(handoff_map.landmarks()[1].status == mapping::LandmarkStatus::Rejected);
+        EXPECT_TRUE(handoff_map.landmarks()[0].observation_count == 7);
+    }
 }
 
 void test_video_sequence_global_map_stability() {
