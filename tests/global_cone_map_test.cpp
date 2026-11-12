@@ -591,6 +591,55 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             mapping::LandmarkAssociationOutcome::UnobservablePoseSkipped
         );
     }
+
+    // 5. High-variance re-observation after reobservation_min_frame_gap associates and preserves
+    // track continuity without corrupting the landmark's anchored position or observation history.
+    {
+        mapping::GlobalConeMap reobs_map(cal);
+        const Eigen::Matrix2d tight_cov = 0.02 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)reobs_map.update(
+                {make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(reobs_map.landmarks().size() == 1);
+        EXPECT_TRUE(reobs_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+
+        // Frame 100 (>= created_frame + 90): Far-range re-observation with local_var_trace_m2 = 2.0 > 1.5
+        // and slight radial depth overshoot (+0.50m) matches L#1 and locks track continuity without shifting L#1.
+        Eigen::Matrix2d far_reobs_cov;
+        far_reobs_cov << 1.80, 0.0,
+                         0.0,  0.20;
+        const mapping::GlobalMapResult far_res = reobs_map.update(
+            {make_matched_track(
+                9,
+                make_local_obs(2, utils::pos2d(6.5, 1.5), far_reobs_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(100, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(far_res.diagnostics.matched_count == 1);
+        EXPECT_TRUE(far_res.diagnostics.new_landmarks_count == 0);
+        EXPECT_TRUE(reobs_map.landmarks()[0].observation_count == 3);
+        EXPECT_TRUE(reobs_map.landmarks()[0].latest_track_id == utils::TrackId{9});
+        EXPECT_TRUE(std::abs(utils::siValue(utils::x(reobs_map.landmarks()[0].position)) - 6.0) < 1.0e-6);
+
+        // Frame 101: Once the same track approaches within max_reobservation_fusion_variance_m2 (<= 1.5),
+        // the observation fuses into L#1 and appends to observation_history.
+        const Eigen::Matrix2d close_reobs_cov = 0.25 * Eigen::Matrix2d::Identity();
+        const mapping::GlobalMapResult close_res = reobs_map.update(
+            {make_matched_track(
+                9,
+                make_local_obs(3, utils::pos2d(6.1, 1.5), close_reobs_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(101, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(close_res.diagnostics.matched_count == 1);
+        EXPECT_TRUE(reobs_map.landmarks()[0].observation_count == 4);
+    }
 }
 
 void test_video_sequence_global_map_stability() {

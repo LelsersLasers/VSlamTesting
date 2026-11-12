@@ -1151,6 +1151,169 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
     EXPECT_TRUE(loop_mres.diagnostics.new_landmarks_count == 0);
 }
 
+void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
+    const std::string yaml_path =
+        std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
+            ? "input/bcn_trackdrive/camera_config.yaml"
+            : "../input/bcn_trackdrive/camera_config.yaml";
+    const mapping::CameraCalibration cal = mapping::load_camera_calibration(yaml_path);
+
+    mapping::GlobalConeMap global_map(cal);
+    estimator::SlamBackendConfig backend_cfg;
+    backend_cfg.optimize_every_n_frames = 1;
+    backend_cfg.planar_arc_lateral_sigma = utils::length(0.0);
+    backend_cfg.constant_velocity_lon_sigma = utils::length(0.0);
+    backend_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
+    estimator::SlamBackend backend(backend_cfg);
+    std::vector<odometry::TrajectoryNode> raw_traj;
+
+    auto make_track = [](uint64_t tid,
+                         uint64_t f,
+                         const utils::Position2d& local_pos,
+                         double var_m2,
+                         perception::ConeColor color) {
+        mapping::LocalConeObservation lobs{
+            .detection_id = utils::DetectionId{f * 10 + tid},
+            .position = local_pos,
+            .covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity()),
+            .color = color,
+            .confidence = 0.92f
+        };
+        return tracking::ConeTrack{
+            .id = utils::TrackId{tid},
+            .state = tracking::TrackState::Confirmed,
+            .last_status = tracking::AssociationStatus::Matched,
+            .position = local_pos,
+            .state_covariance = var_m2 * Eigen::Matrix4d::Identity(),
+            .latest_observation = lobs,
+            .prev_matched_observation = lobs,
+            .color = color,
+            .matched_detection_id = lobs.detection_id,
+            .total_hits = 3,
+            .consecutive_hits = 3,
+            .missed_frames = 0
+        };
+    };
+
+    auto push_pose = [&](uint64_t frame_idx,
+                         const geometry::Pose2d& pose,
+                         double rel_trans_var_m2,
+                         double rel_yaw_var_rad2) {
+        const geometry::Pose2d rel = raw_traj.empty()
+            ? geometry::Pose2d::identity()
+            : geometry::Pose2d::between(raw_traj.back().world_from_vehicle, pose);
+        const Eigen::Matrix3d step_cov = Eigen::Vector3d(
+            rel_trans_var_m2,
+            rel_trans_var_m2,
+            rel_yaw_var_rad2
+        ).asDiagonal();
+        const Eigen::Matrix3d pose_cov = raw_traj.empty()
+            ? step_cov
+            : (raw_traj.back().pose_covariance + step_cov);
+        odometry::TrajectoryNode node{
+            .pose_id = utils::PoseId{frame_idx},
+            .frame_index = frame_idx,
+            .timestamp = utils::duration(static_cast<double>(frame_idx) * 0.04),
+            .world_from_vehicle = pose,
+            .pose_covariance = pose_cov,
+            .relative_motion = rel,
+            .relative_covariance = step_cov,
+            .pose_observable = true,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .inlier_count = 3
+        };
+        raw_traj.push_back(node);
+
+        return odometry::OdometryResult{
+            .frame_index = frame_idx,
+            .timestamp = node.timestamp,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .pose_observable = true,
+            .current_pose = pose,
+            .current_pose_covariance = pose_cov,
+            .latest_node = node
+        };
+    };
+
+    const utils::Position2d gt_left_cone = utils::pos2d(6.0, 1.8);
+    const utils::Position2d gt_right_cone = utils::pos2d(6.5, -1.8);
+
+    // Pass 0 (frames 1..4): Car starts at origin and observes both start-line cones cleanly.
+    for (uint64_t f = 1; f <= 4; ++f) {
+        const geometry::Pose2d gt_pose{
+            .translation = utils::pos2d(0.8 * static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const odometry::OdometryResult raw_odom = push_pose(f, gt_pose, 1.0e-4, 1.0e-5);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        const mapping::GlobalMapResult mres = global_map.update(
+            {
+                make_track(1, f * 10 + 1, gt_pose.inverse_transform_point(gt_left_cone), 0.01, perception::ConeColor::Blue),
+                make_track(2, f * 10 + 2, gt_pose.inverse_transform_point(gt_right_cone), 0.01, perception::ConeColor::Yellow)
+            },
+            pred_odom
+        );
+        const estimator::SlamBackendResult sres = backend.update(raw_traj, mres.landmarks);
+        if (sres.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
+        }
+    }
+
+    // Traverse an open-loop circuit (frames 5..99) that accumulates (-0.75m, +0.35m) of translational drift.
+    for (uint64_t f = 5; f <= 99; ++f) {
+        const double progress = static_cast<double>(f - 4) / 95.0;
+        const geometry::Pose2d drifted_pose{
+            .translation = utils::pos2d(
+                2.4 * (1.0 - progress) - 0.75 * progress,
+                0.35 * progress
+            ),
+            .yaw = utils::angle(0.0)
+        };
+        const odometry::OdometryResult raw_odom = push_pose(f, drifted_pose, 0.02, 1.0e-3);
+        (void)global_map.update({}, backend.predict_odometry(raw_odom));
+    }
+
+    // Frame 100..102: True vehicle returns to (0.0..1.6, 0.0), while raw odometry is drifted by (-0.75, +0.35).
+    estimator::SlamBackendResult final_slam_res{};
+    geometry::Pose2d final_gt_pose{};
+    for (uint64_t f = 100; f <= 102; ++f) {
+        final_gt_pose = geometry::Pose2d{
+            .translation = utils::pos2d(0.8 * static_cast<double>(f - 100), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const geometry::Pose2d drifted_return_pose{
+            .translation = utils::pos2d(-0.75 + 0.8 * static_cast<double>(f - 100), 0.35),
+            .yaw = utils::angle(0.0)
+        };
+        const odometry::OdometryResult raw_odom = push_pose(f, drifted_return_pose, 1.0e-3, 1.0e-4);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        const mapping::GlobalMapResult mres = global_map.update(
+            {
+                make_track(11, f, final_gt_pose.inverse_transform_point(gt_left_cone), 0.08, perception::ConeColor::Blue),
+                make_track(12, f, final_gt_pose.inverse_transform_point(gt_right_cone), 0.08, perception::ConeColor::Yellow)
+            },
+            pred_odom
+        );
+        final_slam_res = backend.update(raw_traj, mres.landmarks);
+        if (final_slam_res.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(final_slam_res.optimized_landmarks);
+        }
+    }
+
+    // Origin landmarks must stay anchored within 0.10m of ground truth while the return pose snaps to final_gt_pose.
+    EXPECT_TRUE(
+        utils::siValue(utils::distance(global_map.landmarks()[0].position, gt_left_cone)) < 0.10
+    );
+    EXPECT_TRUE(
+        utils::siValue(utils::distance(global_map.landmarks()[1].position, gt_right_cone)) < 0.10
+    );
+    EXPECT_TRUE(
+        utils::siValue(utils::distance(final_slam_res.current_pose.translation, final_gt_pose.translation)) < 0.15
+    );
+}
+
 void test_video_sequence_factor_graph_slam() {
     const std::string video_path =
         std::filesystem::exists("input/bcn_trackdrive/video.mp4")
@@ -1518,6 +1681,7 @@ int main() {
     test_variable_dt_constant_velocity_motion_factor();
     test_first_observation_high_variance_gate();
     test_high_drift_landmark_confirmation_and_loop_reassociation();
+    test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks();
     test_slam_snapshot_retroactive_publication();
     test_video_sequence_factor_graph_slam();
 
