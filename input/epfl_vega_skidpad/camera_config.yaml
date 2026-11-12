@@ -21,7 +21,7 @@ intrinsics:
 extrinsics:
   x_m: 0.35
   y_m: 0.00
-  z_m: 1.13
+  z_m: 1.10
   roll_deg: 0.00
   pitch_deg: 3.34
   yaw_deg: 0.00

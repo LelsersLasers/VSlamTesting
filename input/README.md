@@ -28,7 +28,7 @@ All datasets follow the Formula Student Driverless (FSD) cone color convention (
 | `chalmers_fseast24_trackdrive` | Chalmers Formula Student (`#95`) | FS East 2024 Trackdrive (Full 10 laps) | `1920x1080` | `30.000` | `214.8s` | `63.6 MiB` | Trimmed external/logo cuts (`6.2s..221.0s`); CRF 23; HUD gauges, lap table, map & strut masked via ROI |
 | `chalmers_fsg24_trackdrive` | Chalmers Formula Student (`#95`) | FSG 2024 Trackdrive (Full 10 laps) | `1920x1080` | `30.000` | `298.3s` | `81.0 MiB` | Trimmed broadcast cuts (`26.8s..325.1s`); CRF 24; broadcast HUD, gauges & strut masked via ROI |
 | `epfl_vega_skidpad` | EPFL Racing Team (`Vega`) | Driverless Skidpad | `720x1280` | `30.000` | `28.5s` | `6.9 MiB` | Trimmed start countdown (`2.0s..30.5s`); top/bottom RaceBox HUD masked via `horizon_y` and `ego_polygon` |
-| `isam_skidpad` | ISAM (`#519`) | Driverless Skidpad | `1920x1080` | `25.000` | `35.1s` | `17.7 MiB` | Full uncropped onboard sequence; high-angle downward pitch (`25.88 deg`) |
+| `isam_skidpad` | ISAM (`#519`) | Driverless Skidpad | `1920x1080` | `25.000` | `35.1s` | `17.7 MiB` | Full uncropped onboard sequence; high-angle downward pitch (`24.13 deg`) |
 | `kit19d_fseast_autocross` | KA-RaceIng (`KIT19d`) | FS East 2019 Autocross | `1920x1080` | `59.940` | `47.2s` | `14.5 MiB` | Full uncropped 60 fps onboard sequence; left roll-hoop mount with `+15.2 deg` camera roll |
 | `kit19d_fsg_acceleration` | KA-RaceIng (`KIT19d`) | FSG 2019 Acceleration | `1920x1080` | `59.940` | `60.0s` | `13.8 MiB` | Full uncropped 60 fps onboard sequence; left roll-hoop mount with `+2.8 deg` camera roll |
 | `kit19d_fsg_skidpad` | KA-RaceIng (`KIT19d`) | FSG 2019 Skidpad | `1920x1080` | `59.940` | `47.1s` | `17.4 MiB` | Full uncropped 60 fps onboard sequence; left roll-hoop mount with `+2.8 deg` camera roll |
@@ -41,18 +41,18 @@ All datasets follow the Formula Student Driverless (FSD) cone color convention (
 
 | Dataset | `fx = fy` (px) | `cx, cy` (px) | `hfov, vfov` (deg) | `x_m, y_m, z_m` (m) | `roll, pitch, yaw` (deg) | `horizon_y` (px) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `bcn_trackdrive` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.32` | `0.00, 17.20, -3.65` | `243` |
-| `bcn_trackdrive_full` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.32` | `0.00, 17.20, -3.65` | `243` |
-| `bcn_skidpad` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.16` | `0.00, 11.48, -3.65` | `350` |
-| `bcn_fss24_trackdrive` | `418.4` | `304.0, 293.0` | `72.0, 70.0` | `0.40, 0.00, 1.35` | `0.00, 19.13, 0.00` | `180` |
-| `bcn_xaloc_autocross` | `652.9` | `492.0, 482.0` | `74.0, 72.9` | `0.35, 0.00, 0.98` | `0.00, 6.81, -0.80` | `405` |
-| `chalmers_fseast22_lap` | `732.4` | `494.0, 540.0` | `68.0, 72.8` | `0.35, 0.00, 1.35` | `0.00, 3.52, 0.00` | `505` |
-| `chalmers_fseast24_trackdrive` | `1029.5` | `960.0, 540.0` | `86.0, 55.4` | `0.35, 0.18, 1.04` | `0.00, 5.39, -0.50` | `443` |
-| `chalmers_fsg24_trackdrive` | `1029.5` | `960.0, 540.0` | `86.0, 55.4` | `0.35, 0.18, 1.01` | `0.00, 5.27, -0.50` | `445` |
-| `epfl_vega_skidpad` | `599.1` | `360.0, 640.0` | `62.0, 93.8` | `0.35, 0.00, 1.13` | `0.00, 3.34, 0.00` | `615` |
-| `isam_skidpad` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.30, -0.05, 1.35` | `0.00, 25.88, 2.50` | `120` |
-| `kit19d_fseast_autocross` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.35` | `15.20, 3.17, 6.00` | `240` |
-| `kit19d_fsg_acceleration` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.35` | `2.80, 1.84, 2.00` | `515` |
-| `kit19d_fsg_skidpad` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.35` | `2.80, 4.31, 2.00` | `470` |
-| `kit22d_autocross` | `1066.2` | `960.0, 540.0` | `84.0, 53.7` | `0.35, 0.00, 1.10` | `0.00, 2.42, -1.10` | `505` |
-| `revolve_ntnu_autocross` | `680.9` | `468.0, 526.0` | `69.0, 75.4` | `0.35, 0.00, 1.05` | `0.00, 6.52, 1.40` | `470` |
+| `bcn_trackdrive` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.27` | `0.00, 17.13, -3.65` | `243` |
+| `bcn_trackdrive_full` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.27` | `0.00, 17.13, -3.65` | `243` |
+| `bcn_skidpad` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.45, -0.04, 1.18` | `0.00, 12.29, -3.65` | `350` |
+| `bcn_fss24_trackdrive` | `418.4` | `304.0, 293.0` | `72.0, 70.0` | `0.40, 0.00, 1.17` | `0.00, 15.88, 0.00` | `180` |
+| `bcn_xaloc_autocross` | `652.9` | `492.0, 482.0` | `74.0, 72.9` | `0.35, 0.00, 0.92` | `0.00, 7.59, -0.80` | `405` |
+| `chalmers_fseast22_lap` | `732.4` | `494.0, 540.0` | `68.0, 72.8` | `0.35, 0.00, 1.32` | `0.00, 3.52, 0.00` | `505` |
+| `chalmers_fseast24_trackdrive` | `1029.5` | `960.0, 540.0` | `86.0, 55.4` | `0.35, 0.18, 1.02` | `0.00, 5.44, -0.50` | `443` |
+| `chalmers_fsg24_trackdrive` | `1029.5` | `960.0, 540.0` | `86.0, 55.4` | `0.35, 0.18, 0.98` | `0.00, 5.33, -0.50` | `445` |
+| `epfl_vega_skidpad` | `599.1` | `360.0, 640.0` | `62.0, 93.8` | `0.35, 0.00, 1.10` | `0.00, 3.34, 0.00` | `615` |
+| `isam_skidpad` | `960.0` | `960.0, 540.0` | `90.0, 58.7` | `0.30, -0.05, 1.33` | `0.00, 24.13, 2.50` | `120` |
+| `kit19d_fseast_autocross` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.27` | `15.20, 1.27, 6.00` | `240` |
+| `kit19d_fsg_acceleration` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.27` | `2.80, 1.04, 2.00` | `470` |
+| `kit19d_fsg_skidpad` | `994.1` | `960.0, 540.0` | `88.0, 57.0` | `0.35, 0.22, 1.27` | `2.80, 1.15, 2.00` | `470` |
+| `kit22d_autocross` | `1066.2` | `960.0, 540.0` | `84.0, 53.7` | `0.35, 0.00, 1.05` | `0.00, 2.42, -1.10` | `505` |
+| `revolve_ntnu_autocross` | `680.9` | `468.0, 526.0` | `69.0, 75.4` | `0.35, 0.00, 1.00` | `0.00, 6.37, 1.40` | `470` |
