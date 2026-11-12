@@ -116,15 +116,22 @@ struct LandmarkAssociationMatrices {
     const GlobalLandmark& landmark,
     const LandmarkObservationRecord& obs_rec,
     uint64_t current_frame,
+    bool is_same_recent_track,
     const GlobalMapConfig& config
 ) noexcept {
     const Eigen::Vector2d residual_m =
         utils::siValue(obs_rec.world_position) - utils::siValue(landmark.position);
 
-    const uint64_t missed_gap = (current_frame > landmark.last_observed_frame + 1)
+    const bool is_reobservation_continuity =
+        is_same_recent_track &&
+        (current_frame >= landmark.created_frame + config.reobservation_min_frame_gap);
+    const uint64_t effective_last_frame = is_reobservation_continuity
+        ? landmark.created_frame
+        : landmark.last_observed_frame;
+    const uint64_t missed_gap = (current_frame > effective_last_frame + 1)
         ? std::min<uint64_t>(
               config.max_drift_missed_frames,
-              current_frame - landmark.last_observed_frame - 1
+              current_frame - effective_last_frame - 1
           )
         : 0;
     const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
@@ -226,6 +233,7 @@ struct LandmarkAssociationMatrices {
                 lm,
                 obs.record,
                 current_frame,
+                is_same_recent_track,
                 config
             );
             if (!d_maha.has_value() || *d_maha > allowed_maha) {
@@ -342,6 +350,21 @@ void fuse_observation_into_landmark(
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
+    const bool is_reobservation_pass =
+        (obs_rec.frame_index >= landmark.created_frame + config.reobservation_min_frame_gap);
+    const double local_var_trace_m2 =
+        utils::siValue(obs_rec.local_observation.covariance).trace();
+    if (is_reobservation_pass &&
+        local_var_trace_m2 > config.max_reobservation_fusion_variance_m2) {
+        if (mahalanobis_dist <= config.reobservation_continuity_mahalanobis_gate) {
+            landmark.latest_track_id = obs_rec.track_id;
+            landmark.last_observed_pose_id = obs_rec.pose_id;
+            landmark.last_observed_frame = obs_rec.frame_index;
+        }
+        landmark.expected_in_fov_misses = 0;
+        return;
+    }
+
     const Eigen::Vector2d prior_pos_m = utils::siValue(landmark.position);
     const Eigen::Vector2d z_w = utils::siValue(obs_rec.world_position);
 

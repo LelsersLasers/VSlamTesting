@@ -79,6 +79,9 @@ struct GlobalMapConfig {
     utils::Angle max_local_pose_yaw_sigma{utils::degAngle(3.0)};
     utils::Length drift_sigma_per_missed_frame{utils::length(0.04)};
     uint64_t max_drift_missed_frames{25};
+    uint64_t reobservation_min_frame_gap{90};
+    double max_reobservation_fusion_variance_m2{1.5};
+    double reobservation_continuity_mahalanobis_gate{1.5};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
