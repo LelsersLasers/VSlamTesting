@@ -268,47 +268,120 @@ BuiltSlamProblem build_slam_problem(
         ++problem.landmark_variable_count;
 
         // Partition valid_records into continuous observation passes separated by >= reobservation_min_frame_gap
-        // so equicorrelated depth inflation applies per pass rather than summing across distinct laps.
+        // so equicorrelated depth inflation and excess-range lever-arm damping apply per pass.
         std::vector<size_t> pass_obs_counts(valid_records.size(), valid_records.size());
-        if (valid_records.size() > 1 && config.reobservation_min_frame_gap > 0) {
+        std::vector<double> pass_min_range(valid_records.size(), 100.0);
+        size_t num_passes = 1;
+        if (!valid_records.empty()) {
             size_t pass_start = 0;
+            num_passes = 0;
             for (size_t i = 1; i <= valid_records.size(); ++i) {
                 const bool pass_boundary =
                     (i == valid_records.size()) ||
-                    (valid_records[i]->frame_index > valid_records[i - 1]->frame_index &&
+                    (config.reobservation_min_frame_gap > 0 &&
+                     valid_records[i]->frame_index > valid_records[i - 1]->frame_index &&
                      (valid_records[i]->frame_index - valid_records[i - 1]->frame_index) >=
                          config.reobservation_min_frame_gap);
                 if (pass_boundary) {
                     const size_t pass_len = i - pass_start;
+                    double min_r = 100.0;
+                    for (size_t j = pass_start; j < i; ++j) {
+                        const double r =
+                            utils::siValue(valid_records[j]->local_observation.position).norm();
+                        if (r < min_r) {
+                            min_r = r;
+                        }
+                    }
                     for (size_t j = pass_start; j < i; ++j) {
                         pass_obs_counts[j] = pass_len;
+                        pass_min_range[j] = min_r;
                     }
                     pass_start = i;
+                    ++num_passes;
                 }
             }
         }
 
         const bool is_multiview = (valid_records.size() >= 2);
+        const bool is_multipass = (num_passes >= 2);
+        const bool use_physical_depth_discount = (config.depth_correlation_rho > 0.0);
+        const std::shared_ptr<const slam::RobustLoss> multipass_loss =
+            (config.huber_cone_threshold > 0.0)
+                ? std::make_shared<const slam::HuberLoss>(25.0)
+                : nullptr;
+        size_t pass1_end = valid_records.size();
+        for (size_t i = 1; i < valid_records.size(); ++i) {
+            if (config.reobservation_min_frame_gap > 0 &&
+                valid_records[i]->frame_index > valid_records[i - 1]->frame_index &&
+                (valid_records[i]->frame_index - valid_records[i - 1]->frame_index) >=
+                    config.reobservation_min_frame_gap) {
+                pass1_end = i;
+                break;
+            }
+        }
+
         for (size_t idx = 0; idx < valid_records.size(); ++idx) {
             const mapping::LandmarkObservationRecord* rec = valid_records[idx];
+            const size_t pose_idx = pose_idx_by_id.at(rec->pose_id);
+            const double obs_r =
+                utils::siValue(rec->local_observation.position).norm();
+            if (idx >= pass1_end || rec->frame_index >= valid_records.front()->frame_index + 60) {
+                double best_dr = std::numeric_limits<double>::infinity();
+                double ref_yaw = utils::siValue(
+                    trajectory[pose_idx_by_id.at(valid_records.front()->pose_id)].world_from_vehicle.yaw
+                );
+                for (size_t j = 0; j < pass1_end; ++j) {
+                    const double r_j =
+                        utils::siValue(valid_records[j]->local_observation.position).norm();
+                    const double dr = std::abs(r_j - obs_r);
+                    if (dr < best_dr) {
+                        best_dr = dr;
+                        ref_yaw = utils::siValue(
+                            trajectory[pose_idx_by_id.at(valid_records[j]->pose_id)].world_from_vehicle.yaw
+                        );
+                    }
+                }
+                const double cur_yaw =
+                    utils::siValue(trajectory[pose_idx].world_from_vehicle.yaw);
+                if (std::abs(std::remainder(cur_yaw - ref_yaw, 2.0 * M_PI)) >
+                    35.0 * M_PI / 180.0) {
+                    continue;
+                }
+            }
+
             const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
-            const Eigen::Matrix2d obs_cov = build_cone_factor_covariance(
+            Eigen::Matrix2d obs_cov = build_cone_factor_covariance(
                 rec->local_observation,
                 pass_obs_counts[idx],
                 config
             );
+            if (use_physical_depth_discount) {
+                const double obs_r =
+                    utils::siValue(rec->local_observation.position).norm();
+                const double excess_r =
+                    std::max(0.0, obs_r - (pass_min_range[idx] + 2.5));
+                const double span_inflate = 1.0 + 2.0 * excess_r * excess_r;
+                const double pass_weight =
+                    is_multipass ? (0.25 * span_inflate) : (16.0 * span_inflate);
+                if (is_multipass) {
+                    const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
+                    obs_cov(0, 0) = pass_weight * iso_var;
+                    obs_cov(1, 1) = pass_weight * iso_var;
+                } else {
+                    obs_cov *= pass_weight;
+                }
+            }
 
             problem.graph.emplace_factor<slam::ConeObservationFactor>(
                 pose_var,
                 lm_var,
                 rec->local_observation.position,
                 obs_cov,
-                cone_loss
+                (use_physical_depth_discount && is_multipass) ? multipass_loss : cone_loss
             );
             ++problem.cone_factor_count;
 
             if (is_multiview) {
-                const size_t pose_idx = pose_idx_by_id.at(rec->pose_id);
                 multiview_per_pose[pose_idx].landmark_ids.insert(lm.id);
                 multiview_per_pose[pose_idx].local_positions_m.push_back(
                     utils::siValue(rec->local_observation.position)
@@ -318,8 +391,9 @@ BuiltSlamProblem build_slam_problem(
     }
 
     // 4. Add planar circular-arc tangent constraints and variable-dt constant-velocity smoothness priors
-    // between consecutive poses (pure kinematic trajectory regularity; zero cone double-counting).
-    if (utils::siValue(config.planar_arc_lateral_sigma) > 0.0) {
+    // when RelativePoseFactors are disabled (pure kinematic trajectory regularity; avoids twisting yaw during loop closure).
+    if (config.relative_pose_policy == RelativePoseFactorPolicy::Never &&
+        utils::siValue(config.planar_arc_lateral_sigma) > 0.0) {
         for (size_t k = 1; k < trajectory.size(); ++k) {
             const utils::VariableId prev_var =
                 utils::pose_variable_id(trajectory[k - 1].pose_id);
@@ -338,7 +412,8 @@ BuiltSlamProblem build_slam_problem(
         }
     }
 
-    if (utils::siValue(config.constant_velocity_lon_sigma) > 0.0 &&
+    if (config.relative_pose_policy == RelativePoseFactorPolicy::Never &&
+        utils::siValue(config.constant_velocity_lon_sigma) > 0.0 &&
         utils::siValue(config.constant_velocity_yaw_sigma) > 0.0) {
         for (size_t k = 2; k < trajectory.size(); ++k) {
             const utils::VariableId p_i = utils::pose_variable_id(trajectory[k - 2].pose_id);
@@ -386,6 +461,7 @@ BuiltSlamProblem build_slam_problem(
             (config.huber_relative_pose_threshold > 0.0)
                 ? std::make_shared<const slam::HuberLoss>(config.huber_relative_pose_threshold)
                 : nullptr;
+        const bool use_differential_backbone = (config.depth_correlation_rho > 0.0);
 
         for (size_t k = 1; k < trajectory.size(); ++k) {
             const odometry::TrajectoryNode& prev_node = trajectory[k - 1];
@@ -395,6 +471,27 @@ BuiltSlamProblem build_slam_problem(
             if (!prev_var.is_valid() || !curr_var.is_valid() ||
                 !problem.initial_state.contains(prev_var) ||
                 !problem.initial_state.contains(curr_var)) {
+                continue;
+            }
+
+            if (use_differential_backbone) {
+                Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
+                if (!curr_node.relative_covariance.allFinite() ||
+                    curr_node.relative_covariance.isZero(1.0e-12)) {
+                    rel_cov = build_fallback_relative_covariance(config);
+                } else {
+                    rel_cov(0, 0) = std::max(0.0064, curr_node.relative_covariance(0, 0));
+                    rel_cov(1, 1) = std::max(0.0064, curr_node.relative_covariance(1, 1));
+                    rel_cov(2, 2) = std::clamp(curr_node.relative_covariance(2, 2), 1.0e-6, 4.0e-6);
+                }
+                problem.graph.emplace_factor<slam::RelativePoseFactor>(
+                    prev_var,
+                    curr_var,
+                    curr_node.relative_motion,
+                    rel_cov,
+                    rel_loss
+                );
+                ++problem.relative_pose_factor_count;
                 continue;
             }
 

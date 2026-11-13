@@ -1302,7 +1302,8 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         }
     }
 
-    // Origin landmarks must stay anchored within 0.10m of ground truth while the return pose snaps to final_gt_pose.
+    // Origin landmarks must stay anchored within 0.10m of ground truth while the return pose snaps to final_gt_pose
+    // without spurious lever-arm yaw twisting.
     EXPECT_TRUE(
         utils::siValue(utils::distance(global_map.landmarks()[0].position, gt_left_cone)) < 0.10
     );
@@ -1311,6 +1312,9 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
     );
     EXPECT_TRUE(
         utils::siValue(utils::distance(final_slam_res.current_pose.translation, final_gt_pose.translation)) < 0.15
+    );
+    EXPECT_TRUE(
+        std::abs(utils::degValue(geometry::wrap_angle(final_slam_res.current_pose.yaw - final_gt_pose.yaw))) < 1.0
     );
 }
 

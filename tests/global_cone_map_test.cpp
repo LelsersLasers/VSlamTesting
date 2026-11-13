@@ -840,6 +840,88 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         EXPECT_TRUE(frag_map.landmarks()[1].status == mapping::LandmarkStatus::Rejected);
         EXPECT_TRUE(frag_map.landmarks()[0].observation_count == 8);
     }
+
+    // 10. Opposite-heading / cross-lane re-observation guard: a landmark created with vehicle heading 0 deg
+    // must NOT be matched when approached later from an opposite lane heading (~180 deg), even if world positions overlap.
+    {
+        mapping::GlobalConeMap heading_map(cal);
+        const Eigen::Matrix2d cov = 0.03 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)heading_map.update(
+                {make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        EXPECT_TRUE(heading_map.landmarks().size() == 1);
+        EXPECT_TRUE(heading_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+
+        // Frame 110: Vehicle drives in the opposite direction (yaw = 175 deg) at (12.0, 3.0) and observes a cone
+        // that projects right onto (6.0, 1.5). Because the heading differs by 175 deg (> 22 deg gate), it must
+        // not associate with L#1.
+        const geometry::Pose2d opposite_pose{
+            .translation = utils::pos2d(12.0, 3.0),
+            .yaw = utils::degAngle(175.0)
+        };
+        const utils::Position2d local_from_opposite =
+            opposite_pose.inverse_transform_point(utils::pos2d(6.0, 1.5));
+        const mapping::GlobalMapResult opp_res = heading_map.update(
+            {make_matched_track(
+                9,
+                make_local_obs(2, local_from_opposite, cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(110, opposite_pose)
+        );
+        EXPECT_TRUE(opp_res.diagnostics.matched_count == 0);
+        EXPECT_TRUE(opp_res.diagnostics.new_landmarks_count == 1);
+        EXPECT_TRUE(heading_map.landmarks().size() == 2);
+    }
+
+    // 11. Two-phase 2-color constellation loop closure under large open-loop translational drift:
+    // when >= 4 Confirmed landmarks (Blue + Yellow) are revisited after reobservation_min_frame_gap with
+    // 4.2m of open-loop pose drift (> 1.85m single-cone gate), constellation alignment recovers the pose
+    // and matches all 4 landmarks without spawning duplicates.
+    {
+        mapping::GlobalConeMap const_map(cal);
+        const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
+        const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate_cones = {
+            {utils::pos2d(5.0,  1.8), perception::ConeColor::Blue},
+            {utils::pos2d(5.2, -1.8), perception::ConeColor::Yellow},
+            {utils::pos2d(9.0,  2.0), perception::ConeColor::Blue},
+            {utils::pos2d(9.3, -1.7), perception::ConeColor::Yellow}
+        };
+        for (uint64_t f = 1; f <= 3; ++f) {
+            std::vector<tracking::ConeTrack> tracks;
+            for (size_t i = 0; i < gate_cones.size(); ++i) {
+                tracks.push_back(make_matched_track(
+                    i + 1,
+                    make_local_obs(i + 1, gate_cones[i].first, cov, gate_cones[i].second)
+                ));
+            }
+            (void)const_map.update(tracks, make_odom_result(f, geometry::Pose2d::identity()));
+        }
+        EXPECT_TRUE(const_map.landmarks().size() == 4);
+
+        // Frame 105: True vehicle is at (0, 0, 0 deg), but drifted odometry reports (+3.2m, -2.5m, +4 deg) (4.06m drift).
+        const geometry::Pose2d drifted_pose{
+            .translation = utils::pos2d(3.2, -2.5),
+            .yaw = utils::degAngle(4.0)
+        };
+        std::vector<tracking::ConeTrack> pass2_tracks;
+        for (size_t i = 0; i < gate_cones.size(); ++i) {
+            pass2_tracks.push_back(make_matched_track(
+                20 + i,
+                make_local_obs(20 + i, gate_cones[i].first, cov, gate_cones[i].second)
+            ));
+        }
+        const mapping::GlobalMapResult loop_res =
+            const_map.update(pass2_tracks, make_odom_result(105, drifted_pose));
+        EXPECT_TRUE(loop_res.diagnostics.matched_count == 4);
+        EXPECT_TRUE(loop_res.diagnostics.new_landmarks_count == 0);
+        EXPECT_TRUE(const_map.landmarks().size() == 4);
+    }
 }
 
 void test_video_sequence_global_map_stability() {

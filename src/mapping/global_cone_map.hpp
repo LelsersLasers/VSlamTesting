@@ -82,6 +82,7 @@ struct GlobalMapConfig {
     uint64_t reobservation_min_frame_gap{90};
     double max_reobservation_fusion_variance_m2{1.5};
     double reobservation_continuity_mahalanobis_gate{1.5};
+    utils::Angle max_reobservation_yaw_difference{utils::degAngle(22.0)};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
@@ -96,6 +97,7 @@ struct LandmarkObservationRecord {
     LocalConeObservation local_observation{};
     utils::Position2d world_position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d world_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    utils::Angle vehicle_yaw{utils::angle(0.0)};
 };
 
 // Persistent 2D cone landmark maintained in the world coordinate frame $\mathcal{F}_w$.
