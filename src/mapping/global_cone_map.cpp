@@ -149,34 +149,44 @@ struct LandmarkAssociationMatrices {
     return geometry::mahalanobis_distance_2d(residual_m, s_cov);
 }
 
-// Returns true if two landmarks have ever been observed in the same video frame, meaning they
-// were simultaneously visible as two distinct cones and must never be merged.
+// Counts the number of video frames in which both landmarks were observed.
 // Uses an O(1) frame-interval check followed by an O(H_a + H_b) two-pointer scan on sorted histories.
-[[nodiscard]] bool have_overlapping_observation_frames(
+[[nodiscard]] size_t count_overlapping_observation_frames(
     const GlobalLandmark& a,
     const GlobalLandmark& b
 ) noexcept {
     if (a.observation_history.empty() || b.observation_history.empty() ||
         a.last_observed_frame < b.created_frame ||
         b.last_observed_frame < a.created_frame) {
-        return false;
+        return 0;
     }
 
+    size_t overlap_count = 0;
     size_t ia = 0;
     size_t ib = 0;
     while (ia < a.observation_history.size() && ib < b.observation_history.size()) {
         const uint64_t fa = a.observation_history[ia].frame_index;
         const uint64_t fb = b.observation_history[ib].frame_index;
         if (fa == fb) {
-            return true;
-        }
-        if (fa < fb) {
+            ++overlap_count;
+            ++ia;
+            ++ib;
+        } else if (fa < fb) {
             ++ia;
         } else {
             ++ib;
         }
     }
-    return false;
+    return overlap_count;
+}
+
+// Returns true if two landmarks have ever been observed in the same video frame, meaning they
+// were simultaneously visible as two distinct cones and must never be merged during association handoff.
+[[nodiscard]] bool have_overlapping_observation_frames(
+    const GlobalLandmark& a,
+    const GlobalLandmark& b
+) noexcept {
+    return count_overlapping_observation_frames(a, b) > 0;
 }
 
 // Returns true if two landmarks have compatible colors for duplicate resolution.
@@ -199,19 +209,16 @@ struct LandmarkAssociationMatrices {
     const GlobalLandmark& earlier_pass_lm,
     const GlobalLandmark& current_pass_lm,
     utils::TrackId track_id,
-    uint64_t current_frame,
     const GlobalMapConfig& config
 ) noexcept {
     return (earlier_pass_lm.status == LandmarkStatus::Confirmed) &&
            (current_pass_lm.created_frame >=
             earlier_pass_lm.created_frame + config.reobservation_min_frame_gap) &&
-           (current_frame <=
-            current_pass_lm.last_observed_frame + config.recent_track_lock_frames) &&
            !current_pass_lm.observation_history.empty() &&
            (current_pass_lm.observation_history.front().track_id == track_id) &&
            (current_pass_lm.observation_history.back().track_id == track_id) &&
            (utils::distance(earlier_pass_lm.position, current_pass_lm.position) <=
-            config.max_association_distance) &&
+            config.max_continuity_association_distance) &&
            have_compatible_landmark_colors(earlier_pass_lm, current_pass_lm) &&
            !have_overlapping_observation_frames(earlier_pass_lm, current_pass_lm);
 }
@@ -249,19 +256,19 @@ struct LandmarkAssociationMatrices {
         .cost_matrix = Eigen::MatrixXd::Constant(num_rows, num_cols, inf)
     };
 
-    std::unordered_map<utils::TrackId, size_t> committed_owner_by_track;
-    committed_owner_by_track.reserve(mats.active_landmark_indices.size());
+    std::unordered_map<utils::TrackId, size_t> committed_owner_row_by_track;
+    committed_owner_row_by_track.reserve(mats.active_landmark_indices.size());
     for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
-        const size_t lm_idx = mats.active_landmark_indices[r];
-        const GlobalLandmark& lm = landmarks[lm_idx];
+        const GlobalLandmark& lm = landmarks[mats.active_landmark_indices[r]];
         if (lm.latest_track_id.has_value() &&
             current_frame_tracks.contains(*lm.latest_track_id) &&
             (current_frame <= lm.last_observed_frame + config.recent_track_lock_frames)) {
             const utils::TrackId tid = *lm.latest_track_id;
-            const auto it = committed_owner_by_track.find(tid);
-            if (it == committed_owner_by_track.end() ||
-                lm.last_observed_frame > landmarks[it->second].last_observed_frame) {
-                committed_owner_by_track[tid] = lm_idx;
+            const auto it = committed_owner_row_by_track.find(tid);
+            if (it == committed_owner_row_by_track.end() ||
+                lm.last_observed_frame >
+                    landmarks[mats.active_landmark_indices[it->second]].last_observed_frame) {
+                committed_owner_row_by_track[tid] = r;
             }
         }
     }
@@ -288,23 +295,6 @@ struct LandmarkAssociationMatrices {
             // still alive in the tracker, block hijacking by a second track.
             if (locked_to_active_track && obs.track_id != *lm.latest_track_id) {
                 continue;
-            }
-
-            // Symmetric track-binding guard: if this track currently owns an active landmark within
-            // recent_track_lock_frames, it cannot jump to a different landmark unless handing off a newly
-            // created current-pass duplicate onto an earlier-pass Confirmed landmark within gate.
-            if (const auto owner_it = committed_owner_by_track.find(obs.track_id);
-                owner_it != committed_owner_by_track.end() && owner_it->second != lm_idx) {
-                const GlobalLandmark& owned_lm = landmarks[owner_it->second];
-                if (!is_valid_inter_pass_track_handoff(
-                        lm,
-                        owned_lm,
-                        obs.track_id,
-                        current_frame,
-                        config
-                    )) {
-                    continue;
-                }
             }
 
             const bool is_same_recent_track =
@@ -353,6 +343,111 @@ struct LandmarkAssociationMatrices {
                 0.0,
                 *d_maha + *color_penalty + status_bias - continuity_bonus
             );
+        }
+    }
+
+    // Enforce symmetric track-ownership binding: an observation whose track owns an active landmark
+    // (r_owned) stays exclusively bound to r_owned unless it has an unambiguous, fusion-ready
+    // inter-pass handoff target (r_target), in which case r_owned yields column c to r_target.
+    // Evaluate all columns against the unmasked maha_matrix before applying row masks so that an
+    // earlier column j rejecting an ambiguous handoff does not hide j's competition from a later column c.
+    std::vector<std::optional<size_t>> keep_row_by_col(frame_obs.size(), std::nullopt);
+    for (size_t c = 0; c < frame_obs.size(); ++c) {
+        const ProjectedFrameObservation& obs = frame_obs[c];
+        const auto owner_it = committed_owner_row_by_track.find(obs.track_id);
+        if (owner_it == committed_owner_row_by_track.end()) {
+            continue;
+        }
+        const size_t r_owned = owner_it->second;
+        const GlobalLandmark& owned_lm = landmarks[mats.active_landmark_indices[r_owned]];
+
+        const auto c_idx = static_cast<Eigen::Index>(c);
+        const double local_var_trace_m2 =
+            utils::siValue(obs.record.local_observation.covariance).trace();
+
+        std::optional<size_t> handoff_target_row;
+        for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
+            if (r == r_owned) {
+                continue;
+            }
+            const auto r_idx = static_cast<Eigen::Index>(r);
+            const double d_maha = mats.maha_matrix(r_idx, c_idx);
+            if (!std::isfinite(d_maha) || !std::isfinite(mats.cost_matrix(r_idx, c_idx))) {
+                continue;
+            }
+            if (local_var_trace_m2 > config.max_reobservation_fusion_variance_m2 &&
+                d_maha > config.reobservation_continuity_mahalanobis_gate) {
+                continue;
+            }
+            const GlobalLandmark& lm = landmarks[mats.active_landmark_indices[r]];
+            if (!is_valid_inter_pass_track_handoff(lm, owned_lm, obs.track_id, config)) {
+                continue;
+            }
+            const double euclid_m =
+                utils::siValue(utils::distance(lm.position, obs.record.world_position));
+            if (euclid_m > 1.45) {
+                continue;
+            }
+
+            const double max_comp_maha = std::min(
+                config.mahalanobis_gate,
+                d_maha + config.ambiguous_mahalanobis_margin
+            );
+            bool unambiguous_for_handoff = true;
+            for (size_t j = 0; j < frame_obs.size(); ++j) {
+                if (j == c) {
+                    continue;
+                }
+                if (mats.maha_matrix(r_idx, static_cast<Eigen::Index>(j)) <= max_comp_maha) {
+                    unambiguous_for_handoff = false;
+                    break;
+                }
+            }
+            if (!unambiguous_for_handoff) {
+                continue;
+            }
+            for (size_t i = 0; i < mats.active_landmark_indices.size(); ++i) {
+                if (i == r || i == r_owned) {
+                    continue;
+                }
+                const GlobalLandmark& comp_lm = landmarks[mats.active_landmark_indices[i]];
+                if (!have_compatible_landmark_colors(comp_lm, owned_lm)) {
+                    continue;
+                }
+                const std::optional<double> comp_maha = compute_world_mahalanobis_distance(
+                    comp_lm,
+                    obs.record,
+                    current_frame,
+                    false,
+                    config
+                );
+                if (comp_maha.has_value() && *comp_maha <= max_comp_maha) {
+                    unambiguous_for_handoff = false;
+                    break;
+                }
+            }
+            if (unambiguous_for_handoff) {
+                handoff_target_row = r;
+                break;
+            }
+        }
+
+        keep_row_by_col[c] = handoff_target_row.value_or(r_owned);
+    }
+
+    for (size_t c = 0; c < frame_obs.size(); ++c) {
+        if (!keep_row_by_col[c].has_value()) {
+            continue;
+        }
+        const size_t keep_row = *keep_row_by_col[c];
+        const auto c_idx = static_cast<Eigen::Index>(c);
+        for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
+            if (r == keep_row) {
+                continue;
+            }
+            const auto r_idx = static_cast<Eigen::Index>(r);
+            mats.maha_matrix(r_idx, c_idx) = inf;
+            mats.cost_matrix(r_idx, c_idx) = inf;
         }
     }
 
@@ -680,9 +775,20 @@ void merge_duplicate_into_primary(
     std::ranges::sort(
         primary.observation_history,
         [](const LandmarkObservationRecord& lhs, const LandmarkObservationRecord& rhs) {
-            return lhs.frame_index < rhs.frame_index;
+            if (lhs.frame_index != rhs.frame_index) {
+                return lhs.frame_index < rhs.frame_index;
+            }
+            return utils::siValue(lhs.local_observation.covariance).trace() <
+                   utils::siValue(rhs.local_observation.covariance).trace();
         }
     );
+    const auto unique_end = std::ranges::unique(
+        primary.observation_history,
+        [](const LandmarkObservationRecord& lhs, const LandmarkObservationRecord& rhs) {
+            return lhs.frame_index == rhs.frame_index;
+        }
+    ).begin();
+    primary.observation_history.erase(unique_end, primary.observation_history.end());
 
     primary.observation_count =
         static_cast<uint32_t>(primary.observation_history.size());
@@ -712,9 +818,10 @@ void merge_duplicate_into_primary(
     ++diag.deduplicated_count;
 }
 
-// Detects and resolves disjoint-frame duplicate landmarks that have converged to the same physical cone.
+// Detects and resolves duplicate landmarks that have converged to the same physical cone.
 void deduplicate_converged_landmarks(
     std::vector<GlobalLandmark>& landmarks,
+    uint64_t current_frame,
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
@@ -731,33 +838,70 @@ void deduplicate_converged_landmarks(
             if (!have_compatible_landmark_colors(landmarks[i], landmarks[j])) {
                 continue;
             }
-            if (have_overlapping_observation_frames(landmarks[i], landmarks[j])) {
-                continue;
-            }
 
             const Eigen::Vector2d diff_m =
                 utils::siValue(landmarks[i].position) - utils::siValue(landmarks[j].position);
-            if (diff_m.norm() > max_dup_dist_m) {
+            const double dist_m = diff_m.norm();
+            if (dist_m > max_dup_dist_m) {
                 continue;
             }
 
-            const Eigen::Matrix2d combined_cov =
+            const size_t overlap_frames =
+                count_overlapping_observation_frames(landmarks[i], landmarks[j]);
+            const size_t min_obs_count = std::min(
+                landmarks[i].observation_history.size(),
+                landmarks[j].observation_history.size()
+            );
+            const uint64_t earliest_created =
+                std::min(landmarks[i].created_frame, landmarks[j].created_frame);
+            const uint64_t latest_observed =
+                std::max(landmarks[i].last_observed_frame, landmarks[j].last_observed_frame);
+            const bool has_inter_pass_span =
+                latest_observed >= earliest_created + config.reobservation_min_frame_gap;
+            if (overlap_frames > 0 &&
+                (!has_inter_pass_span ||
+                 current_frame <= latest_observed + config.recent_track_lock_frames ||
+                 landmarks[i].created_frame == landmarks[j].created_frame ||
+                 overlap_frames * 2 > min_obs_count)) {
+                continue;
+            }
+
+            const uint64_t earlier_end =
+                std::min(landmarks[i].last_observed_frame, landmarks[j].last_observed_frame);
+            const uint64_t later_start =
+                std::max(landmarks[i].created_frame, landmarks[j].created_frame);
+            const uint64_t missed_gap = (overlap_frames == 0 && later_start > earlier_end + 1)
+                ? std::min<uint64_t>(
+                      config.max_drift_missed_frames,
+                      later_start - earlier_end - 1
+                  )
+                : 0;
+            const double drift_sigma_m = utils::siValue(config.drift_sigma_per_missed_frame);
+            const double drift_var_m2 =
+                static_cast<double>(missed_gap) * drift_sigma_m * drift_sigma_m;
+
+            Eigen::Matrix2d combined_cov =
                 utils::siValue(landmarks[i].marginal_covariance) +
                 utils::siValue(landmarks[j].marginal_covariance);
+            combined_cov.diagonal().array() += drift_var_m2;
             const std::optional<double> d_maha =
                 geometry::mahalanobis_distance_2d(diff_m, combined_cov);
-            if (!d_maha.has_value() || *d_maha > config.duplicate_merge_mahalanobis_gate) {
+            const double max_maha = (overlap_frames == 0)
+                ? config.duplicate_merge_mahalanobis_gate
+                : 1.0;
+            if (!d_maha.has_value() || *d_maha > max_maha) {
                 continue;
             }
 
-            // Prefer keeping Confirmed over Tentative, earlier-pass landmarks over later-pass duplicates,
-            // or the landmark with more observations.
             const bool i_is_earlier_pass =
                 landmarks[i].created_frame + config.reobservation_min_frame_gap <=
                 landmarks[j].created_frame;
             const bool j_is_earlier_pass =
                 landmarks[j].created_frame + config.reobservation_min_frame_gap <=
                 landmarks[i].created_frame;
+
+            // Prefer keeping Confirmed over Tentative, earlier-pass landmarks over later-pass duplicates,
+            // or the landmark with more observations.
             const bool keep_i =
                 (landmarks[i].status == LandmarkStatus::Confirmed &&
                  landmarks[j].status != LandmarkStatus::Confirmed) ||
@@ -855,6 +999,7 @@ void deduplicate_converged_landmarks(
             // loop closure pulled an earlier-pass landmark into gate), fold that duplicate landmark
             // into the earlier-pass landmark so one physical cone track never leaves behind an orphan.
             if (lm.latest_track_id == obs.track_id) {
+                bool merged_active_owner = false;
                 for (size_t other_idx = 0; other_idx < stored_landmarks.size(); ++other_idx) {
                     if (other_idx == lm_idx) {
                         continue;
@@ -867,12 +1012,38 @@ void deduplicate_converged_landmarks(
                             lm,
                             other_lm,
                             obs.track_id,
-                            obs.record.frame_index,
                             config
                         )) {
                         merge_duplicate_into_primary(lm, other_lm, config, diag);
+                        merged_active_owner = true;
                     } else {
                         other_lm.latest_track_id = std::nullopt;
+                    }
+                }
+                if (merged_active_owner) {
+                    for (size_t other_idx = 0; other_idx < stored_landmarks.size(); ++other_idx) {
+                        if (other_idx == lm_idx) {
+                            continue;
+                        }
+                        GlobalLandmark& other_lm = stored_landmarks[other_idx];
+                        if (!other_lm.is_active() ||
+                            other_lm.observation_history.empty() ||
+                            other_lm.observation_history.back().track_id != obs.track_id) {
+                            continue;
+                        }
+                        if (is_valid_inter_pass_track_handoff(
+                                lm,
+                                other_lm,
+                                obs.track_id,
+                                config
+                            ) &&
+                            utils::distance(lm.position, other_lm.position) <=
+                                config.min_distinct_cone_separation) {
+                            other_lm.status = LandmarkStatus::Rejected;
+                            other_lm.latest_track_id = std::nullopt;
+                            ++diag.newly_rejected_count;
+                            ++diag.deduplicated_count;
+                        }
                     }
                 }
             }
@@ -1203,6 +1374,7 @@ GlobalMapResult GlobalConeMap::update(
         );
         deduplicate_converged_landmarks(
             this->stored_landmarks,
+            current_frame,
             this->config,
             diag
         );

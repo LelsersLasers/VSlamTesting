@@ -727,6 +727,119 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         EXPECT_TRUE(handoff_map.landmarks()[1].status == mapping::LandmarkStatus::Rejected);
         EXPECT_TRUE(handoff_map.landmarks()[0].observation_count == 7);
     }
+
+    // 8. Distant track-jump guard: a later-pass track that owns a landmark > max_continuity_association_distance
+    // (3.20m) away from an earlier-pass landmark must not hand off or merge the distant landmark into it.
+    {
+        mapping::GlobalConeMap jump_map(cal);
+        const Eigen::Matrix2d tight_cov = 0.02 * Eigen::Matrix2d::Identity();
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)jump_map.update(
+                {make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        // Frames 100..102: Track 9 spawns L#2 at (10.5, 1.5), 4.5m away from L#1 (> 3.20m continuity bound).
+        for (uint64_t f = 100; f <= 102; ++f) {
+            (void)jump_map.update(
+                {make_matched_track(
+                    9,
+                    make_local_obs(2, utils::pos2d(10.5, 1.5), tight_cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        // Frame 104 (within recent_track_lock_frames of f=102): Track 9 jumps backward to (6.05, 1.5).
+        // Because L#2 is 4.5m from L#1, Track 9 must not yield/merge L#2 into L#1.
+        const mapping::GlobalMapResult jump_res = jump_map.update(
+            {make_matched_track(
+                9,
+                make_local_obs(3, utils::pos2d(6.05, 1.5), tight_cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(104, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(jump_res.diagnostics.deduplicated_count == 0);
+        EXPECT_TRUE(jump_map.landmarks()[0].is_active());
+        EXPECT_TRUE(jump_map.landmarks()[1].is_active());
+        EXPECT_TRUE(std::abs(utils::siValue(utils::x(jump_map.landmarks()[0].position)) - 6.0) < 1.0e-6);
+    }
+
+    // 9. Post-lock multi-pass converged fragment deduplication: two fragments created on different frames
+    // with minor transition overlap that converge within 1.0 sigma after an inter-pass re-observation
+    // merge cleanly once both exit recent_track_lock_frames, deduplicating any shared frame indices.
+    {
+        mapping::GlobalConeMap frag_map(cal);
+        const Eigen::Matrix2d cov = 0.08 * Eigen::Matrix2d::Identity();
+        // L#1 created at f=1, observed at f=1..4 (4 frames).
+        for (uint64_t f = 1; f <= 3; ++f) {
+            (void)frag_map.update(
+                {make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        // Frame 4: Track 1 observes L#1 at (8.0, 1.5) while Track 2 initializes L#2 at (10.0, 1.5) (1 overlapping frame).
+        (void)frag_map.update(
+            {
+                make_matched_track(
+                    1,
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+                ),
+                make_matched_track(
+                    2,
+                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, perception::ConeColor::Blue)
+                )
+            },
+            make_odom_result(4, geometry::Pose2d::identity())
+        );
+        for (uint64_t f = 5; f <= 7; ++f) {
+            (void)frag_map.update(
+                {make_matched_track(
+                    2,
+                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, perception::ConeColor::Blue)
+                )},
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
+        }
+        // Frame 100 (>= created_frame + 90): L#1 is re-observed on Pass 2.
+        (void)frag_map.update(
+            {make_matched_track(
+                8,
+                make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+            )},
+            make_odom_result(100, geometry::Pose2d::identity())
+        );
+        // Backend loop-closure optimization pulls L#1 and L#2 to within 0.20m (< 0.65m, maha < 1.0).
+        const std::vector<mapping::OptimizedLandmarkEstimate> opt_lms = {
+            mapping::OptimizedLandmarkEstimate{
+                .id = frag_map.landmarks()[0].id,
+                .position = utils::pos2d(8.10, 1.50),
+                .marginal_covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity())
+            },
+            mapping::OptimizedLandmarkEstimate{
+                .id = frag_map.landmarks()[1].id,
+                .position = utils::pos2d(8.25, 1.50),
+                .marginal_covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity())
+            }
+        };
+        frag_map.sync_optimized_landmarks(opt_lms);
+
+        // Frame 107 (> 100 + recent_track_lock_frames): deduplicate_converged_landmarks merges L#2 into L#1
+        // and deduplicates the overlapping f=4 observation record (5 + 4 - 1 = 8 unique frames).
+        const mapping::GlobalMapResult post_lock_res = frag_map.update(
+            {},
+            make_odom_result(107, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(post_lock_res.diagnostics.deduplicated_count == 1);
+        EXPECT_TRUE(frag_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(frag_map.landmarks()[1].status == mapping::LandmarkStatus::Rejected);
+        EXPECT_TRUE(frag_map.landmarks()[0].observation_count == 8);
+    }
 }
 
 void test_video_sequence_global_map_stability() {
