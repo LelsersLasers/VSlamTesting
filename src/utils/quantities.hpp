@@ -17,6 +17,7 @@ using Duration     = mp_units::quantity<mp_units::si::second, double>;
 using Angle        = mp_units::quantity<mp_units::si::radian, double>;
 using DegAngle     = mp_units::quantity<mp_units::si::degree, double>;
 using Speed        = mp_units::quantity<Length::unit / Duration::unit, double>;
+using Acceleration = mp_units::quantity<Speed::unit / Duration::unit, double>;
 using AngularSpeed = mp_units::quantity<Angle::unit / Duration::unit, double>;
 using Area         = mp_units::quantity<Length::unit * Length::unit, double>;
 
@@ -42,6 +43,7 @@ inline constexpr auto duration       = fromSI<Duration>;
 inline constexpr auto angle          = fromSI<Angle>;
 inline constexpr auto degAngle       = fromSI<DegAngle>;
 inline constexpr auto speed          = fromSI<Speed>;
+inline constexpr auto acceleration   = fromSI<Acceleration>;
 inline constexpr auto angularSpeed   = fromSI<AngularSpeed>;
 inline constexpr auto area           = fromSI<Area>;
 inline constexpr auto pos2d          = fromSI<Position2d>;

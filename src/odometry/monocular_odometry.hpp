@@ -44,6 +44,13 @@ struct OdometryConfig {
     utils::Duration yaw_rate_smoothing_tau{utils::duration(0.15)};
     double weak_geometry_smoothing_factor{0.45};
 
+    // Zero-lag Huber-gated alpha-beta kinematic filter parameters for longitudinal speed:
+    double speed_filter_alpha{0.28};
+    double speed_filter_beta{0.045};
+    double accel_damping{0.90};
+    utils::Acceleration max_longitudinal_accel{utils::acceleration(12.0)};
+    utils::Speed speed_innovation_huber{utils::speed(1.8)};
+
     utils::Duration min_step_dt{utils::duration(1.0e-3)};
     utils::Duration max_step_dt{utils::duration(0.5)};
 };
@@ -150,6 +157,7 @@ private:
     utils::Duration last_valid_timestamp{utils::duration(0.0)};
 
     utils::Speed filtered_speed{utils::speed(0.0)};
+    utils::Acceleration filtered_longitudinal_accel{utils::acceleration(0.0)};
     utils::AngularSpeed filtered_yaw_rate{utils::angularSpeed(0.0)};
     utils::Speed latest_speed_sigma{utils::speed(0.0)};
     utils::AngularSpeed latest_yaw_rate_sigma{utils::angularSpeed(0.0)};

@@ -97,6 +97,7 @@ void MonocularOdometry::reset() noexcept {
     this->last_valid_frame = 0;
     this->last_valid_timestamp = utils::duration(0.0);
     this->filtered_speed = utils::speed(0.0);
+    this->filtered_longitudinal_accel = utils::acceleration(0.0);
     this->filtered_yaw_rate = utils::angularSpeed(0.0);
     this->latest_speed_sigma = utils::speed(0.0);
     this->latest_yaw_rate_sigma = utils::angularSpeed(0.0);
@@ -253,17 +254,13 @@ OdometryResult MonocularOdometry::update(
         const utils::AngularSpeed step_yaw_rate_sigma =
             utils::angle(sigma_psi_rad) / step_dt;
 
-        // Apply exponential moving average filter with quality weighting:
-        // $$ \alpha = q \cdot \frac{\Delta t}{\tau + \Delta t}, \quad \hat{v}_k = (1 - \alpha)\hat{v}_{k-1} + \alpha v_k $$
+        // Apply zero-lag Huber-gated alpha-beta kinematic filter for longitudinal speed
+        // and quality-weighted EMA filter for yaw rate:
+        // $$ \hat{v}_{k\mid k-1} = \hat{v}_{k-1} + \gamma_a \hat{a}_{k-1}\Delta t, \quad r_v = v_k - \hat{v}_{k\mid k-1} $$
+        // $$ \hat{v}_k = \hat{v}_{k\mid k-1} + (q w_H \alpha)\,r_v, \quad \hat{a}_k = \gamma_a \hat{a}_{k-1} + \frac{q w_H^2 \beta}{\Delta t}\,r_v $$
         const double quality_weight = (reg_res.status == RegistrationStatus::Success)
             ? 1.0
             : this->config.weak_geometry_smoothing_factor;
-        const double alpha_v = std::clamp(
-            quality_weight *
-                (clamped_dt_s / (utils::siValue(this->config.speed_smoothing_tau) + clamped_dt_s)),
-            1.0e-3,
-            1.0
-        );
         const double alpha_w = std::clamp(
             quality_weight *
                 (clamped_dt_s / (utils::siValue(this->config.yaw_rate_smoothing_tau) + clamped_dt_s)),
@@ -273,17 +270,53 @@ OdometryResult MonocularOdometry::update(
 
         if (!this->velocity_filter_initialized) {
             this->filtered_speed = inst_speed;
+            this->filtered_longitudinal_accel = utils::acceleration(0.0);
             this->filtered_yaw_rate = inst_yaw_rate;
             this->latest_speed_sigma = step_speed_sigma;
             this->latest_yaw_rate_sigma = step_yaw_rate_sigma;
             this->velocity_filter_initialized = true;
         } else {
-            this->filtered_speed =
-                (1.0 - alpha_v) * this->filtered_speed + alpha_v * inst_speed;
+            const double gamma_a = std::clamp(this->config.accel_damping, 0.0, 1.0);
+            const double prev_v_mps = utils::siValue(this->filtered_speed);
+            const double prev_a_mps2 = utils::siValue(this->filtered_longitudinal_accel);
+            const double a_pred_mps2 = gamma_a * prev_a_mps2;
+            const double v_pred_mps = prev_v_mps + a_pred_mps2 * clamped_dt_s;
+            const double v_inst_mps = utils::siValue(inst_speed);
+            const double innovation_mps = v_inst_mps - v_pred_mps;
+
+            const double huber_thresh_mps =
+                std::max(1.0e-3, utils::siValue(this->config.speed_innovation_huber));
+            const double abs_innov = std::abs(innovation_mps);
+            const double huber_w = (abs_innov <= huber_thresh_mps)
+                ? 1.0
+                : (huber_thresh_mps / abs_innov);
+
+            const double eff_alpha = std::clamp(
+                quality_weight * huber_w * this->config.speed_filter_alpha,
+                1.0e-3,
+                1.0
+            );
+            const double eff_beta = std::clamp(
+                quality_weight * huber_w * huber_w * this->config.speed_filter_beta,
+                0.0,
+                1.0
+            );
+            const double max_a_mps2 =
+                std::max(0.1, utils::siValue(this->config.max_longitudinal_accel));
+
+            const double updated_v_mps = v_pred_mps + eff_alpha * innovation_mps;
+            const double updated_a_mps2 = std::clamp(
+                a_pred_mps2 + (eff_beta / clamped_dt_s) * innovation_mps,
+                -max_a_mps2,
+                max_a_mps2
+            );
+
+            this->filtered_speed = utils::speed(updated_v_mps);
+            this->filtered_longitudinal_accel = utils::acceleration(updated_a_mps2);
             this->filtered_yaw_rate =
                 (1.0 - alpha_w) * this->filtered_yaw_rate + alpha_w * inst_yaw_rate;
             this->latest_speed_sigma =
-                std::sqrt(alpha_v / (2.0 - alpha_v)) * step_speed_sigma;
+                std::sqrt(eff_alpha / (2.0 - eff_alpha)) * step_speed_sigma;
             this->latest_yaw_rate_sigma =
                 std::sqrt(alpha_w / (2.0 - alpha_w)) * step_yaw_rate_sigma;
         }
@@ -297,6 +330,8 @@ OdometryResult MonocularOdometry::update(
             this->current_state = EstimatorState::Degraded;
             this->filtered_speed =
                 this->config.coasting_velocity_damping * this->filtered_speed;
+            this->filtered_longitudinal_accel =
+                this->config.coasting_velocity_damping * this->filtered_longitudinal_accel;
             this->filtered_yaw_rate =
                 this->config.coasting_velocity_damping * this->filtered_yaw_rate;
 
@@ -330,6 +365,7 @@ OdometryResult MonocularOdometry::update(
             this->current_state = EstimatorState::Lost;
             this->velocity_filter_initialized = false;
             this->filtered_speed = utils::speed(0.0);
+            this->filtered_longitudinal_accel = utils::acceleration(0.0);
             this->filtered_yaw_rate = utils::angularSpeed(0.0);
             this->latest_speed_sigma = utils::speed(0.0);
             this->latest_yaw_rate_sigma = utils::angularSpeed(0.0);
