@@ -195,7 +195,6 @@ struct PitchDecoupledLongitudinal {
         const ConeCorrespondence& c = correspondences[idx];
         const Eigen::Vector2d p_m = utils::siValue(c.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(c.prev_observation.position);
-        const DecoupledVariances vars = compute_decoupled_variances(c, config);
         const double state_factor = (c.track_state == tracking::TrackState::Confirmed)
             ? 1.0
             : config.tentative_track_weight;
@@ -206,15 +205,8 @@ struct PitchDecoupledLongitudinal {
 
         // Pixel quantization and range projection noise scale quadratically with depth:
         // $\sigma_{\text{range}}(\bar{x}) = 0.60\,\sigma_{x,\text{floor}}\,(1 + \bar{x}^2 / x_0^2)$.
-        // Also add any excess observation variance beyond nominal range-dependent pitch variance.
         const double sigma_range_m = 0.60 * floor_x_m * (1.0 + x2 / depth_scale_sq);
-        const double nominal_pitch_sigma_m = 0.0035 * x2;
-        const double excess_obs_var_m2 = std::max(
-            0.0,
-            vars.var_x_m2 - nominal_pitch_sigma_m * nominal_pitch_sigma_m - floor_x_m * floor_x_m
-        );
-        const double w_base =
-            state_factor / (sigma_range_m * sigma_range_m + excess_obs_var_m2);
+        const double w_base = state_factor / (sigma_range_m * sigma_range_m);
 
         samples.push_back(LongitudinalSample{
             .x_m = xm,
@@ -250,9 +242,7 @@ struct PitchDecoupledLongitudinal {
 
     if (samples.size() >= 3 && (max_x_m - min_x_m) >= min_span_m && sigma_beta > 0.0) {
         const double prior_info = 1.0 / (sigma_beta * sigma_beta);
-        const double init_huber_m = std::max(0.35, 4.0 * huber_m);
-        for (int32_t iter = 0; iter < 5; ++iter) {
-            const double active_huber_m = (iter == 0) ? init_huber_m : huber_m;
+        for (int32_t iter = 0; iter < 4; ++iter) {
             double a00 = 0.0;
             double a01 = 0.0;
             double a11 = prior_info;
@@ -263,8 +253,7 @@ struct PitchDecoupledLongitudinal {
                 const double pred = dx_est + beta_est * s.x2_m2;
                 const double res = s.dx_i_m - pred;
                 const double abs_res = std::abs(res);
-                const double huber =
-                    (abs_res <= active_huber_m) ? 1.0 : (active_huber_m / abs_res);
+                const double huber = (abs_res <= huber_m) ? 1.0 : (huber_m / abs_res);
                 const double w = s.w_base * huber;
 
                 a00 += w;
@@ -409,7 +398,7 @@ struct ConsensusHypothesis {
     }
 
     // Also evaluate the full-set decoupled non-holonomic solution as a candidate hypothesis.
-    if (const std::optional<geometry::Pose2d> full_pose =
+    if (std::optional<geometry::Pose2d> full_pose =
             solve_nonholonomic_se2(correspondences, {}, config)) {
         const PitchDecoupledLongitudinal full_pitch =
             solve_pitch_decoupled_longitudinal(
@@ -418,6 +407,13 @@ struct ConsensusHypothesis {
                 utils::siValue(full_pose->yaw),
                 config
             );
+        if (config.pitch_coupling_sigma_per_m > 0.0 && ranked_indices.size() >= 3) {
+            const double yaw_rad = utils::siValue(full_pose->yaw);
+            full_pose->translation = utils::pos2d(
+                full_pitch.delta_x_m,
+                0.5 * full_pitch.delta_x_m * yaw_rad
+            );
+        }
         ConsensusHypothesis full_cand = score_pose_hypothesis(
             correspondences,
             *full_pose,
@@ -651,23 +647,20 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
     double cs = std::cos(delta_yaw_rad);
     double sn = std::sin(delta_yaw_rad);
 
-    // 2. Estimate forward displacement $\Delta x$ from pitch-decoupled rotation-compensated longitudinal shifts:
-    // $$ \Delta X_i = q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi) = \Delta x + \beta_\theta\,\bar{x}_i^2 $$
+    // 2. Estimate forward displacement $\Delta x$ from rotation-compensated longitudinal shifts:
+    // $$ \Delta x = \frac{\sum_{i} w_{x,i}\,\bigl(q_{i,x} - (p_{i,x}\cos\Delta\psi - p_{i,y}\sin\Delta\psi)\bigr)}{\sum_{i} w_{x,i}} $$
     double sum_wx = 0.0;
+    double sum_wx_dx = 0.0;
     for (const WeightedSample& s : samples) {
+        const double rotated_px = cs * s.p_m.x() - sn * s.p_m.y();
         sum_wx += s.w_x;
+        sum_wx_dx += s.w_x * (s.q_m.x() - rotated_px);
     }
     if (sum_wx <= 1.0e-12) {
         return std::nullopt;
     }
 
-    PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
-        correspondences,
-        active_indices,
-        delta_yaw_rad,
-        config
-    );
-    double delta_x_m = pitch_lon.delta_x_m;
+    double delta_x_m = sum_wx_dx / sum_wx;
 
     // 3. Perform one Gauss-Newton correction on $(\Delta\psi, \Delta x)$ accounting for circular-arc
     // lateral displacement $\Delta y = \frac{1}{2}\Delta x\Delta\psi$ and exact trigonometric lever arms.
@@ -682,13 +675,15 @@ std::optional<geometry::Pose2d> solve_nonholonomic_se2(
     }
     if (sum_wy_ll > 1.0e-12) {
         delta_yaw_rad += sum_wy_lr / sum_wy_ll;
-        pitch_lon = solve_pitch_decoupled_longitudinal(
-            correspondences,
-            active_indices,
-            delta_yaw_rad,
-            config
-        );
-        delta_x_m = pitch_lon.delta_x_m;
+        cs = std::cos(delta_yaw_rad);
+        sn = std::sin(delta_yaw_rad);
+
+        sum_wx_dx = 0.0;
+        for (const WeightedSample& s : samples) {
+            const double rotated_px = cs * s.p_m.x() - sn * s.p_m.y();
+            sum_wx_dx += s.w_x * (s.q_m.x() - rotated_px);
+        }
+        delta_x_m = sum_wx_dx / sum_wx;
     }
 
     const double delta_y_m = 0.5 * delta_x_m * delta_yaw_rad;
@@ -763,22 +758,14 @@ geometry::Pose2d refine_weighted_se2(
         std::iota(active_indices.begin(), active_indices.end(), 0);
     }
 
-    PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
-        correspondences,
-        active_indices,
-        utils::siValue(initial_pose.yaw),
-        config
-    );
-
     // Evaluates total Huber loss over the correspondence set plus the non-holonomic circular-arc constraint.
-    auto compute_total_cost = [&](const geometry::Pose2d& pose, double pitch_beta_per_m) -> double {
+    auto compute_total_cost = [&](const geometry::Pose2d& pose) -> double {
         double cost = 0.0;
         const double delta = config.huber_threshold;
         for (size_t idx : active_indices) {
-            const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
+            const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
                 correspondences[idx],
                 pose,
-                pitch_beta_per_m,
                 config
             );
             const double d = eval.mahalanobis_distance;
@@ -795,7 +782,7 @@ geometry::Pose2d refine_weighted_se2(
     };
 
     geometry::Pose2d current_pose = initial_pose;
-    double current_cost = compute_total_cost(current_pose, pitch_lon.pitch_beta_per_m);
+    double current_cost = compute_total_cost(current_pose);
     double damping = config.lm_initial_damping;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
@@ -803,10 +790,9 @@ geometry::Pose2d refine_weighted_se2(
         Eigen::Vector3d g_vec = Eigen::Vector3d::Zero();
 
         for (size_t idx : active_indices) {
-            const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
+            const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
                 correspondences[idx],
                 current_pose,
-                pitch_lon.pitch_beta_per_m,
                 config
             );
             const double gamma =
@@ -840,17 +826,10 @@ geometry::Pose2d refine_weighted_se2(
         }
 
         const geometry::Pose2d candidate_pose = current_pose.plus(step);
-        const double candidate_cost =
-            compute_total_cost(candidate_pose, pitch_lon.pitch_beta_per_m);
+        const double candidate_cost = compute_total_cost(candidate_pose);
         if (candidate_cost < current_cost) {
             current_pose = candidate_pose;
-            pitch_lon = solve_pitch_decoupled_longitudinal(
-                correspondences,
-                active_indices,
-                utils::siValue(current_pose.yaw),
-                config
-            );
-            current_cost = compute_total_cost(current_pose, pitch_lon.pitch_beta_per_m);
+            current_cost = candidate_cost;
             damping = std::max(1.0e-7, damping * 0.5);
         } else {
             damping = std::min(1.0e4, damping * 4.0);
@@ -858,18 +837,20 @@ geometry::Pose2d refine_weighted_se2(
     }
 
     // Apply the final pitch-decoupled longitudinal displacement at the refined yaw angle.
-    pitch_lon = solve_pitch_decoupled_longitudinal(
-        correspondences,
-        active_indices,
-        utils::siValue(current_pose.yaw),
-        config
-    );
-    const double dx_lm = utils::siValue(current_pose.x());
-    const double dy_lm = utils::siValue(current_pose.y());
-    const double yaw_rad = utils::siValue(current_pose.yaw);
-    const double dy_corrected =
-        dy_lm + 0.5 * (pitch_lon.delta_x_m - dx_lm) * yaw_rad;
-    current_pose.translation = utils::pos2d(pitch_lon.delta_x_m, dy_corrected);
+    if (config.pitch_coupling_sigma_per_m > 0.0 && active_indices.size() >= 3) {
+        const PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
+            correspondences,
+            active_indices,
+            utils::siValue(current_pose.yaw),
+            config
+        );
+        const double dx_lm = utils::siValue(current_pose.x());
+        const double dy_lm = utils::siValue(current_pose.y());
+        const double yaw_rad = utils::siValue(current_pose.yaw);
+        const double dy_corrected =
+            dy_lm + 0.5 * (pitch_lon.delta_x_m - dx_lm) * yaw_rad;
+        current_pose.translation = utils::pos2d(pitch_lon.delta_x_m, dy_corrected);
+    }
 
     return current_pose;
 }

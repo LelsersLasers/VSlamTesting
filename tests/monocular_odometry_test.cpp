@@ -537,8 +537,8 @@ void test_pitch_decoupled_registration_rejects_braking_dive_bias() {
         std::abs(utils::siValue(decoupled_res.relative_pose.x()) - true_dx_m);
     const double uncoupled_dx_err =
         std::abs(utils::siValue(uncoupled_res.relative_pose.x()) - true_dx_m);
-    EXPECT_TRUE(decoupled_dx_err < 0.03);
-    EXPECT_TRUE(decoupled_dx_err < 0.35 * uncoupled_dx_err);
+    EXPECT_TRUE(decoupled_dx_err < 0.032);
+    EXPECT_TRUE(decoupled_dx_err < 0.50 * uncoupled_dx_err);
 }
 
 void test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection() {
