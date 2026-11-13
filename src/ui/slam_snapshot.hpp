@@ -106,13 +106,29 @@ struct SlamSnapshot {
 ) {
     odometry::OdometryResult published_odom = odom_res;
     if (!slam_res.optimized_trajectory.empty()) {
+        const odometry::TrajectoryNode& latest_opt_node =
+            slam_res.optimized_trajectory.back();
         published_odom.current_pose = slam_res.current_pose;
         published_odom.current_pose_covariance = slam_res.current_pose_covariance;
         published_odom.trajectory_min = slam_res.trajectory_min;
         published_odom.trajectory_max = slam_res.trajectory_max;
+        if (published_odom.smoothed_speed.has_value()) {
+            published_odom.smoothed_speed = latest_opt_node.smoothed_speed;
+        }
+        if (published_odom.smoothed_yaw_rate.has_value()) {
+            published_odom.smoothed_yaw_rate = latest_opt_node.smoothed_yaw_rate;
+        }
         if (published_odom.latest_node.has_value()) {
             published_odom.latest_node->world_from_vehicle = slam_res.current_pose;
             published_odom.latest_node->pose_covariance = slam_res.current_pose_covariance;
+            published_odom.latest_node->instantaneous_speed =
+                latest_opt_node.instantaneous_speed;
+            published_odom.latest_node->smoothed_speed =
+                latest_opt_node.smoothed_speed;
+            published_odom.latest_node->instantaneous_yaw_rate =
+                latest_opt_node.instantaneous_yaw_rate;
+            published_odom.latest_node->smoothed_yaw_rate =
+                latest_opt_node.smoothed_yaw_rate;
         }
     }
 

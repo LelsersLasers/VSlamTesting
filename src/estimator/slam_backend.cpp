@@ -1,6 +1,7 @@
 #include "estimator/slam_backend.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -9,6 +10,126 @@
 #include "utils/ids.hpp"
 
 namespace estimator {
+
+namespace {
+
+// Computes signed forward arc displacement $\text{sign}(\Delta x)\,\|\Delta\mathbf{t}\|_2$ for a relative pose step.
+[[nodiscard]] double signed_planar_displacement_m(const geometry::Pose2d& rel_pose) noexcept {
+    const double dx_m = utils::siValue(rel_pose.x());
+    const double sign = (dx_m >= 0.0) ? 1.0 : -1.0;
+    return sign * utils::siValue(utils::norm(rel_pose.translation));
+}
+
+// Synchronizes per-node instantaneous and smoothed velocities with the SLAM-optimized trajectory poses
+// using a Huber-gated trailing window so systematic SLAM scale/drift corrections propagate into speed
+// while single-frame landmark-subset switching jitter and loop-closure gauge snaps are suppressed.
+void synchronize_optimized_trajectory_kinematics(
+    std::vector<odometry::TrajectoryNode>& opt_trajectory,
+    const std::vector<odometry::TrajectoryNode>& raw_trajectory
+) noexcept {
+    const size_t n = std::min(opt_trajectory.size(), raw_trajectory.size());
+    if (n < 2) {
+        return;
+    }
+
+    struct StepVelocityCorrection {
+        bool valid{false};
+        double dt_s{0.0};
+        double dv_mps{0.0};
+        double dw_rads{0.0};
+    };
+    std::vector<StepVelocityCorrection> step_corrections(n);
+
+    constexpr double max_step_dv_mps = 3.5;
+    constexpr double max_step_dw_rads = 1.5;
+
+    for (size_t k = 1; k < n; ++k) {
+        const geometry::Pose2d opt_rel = geometry::Pose2d::between(
+            opt_trajectory[k - 1].world_from_vehicle,
+            opt_trajectory[k].world_from_vehicle
+        );
+        opt_trajectory[k].relative_motion = opt_rel;
+
+        const double dt_s = utils::siValue(
+            opt_trajectory[k].timestamp - opt_trajectory[k - 1].timestamp
+        );
+        if (!opt_trajectory[k].pose_observable || dt_s <= 1.0e-5 || dt_s > 1.0) {
+            continue;
+        }
+
+        const geometry::Pose2d raw_rel = geometry::Pose2d::between(
+            raw_trajectory[k - 1].world_from_vehicle,
+            raw_trajectory[k].world_from_vehicle
+        );
+        const double opt_ds_m = signed_planar_displacement_m(opt_rel);
+        const double raw_ds_m = signed_planar_displacement_m(raw_rel);
+        const double raw_dv_mps = (opt_ds_m - raw_ds_m) / dt_s;
+        const double raw_dw_rads =
+            utils::siValue(geometry::wrap_angle(opt_rel.yaw - raw_rel.yaw)) / dt_s;
+
+        step_corrections[k] = StepVelocityCorrection{
+            .valid = true,
+            .dt_s = dt_s,
+            .dv_mps = std::clamp(raw_dv_mps, -max_step_dv_mps, max_step_dv_mps),
+            .dw_rads = std::clamp(raw_dw_rads, -max_step_dw_rads, max_step_dw_rads)
+        };
+    }
+
+    constexpr size_t window_size = 6;
+    constexpr double huber_dv_mps = 0.60;
+    constexpr double huber_dw_rads = 0.25;
+
+    for (size_t k = 1; k < n; ++k) {
+        if (!step_corrections[k].valid) {
+            continue;
+        }
+
+        const size_t start_idx = (k >= window_size) ? (k + 1 - window_size) : 1;
+        double sum_wv = 0.0;
+        double sum_wv_dv = 0.0;
+        double sum_ww = 0.0;
+        double sum_ww_dw = 0.0;
+
+        for (size_t j = start_idx; j <= k; ++j) {
+            if (!step_corrections[j].valid) {
+                continue;
+            }
+            const double dv = step_corrections[j].dv_mps;
+            const double abs_dv = std::abs(dv);
+            const double w_v = step_corrections[j].dt_s *
+                ((abs_dv <= huber_dv_mps) ? 1.0 : (huber_dv_mps / abs_dv));
+            sum_wv += w_v;
+            sum_wv_dv += w_v * dv;
+
+            const double dw = step_corrections[j].dw_rads;
+            const double abs_dw = std::abs(dw);
+            const double w_w = step_corrections[j].dt_s *
+                ((abs_dw <= huber_dw_rads) ? 1.0 : (huber_dw_rads / abs_dw));
+            sum_ww += w_w;
+            sum_ww_dw += w_w * dw;
+        }
+
+        const double mean_dv_mps = (sum_wv > 1.0e-9) ? (sum_wv_dv / sum_wv) : 0.0;
+        const double mean_dw_rads = (sum_ww > 1.0e-9) ? (sum_ww_dw / sum_ww) : 0.0;
+
+        opt_trajectory[k].instantaneous_speed = utils::speed(std::max(
+            0.0,
+            utils::siValue(raw_trajectory[k].instantaneous_speed) + mean_dv_mps
+        ));
+        opt_trajectory[k].smoothed_speed = utils::speed(std::max(
+            0.0,
+            utils::siValue(raw_trajectory[k].smoothed_speed) + mean_dv_mps
+        ));
+        opt_trajectory[k].instantaneous_yaw_rate = utils::angularSpeed(
+            utils::siValue(raw_trajectory[k].instantaneous_yaw_rate) + mean_dw_rads
+        );
+        opt_trajectory[k].smoothed_yaw_rate = utils::angularSpeed(
+            utils::siValue(raw_trajectory[k].smoothed_yaw_rate) + mean_dw_rads
+        );
+    }
+}
+
+} // namespace
 
 SlamBackend::SlamBackend(const SlamBackendConfig& config)
     : config_(config) {}
@@ -210,6 +331,8 @@ SlamBackendResult SlamBackend::update(
 
         result.optimized_trajectory.push_back(std::move(opt_node));
     }
+
+    synchronize_optimized_trajectory_kinematics(result.optimized_trajectory, trajectory);
 
     result.current_pose = result.optimized_trajectory.back().world_from_vehicle;
     result.current_pose_covariance = result.optimized_trajectory.back().pose_covariance;
