@@ -1316,6 +1316,19 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
     EXPECT_TRUE(
         std::abs(utils::degValue(geometry::wrap_angle(final_slam_res.current_pose.yaw - final_gt_pose.yaw))) < 1.0
     );
+
+    // Multi-lap raw-odometry yaw drift guard: if open-loop raw odometry yaw has drifted by +50 deg on Lap 3
+    // while the SLAM-aligned observation record yaw (vehicle_yaw) matches Pass 1 (0 deg), build_slam_problem
+    // must retain the multi-pass ConeObservationFactors rather than dropping them due to raw odometry drift.
+    std::vector<odometry::TrajectoryNode> drifted_yaw_traj = raw_traj;
+    drifted_yaw_traj.back().world_from_vehicle.yaw = utils::degAngle(50.0);
+    const estimator::BuiltSlamProblem built_with_raw_yaw_drift = estimator::build_slam_problem(
+        drifted_yaw_traj,
+        global_map.landmarks(),
+        backend_cfg,
+        &backend.warm_start_state()
+    );
+    EXPECT_TRUE(built_with_raw_yaw_drift.cone_factor_count == final_slam_res.diagnostics.cone_factors);
 }
 
 void test_video_sequence_factor_graph_slam() {

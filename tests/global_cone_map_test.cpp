@@ -921,6 +921,25 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         EXPECT_TRUE(loop_res.diagnostics.matched_count == 4);
         EXPECT_TRUE(loop_res.diagnostics.new_landmarks_count == 0);
         EXPECT_TRUE(const_map.landmarks().size() == 4);
+
+        // Frame 106: In a tight corner immediately after loop acquisition, only 2 single-color (Blue) cones
+        // are visible with fresh track IDs. Stateful closed-loop hold must keep inter-pass re-observation
+        // enabled so they match the existing Pass-1 Blue landmarks without spawning duplicate ghost landmarks.
+        std::vector<tracking::ConeTrack> corner_tracks = {
+            make_matched_track(
+                30,
+                make_local_obs(30, gate_cones[0].first, cov, perception::ConeColor::Blue)
+            ),
+            make_matched_track(
+                31,
+                make_local_obs(31, gate_cones[2].first, cov, perception::ConeColor::Blue)
+            )
+        };
+        const mapping::GlobalMapResult corner_res =
+            const_map.update(corner_tracks, make_odom_result(106, geometry::Pose2d::identity()));
+        EXPECT_TRUE(corner_res.diagnostics.matched_count == 2);
+        EXPECT_TRUE(corner_res.diagnostics.new_landmarks_count == 0);
+        EXPECT_TRUE(const_map.landmarks().size() == 4);
     }
 }
 

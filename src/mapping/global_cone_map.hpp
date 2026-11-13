@@ -83,6 +83,7 @@ struct GlobalMapConfig {
     double max_reobservation_fusion_variance_m2{1.5};
     double reobservation_continuity_mahalanobis_gate{1.5};
     utils::Angle max_reobservation_yaw_difference{utils::degAngle(22.0)};
+    uint64_t closed_loop_hold_frames{45};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
@@ -170,6 +171,7 @@ struct OptimizedLandmarkEstimate {
     utils::LandmarkId id{};
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d marginal_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
+    std::optional<utils::Angle> optimized_created_yaw{};
 };
 
 // Enforces a rotationally invariant cross-ray variance floor $\lambda_{\min} \ge \eta_{\text{cross}}\,\lambda_{\max}$
@@ -234,6 +236,7 @@ private:
     GlobalMapConfig config;
     std::vector<GlobalLandmark> stored_landmarks{};
     uint64_t next_landmark_id{1};
+    std::optional<uint64_t> last_inter_pass_match_frame{};
 };
 
 } // namespace mapping

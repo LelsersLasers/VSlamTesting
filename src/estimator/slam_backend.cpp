@@ -234,10 +234,20 @@ SlamBackendResult SlamBackend::update(
             }
         }
 
+        std::optional<utils::Angle> opt_created_yaw{};
+        if (!lm.observation_history.empty()) {
+            const utils::VariableId created_pose_var =
+                utils::pose_variable_id(lm.observation_history.front().pose_id);
+            if (created_pose_var.is_valid() && solved_state.contains(created_pose_var)) {
+                opt_created_yaw = solved_state.pose(created_pose_var).yaw;
+            }
+        }
+
         result.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
             .id = lm.id,
             .position = solved_state.landmark(lm_var),
-            .marginal_covariance = utils::cov2d(lm_cov_m2)
+            .marginal_covariance = utils::cov2d(lm_cov_m2),
+            .optimized_created_yaw = opt_created_yaw
         });
     }
 

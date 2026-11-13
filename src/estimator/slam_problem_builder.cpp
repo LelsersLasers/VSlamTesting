@@ -323,41 +323,50 @@ BuiltSlamProblem build_slam_problem(
         for (size_t idx = 0; idx < valid_records.size(); ++idx) {
             const mapping::LandmarkObservationRecord* rec = valid_records[idx];
             const size_t pose_idx = pose_idx_by_id.at(rec->pose_id);
+            const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
             const double obs_r =
                 utils::siValue(rec->local_observation.position).norm();
             if (idx >= pass1_end || rec->frame_index >= valid_records.front()->frame_index + 60) {
                 double best_dr = std::numeric_limits<double>::infinity();
-                double ref_yaw = utils::siValue(
-                    trajectory[pose_idx_by_id.at(valid_records.front()->pose_id)].world_from_vehicle.yaw
-                );
+                size_t best_j = 0;
                 for (size_t j = 0; j < pass1_end; ++j) {
                     const double r_j =
                         utils::siValue(valid_records[j]->local_observation.position).norm();
                     const double dr = std::abs(r_j - obs_r);
                     if (dr < best_dr) {
                         best_dr = dr;
-                        ref_yaw = utils::siValue(
-                            trajectory[pose_idx_by_id.at(valid_records[j]->pose_id)].world_from_vehicle.yaw
-                        );
+                        best_j = j;
                     }
                 }
-                const double cur_yaw =
-                    utils::siValue(trajectory[pose_idx].world_from_vehicle.yaw);
-                if (std::abs(std::remainder(cur_yaw - ref_yaw, 2.0 * M_PI)) >
-                    35.0 * M_PI / 180.0) {
+                const utils::VariableId ref_pose_var =
+                    utils::pose_variable_id(valid_records[best_j]->pose_id);
+                const double state_ref_yaw = utils::siValue(
+                    problem.initial_state.pose(ref_pose_var).yaw
+                );
+                const double state_cur_yaw = utils::siValue(
+                    problem.initial_state.pose(pose_var).yaw
+                );
+                const double state_dyaw =
+                    std::abs(std::remainder(state_cur_yaw - state_ref_yaw, 2.0 * M_PI));
+                double effective_dyaw = state_dyaw;
+                const double rec_ref_yaw =
+                    utils::siValue(valid_records[best_j]->vehicle_yaw);
+                const double rec_cur_yaw = utils::siValue(rec->vehicle_yaw);
+                if (std::abs(rec_ref_yaw) > 1.0e-9 || std::abs(rec_cur_yaw) > 1.0e-9) {
+                    const double rec_dyaw =
+                        std::abs(std::remainder(rec_cur_yaw - rec_ref_yaw, 2.0 * M_PI));
+                    effective_dyaw = std::min(state_dyaw, rec_dyaw);
+                }
+                if (effective_dyaw > 35.0 * M_PI / 180.0) {
                     continue;
                 }
             }
-
-            const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
             Eigen::Matrix2d obs_cov = build_cone_factor_covariance(
                 rec->local_observation,
                 pass_obs_counts[idx],
                 config
             );
             if (use_physical_depth_discount) {
-                const double obs_r =
-                    utils::siValue(rec->local_observation.position).norm();
                 const double excess_r =
                     std::max(0.0, obs_r - (pass_min_range[idx] + 2.5));
                 const double span_inflate = 1.0 + 2.0 * excess_r * excess_r;

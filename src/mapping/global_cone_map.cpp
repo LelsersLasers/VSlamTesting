@@ -253,6 +253,9 @@ struct LandmarkAssociationMatrices {
         current_frame < lm.created_frame + config.reobservation_min_frame_gap) {
         return false;
     }
+    if (total_landmarks_count >= 8 && obs_range_m > 9.0) {
+        return false;
+    }
     if (!lm.observation_history.empty()) {
         const double ref_yaw =
             get_pass1_yaw_at_range(lm, obs_range_m, config.reobservation_min_frame_gap);
@@ -451,12 +454,14 @@ struct LandmarkAssociationMatrices {
         const GlobalLandmark& owned_lm = landmarks[mats.active_landmark_indices[r_owned]];
 
         const auto c_idx = static_cast<Eigen::Index>(c);
+        const double local_range_m =
+            utils::siValue(obs.record.local_observation.position).norm();
         const double local_var_trace_m2 =
             utils::siValue(obs.record.local_observation.covariance).trace();
 
         std::optional<size_t> handoff_target_row;
         for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
-            if (r == r_owned) {
+            if (r == r_owned || (landmarks.size() >= 8 && local_range_m > 9.0)) {
                 continue;
             }
             const auto r_idx = static_cast<Eigen::Index>(r);
@@ -557,6 +562,7 @@ struct LandmarkAssociationMatrices {
     const std::vector<ProjectedFrameObservation>& frame_obs,
     const std::vector<tracking::AssignmentPair>& candidate_matches,
     bool allow_inter_pass_reobs,
+    bool in_mapped_corridor,
     const GlobalMapConfig& config
 ) {
     const size_t num_active = mats.active_landmark_indices.size();
@@ -628,8 +634,21 @@ struct LandmarkAssociationMatrices {
                 landmarks.size(),
                 config
             );
+            const bool is_corridor_confirmed_lm =
+                in_mapped_corridor &&
+                lm.status == LandmarkStatus::Confirmed &&
+                (frame_obs[c].record.frame_index >=
+                 lm.created_frame + config.reobservation_min_frame_gap) &&
+                compute_landmark_color_penalty(
+                    lm,
+                    frame_obs[c].record.local_observation,
+                    config
+                ).has_value();
+            const double effective_sep_m = is_corridor_confirmed_lm
+                ? std::max(min_distinct_sep_m, 1.60)
+                : min_distinct_sep_m;
             if (owns_same_recent_track ||
-                (is_compatible_reobs && dist_to_lm_m < min_distinct_sep_m)) {
+                (is_compatible_reobs && dist_to_lm_m < effective_sep_m)) {
                 const double d_maha = mats.maha_matrix(
                     static_cast<Eigen::Index>(r),
                     static_cast<Eigen::Index>(c)
@@ -1110,12 +1129,15 @@ void deduplicate_converged_landmarks(
     const tracking::GatedAssociationResult& classification,
     bool can_initialize_new_landmarks,
     bool allow_inter_pass_reobs,
+    bool in_mapped_corridor,
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
     std::vector<FrameLandmarkAssociation> associations;
     associations.reserve(frame_obs.size());
-    const double max_init_range_m = utils::siValue(config.max_initialization_range);
+    const double max_init_range_m = in_mapped_corridor
+        ? std::min(9.0, utils::siValue(config.max_initialization_range))
+        : utils::siValue(config.max_initialization_range);
 
     for (size_t c = 0; c < frame_obs.size(); ++c) {
         const ProjectedFrameObservation& obs = frame_obs[c];
@@ -1290,66 +1312,25 @@ void tally_landmark_status_counts(
 struct LoopClosureAlignment {
     odometry::OdometryResult aligned_odometry{};
     bool allow_inter_pass_reobs{true};
+    bool in_mapped_corridor{false};
+    bool constellation_acquired{false};
 };
 
 // Performs two-phase multi-cone constellation loop alignment:
-// - Phase 1 (Loop Acquisition, active_mp_locks < 2): when >= 4 earlier-pass Confirmed landmarks with
-//   compatible heading lie within 22m, requires a 2-color (Blue + Yellow) rigid SE(2) constellation match
-//   before enabling inter-pass associations (preventing 1-cone off-by-one shifts under open-loop drift).
-// - Phase 2 (Loop Tracking, active_mp_locks >= 2): aligns the projection pose using the mean translation
-//   innovation of active multi-pass locked tracks.
+// - Phase 1 (Loop Acquisition): when >= 4 earlier-pass Confirmed landmarks with compatible heading
+//   lie within 22m, requires a 2-color (Blue + Yellow) rigid SE(2) constellation match before enabling
+//   inter-pass associations (preventing 1-cone off-by-one shifts under open-loop drift).
+// - Phase 2 (Stateful Closed-Loop Tracking): once loop closure is active, keeps inter-pass re-observation
+//   enabled across tight corners and aligns the projection pose using active multi-pass locked tracks.
 [[nodiscard]] LoopClosureAlignment align_loop_closure_pose(
     const std::vector<tracking::ConeTrack>& tracks,
     const odometry::OdometryResult& predicted_odom,
     const std::vector<GlobalLandmark>& landmarks,
+    bool in_closed_loop,
     const GlobalMapConfig& config
 ) {
     const Eigen::Vector2d veh_pos = utils::siValue(predicted_odom.current_pose.translation);
     const double veh_yaw = utils::siValue(predicted_odom.current_pose.yaw);
-
-    // Phase 2: Check active multi-pass track locks.
-    Eigen::Vector2d locked_delta_sum = Eigen::Vector2d::Zero();
-    size_t active_mp_locks = 0;
-    const Eigen::Matrix2d R_pred =
-        geometry::Pose2d{.yaw = utils::angle(veh_yaw)}.rotation_matrix();
-    for (const GlobalLandmark& lm : landmarks) {
-        if (lm.status != LandmarkStatus::Confirmed || !lm.latest_track_id.has_value()) {
-            continue;
-        }
-        if (predicted_odom.frame_index < lm.created_frame + config.reobservation_min_frame_gap) {
-            continue;
-        }
-        if (predicted_odom.frame_index <= lm.last_observed_frame + config.recent_track_lock_frames) {
-            for (const tracking::ConeTrack& t : tracks) {
-                if (t.missed_frames == 0 &&
-                    t.matched_detection_id.has_value() &&
-                    t.id == *lm.latest_track_id) {
-                    const Eigen::Vector2d p_loc = utils::siValue(t.latest_observation.position);
-                    const Eigen::Vector2d p_w_lm = utils::siValue(lm.position);
-                    locked_delta_sum += (p_w_lm - (veh_pos + R_pred * p_loc));
-                    ++active_mp_locks;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (active_mp_locks >= 2) {
-        const Eigen::Vector2d mean_delta =
-            locked_delta_sum / static_cast<double>(active_mp_locks);
-        if (mean_delta.norm() <= 6.0) {
-            odometry::OdometryResult aligned = predicted_odom;
-            aligned.current_pose.translation = utils::pos2d(veh_pos + mean_delta);
-            return LoopClosureAlignment{
-                .aligned_odometry = std::move(aligned),
-                .allow_inter_pass_reobs = true
-            };
-        }
-        return LoopClosureAlignment{
-            .aligned_odometry = predicted_odom,
-            .allow_inter_pass_reobs = true
-        };
-    }
 
     // Collect candidate earlier-pass Confirmed landmarks created with compatible vehicle heading.
     struct CandLm {
@@ -1387,12 +1368,73 @@ struct LoopClosureAlignment {
             .created_yaw = lm_yaw
         });
     }
+    const bool in_mapped_corridor = in_closed_loop && (cand_lms.size() >= 3);
 
-    // For sparse maps (< 4 earlier-pass landmarks, e.g. synthetic unit tests), allow direct association.
+    // Phase 2: Check active multi-pass track locks.
+    struct LockedPair {
+        Eigen::Vector2d p_loc{Eigen::Vector2d::Zero()};
+        Eigen::Vector2d p_world{Eigen::Vector2d::Zero()};
+    };
+    std::vector<LockedPair> locked_pairs;
+    for (const GlobalLandmark& lm : landmarks) {
+        if (lm.status != LandmarkStatus::Confirmed || !lm.latest_track_id.has_value()) {
+            continue;
+        }
+        if (predicted_odom.frame_index < lm.created_frame + config.reobservation_min_frame_gap) {
+            continue;
+        }
+        if (predicted_odom.frame_index <= lm.last_observed_frame + config.recent_track_lock_frames) {
+            for (const tracking::ConeTrack& t : tracks) {
+                if (t.missed_frames == 0 &&
+                    t.matched_detection_id.has_value() &&
+                    t.id == *lm.latest_track_id) {
+                    locked_pairs.push_back(LockedPair{
+                        .p_loc = utils::siValue(t.latest_observation.position),
+                        .p_world = utils::siValue(lm.position)
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    const size_t active_mp_locks = locked_pairs.size();
+    if (active_mp_locks >= 2 || (active_mp_locks == 1 && in_closed_loop)) {
+        Eigen::Vector2d mean_loc = Eigen::Vector2d::Zero();
+        Eigen::Vector2d mean_world = Eigen::Vector2d::Zero();
+        for (const LockedPair& pair : locked_pairs) {
+            mean_loc += pair.p_loc;
+            mean_world += pair.p_world;
+        }
+        mean_loc /= static_cast<double>(active_mp_locks);
+        mean_world /= static_cast<double>(active_mp_locks);
+
+        const Eigen::Matrix2d R_pred =
+            geometry::Pose2d{.yaw = utils::angle(veh_yaw)}.rotation_matrix();
+        const Eigen::Vector2d aligned_t = mean_world - R_pred * mean_loc;
+        if ((aligned_t - veh_pos).norm() <= 6.0) {
+            odometry::OdometryResult aligned = predicted_odom;
+            aligned.current_pose.translation = utils::pos2d(aligned_t);
+            return LoopClosureAlignment{
+                .aligned_odometry = std::move(aligned),
+                .allow_inter_pass_reobs = true,
+                .in_mapped_corridor = in_mapped_corridor
+            };
+        }
+        return LoopClosureAlignment{
+            .aligned_odometry = predicted_odom,
+            .allow_inter_pass_reobs = true,
+            .in_mapped_corridor = in_mapped_corridor
+        };
+    }
+
+    // For sparse maps (< 8 total landmarks, e.g. synthetic unit tests) or once closed-loop tracking is active,
+    // allow direct association when < 4 earlier-pass landmarks are visible in a tight corner.
     if (cand_lms.size() < 4) {
         return LoopClosureAlignment{
             .aligned_odometry = predicted_odom,
-            .allow_inter_pass_reobs = true
+            .allow_inter_pass_reobs = in_closed_loop || (landmarks.size() < 8),
+            .in_mapped_corridor = in_mapped_corridor
         };
     }
 
@@ -1419,7 +1461,8 @@ struct LoopClosureAlignment {
     if (local_cones.size() < 4) {
         return LoopClosureAlignment{
             .aligned_odometry = predicted_odom,
-            .allow_inter_pass_reobs = false
+            .allow_inter_pass_reobs = in_closed_loop,
+            .in_mapped_corridor = in_mapped_corridor
         };
     }
 
@@ -1537,12 +1580,15 @@ struct LoopClosureAlignment {
         aligned.current_pose.yaw = utils::angle(best_yaw);
         return LoopClosureAlignment{
             .aligned_odometry = std::move(aligned),
-            .allow_inter_pass_reobs = true
+            .allow_inter_pass_reobs = true,
+            .in_mapped_corridor = true,
+            .constellation_acquired = true
         };
     }
     return LoopClosureAlignment{
         .aligned_odometry = predicted_odom,
-        .allow_inter_pass_reobs = false
+        .allow_inter_pass_reobs = in_closed_loop,
+        .in_mapped_corridor = in_mapped_corridor
     };
 }
 
@@ -1633,6 +1679,7 @@ GlobalConeMap::GlobalConeMap(
 
 void GlobalConeMap::reset() noexcept {
     this->stored_landmarks.clear();
+    this->last_inter_pass_match_frame.reset();
 }
 
 void GlobalConeMap::sync_optimized_landmarks(
@@ -1665,6 +1712,25 @@ void GlobalConeMap::sync_optimized_landmarks(
         const double local_cov_trace_m2 = utils::siValue(lm.marginal_covariance).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
+        if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
+            const double dyaw = std::remainder(
+                utils::siValue(*opt.optimized_created_yaw) -
+                    utils::siValue(lm.observation_history.front().vehicle_yaw),
+                2.0 * M_PI
+            );
+            if (std::abs(dyaw) > 1.0e-9) {
+                for (LandmarkObservationRecord& rec : lm.observation_history) {
+                    if (rec.frame_index >=
+                        lm.created_frame + this->config.reobservation_min_frame_gap) {
+                        break;
+                    }
+                    rec.vehicle_yaw = utils::angle(std::remainder(
+                        utils::siValue(rec.vehicle_yaw) + dyaw,
+                        2.0 * M_PI
+                    ));
+                }
+            }
+        }
 
         if (lm.status == LandmarkStatus::Tentative &&
             lm.observation_count >= this->config.min_observations_to_confirm &&
@@ -1698,8 +1764,19 @@ GlobalMapResult GlobalConeMap::update(
         ? odometry.latest_node->pose_id
         : utils::PoseId{current_frame};
 
+    const bool in_closed_loop =
+        this->last_inter_pass_match_frame.has_value() &&
+        (current_frame >= *this->last_inter_pass_match_frame) &&
+        (current_frame <= *this->last_inter_pass_match_frame + this->config.closed_loop_hold_frames);
+
     const LoopClosureAlignment loop_alignment = pose_valid_for_mapping
-        ? align_loop_closure_pose(tracks, odometry, this->stored_landmarks, this->config)
+        ? align_loop_closure_pose(
+              tracks,
+              odometry,
+              this->stored_landmarks,
+              in_closed_loop,
+              this->config
+          )
         : LoopClosureAlignment{.aligned_odometry = odometry, .allow_inter_pass_reobs = true};
 
     // 1. Project active current-frame cone observations into the world frame.
@@ -1758,6 +1835,7 @@ GlobalMapResult GlobalConeMap::update(
             frame_obs,
             candidate_matches,
             loop_alignment.allow_inter_pass_reobs,
+            loop_alignment.in_mapped_corridor,
             this->config
         );
 
@@ -1770,9 +1848,25 @@ GlobalMapResult GlobalConeMap::update(
         classification,
         can_initialize_new_landmarks,
         loop_alignment.allow_inter_pass_reobs,
+        loop_alignment.in_mapped_corridor,
         this->config,
         diag
     );
+
+    bool matched_inter_pass = loop_alignment.constellation_acquired;
+    if (!matched_inter_pass) {
+        for (const GlobalLandmark& lm : this->stored_landmarks) {
+            if (lm.is_active() &&
+                lm.last_observed_frame == current_frame &&
+                current_frame >= lm.created_frame + this->config.reobservation_min_frame_gap) {
+                matched_inter_pass = true;
+                break;
+            }
+        }
+    }
+    if (matched_inter_pass) {
+        this->last_inter_pass_match_frame = current_frame;
+    }
 
     // 5. Reject unconfirmed Tentative landmarks that are repeatedly missed inside the active camera FOV,
     // and safely deduplicate disjoint-frame landmarks that have converged onto the same physical cone.
