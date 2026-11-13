@@ -482,6 +482,128 @@ void test_degeneracy_and_observability_policies() {
     }
 }
 
+void test_pitch_decoupled_registration_rejects_braking_dive_bias() {
+    // Simulate a 30 Hz braking frame with true longitudinal step dx_true = 0.60 m (18.0 m/s),
+    // true yaw step dpsi = 1.5 deg, and a nose-down braking dive pitch perturbation beta_theta = 0.0022 m^-1
+    // that shifts each cone's apparent ground-plane depth by +beta_theta * x_bar^2.
+    const double true_dx_m = 0.60;
+    const double true_dpsi_rad = utils::siValue(utils::degAngle(1.5));
+    const double true_dy_m = 0.5 * true_dx_m * true_dpsi_rad;
+    const geometry::Pose2d true_pose{
+        .translation = utils::pos2d(true_dx_m, true_dy_m),
+        .yaw = utils::angle(true_dpsi_rad)
+    };
+    const double beta_pitch_per_m = 0.0022;
+    const utils::Duration dt = utils::duration(1.0 / 30.0);
+
+    const std::vector<utils::Position2d> curr_pts = {
+        utils::pos2d(3.0,  1.6),
+        utils::pos2d(3.2, -1.6),
+        utils::pos2d(6.5,  1.7),
+        utils::pos2d(7.0, -1.7),
+        utils::pos2d(11.0, 1.8),
+        utils::pos2d(13.5, -1.8)
+    };
+
+    std::vector<odometry::ConeCorrespondence> corrs;
+    for (size_t i = 0; i < curr_pts.size(); ++i) {
+        const utils::Position2d rigid_prev = true_pose.transform_point(curr_pts[i]);
+        const double xm = 0.5 * (utils::siValue(utils::x(curr_pts[i])) + utils::siValue(utils::x(rigid_prev)));
+        const double pitch_shift_m = beta_pitch_per_m * xm * xm;
+        const utils::Position2d pitched_prev = utils::vector2(
+            utils::x(rigid_prev) + utils::length(pitch_shift_m),
+            utils::y(rigid_prev)
+        );
+
+        // Realistic range-dependent longitudinal covariance.
+        Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
+        const double sigma_x = 0.025 + 0.0018 * xm * xm;
+        cov(0, 0) = sigma_x * sigma_x;
+        cov(1, 1) = 0.015 * 0.015;
+        corrs.push_back(make_correspondence(i + 1, pitched_prev, curr_pts[i], cov, cov));
+    }
+
+    const odometry::RegistrationResult decoupled_res =
+        odometry::estimate_relative_pose(corrs, dt);
+    EXPECT_TRUE(decoupled_res.is_accepted());
+    EXPECT_TRUE(decoupled_res.inlier_count == curr_pts.size());
+
+    odometry::RegistrationConfig uncoupled_cfg;
+    uncoupled_cfg.pitch_coupling_sigma_per_m = 0.0;
+    const odometry::RegistrationResult uncoupled_res =
+        odometry::estimate_relative_pose(corrs, dt, uncoupled_cfg);
+
+    const double decoupled_dx_err =
+        std::abs(utils::siValue(decoupled_res.relative_pose.x()) - true_dx_m);
+    const double uncoupled_dx_err =
+        std::abs(utils::siValue(uncoupled_res.relative_pose.x()) - true_dx_m);
+    EXPECT_TRUE(decoupled_dx_err < 0.03);
+    EXPECT_TRUE(decoupled_dx_err < 0.35 * uncoupled_dx_err);
+}
+
+void test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    odometry::MonocularOdometry odom(cal);
+
+    const double dt_s = 1.0 / 30.0;
+    const utils::Duration dt = utils::duration(dt_s);
+    const double v0_mps = 4.0;
+    const double accel_mps2 = 6.0;
+    const Eigen::Matrix2d cov = 0.005 * Eigen::Matrix2d::Identity();
+
+    double spike_frame_error_mps = 100.0;
+    double final_ramp_error_mps = 100.0;
+
+    // Synthesize 45 frames of constant 6.0 m/s^2 acceleration using persistent cone tracks,
+    // injecting a single-frame +5.0 m/s longitudinal spike on frame 20.
+    for (int32_t f = 0; f <= 45; ++f) {
+        const double t_s = static_cast<double>(f) * dt_s;
+        const double true_v_mps = v0_mps + accel_mps2 * t_s;
+        double step_dx_m = true_v_mps * dt_s;
+        if (f == 20) {
+            step_dx_m += 5.0 * dt_s;
+        }
+
+        std::vector<tracking::ConeTrack> synth_tracks;
+        const std::vector<Eigen::Vector2d> curr_positions = {
+            Eigen::Vector2d(4.0,  1.6),
+            Eigen::Vector2d(4.2, -1.6),
+            Eigen::Vector2d(8.0,  1.7),
+            Eigen::Vector2d(8.5, -1.7)
+        };
+        for (size_t i = 0; i < curr_positions.size(); ++i) {
+            tracking::ConeTrack trk;
+            trk.id = utils::TrackId{i + 1};
+            trk.state = tracking::TrackState::Confirmed;
+            trk.color = (i % 2 == 0) ? perception::ConeColor::Blue : perception::ConeColor::Yellow;
+            trk.consecutive_hits = static_cast<uint32_t>(f + 1);
+            trk.missed_frames = 0;
+            trk.position = utils::pos2d(curr_positions[i]);
+            trk.latest_observation = make_obs(i + 1, utils::pos2d(curr_positions[i]), cov, trk.color);
+            if (f > 0) {
+                const Eigen::Vector2d prev_pos =
+                    curr_positions[i] + Eigen::Vector2d(step_dx_m, 0.0);
+                trk.prev_matched_observation =
+                    make_obs(i + 1, utils::pos2d(prev_pos), cov, trk.color);
+            }
+            synth_tracks.push_back(std::move(trk));
+        }
+
+        const odometry::OdometryResult ores = odom.update(synth_tracks, dt);
+        if (f == 20 && ores.smoothed_speed.has_value()) {
+            spike_frame_error_mps =
+                std::abs(utils::siValue(*ores.smoothed_speed) - true_v_mps);
+        }
+        if (f == 45 && ores.smoothed_speed.has_value()) {
+            final_ramp_error_mps =
+                std::abs(utils::siValue(*ores.smoothed_speed) - true_v_mps);
+        }
+    }
+
+    EXPECT_TRUE(spike_frame_error_mps < 0.65);
+    EXPECT_TRUE(final_ramp_error_mps < 0.25);
+}
+
 void test_video_sequence_odometry() {
     const std::string video_path = "input/bcn_trackdrive/video.mp4";
     const std::string config_path = "input/bcn_trackdrive/camera_config.yaml";
@@ -610,6 +732,8 @@ int main() {
     test_analytical_jacobian_vs_finite_differences();
     test_anisotropic_refinement_and_outlier_rejection();
     test_degeneracy_and_observability_policies();
+    test_pitch_decoupled_registration_rejects_braking_dive_bias();
+    test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection();
     test_video_sequence_odometry();
 
     if (g_failures > 0) {

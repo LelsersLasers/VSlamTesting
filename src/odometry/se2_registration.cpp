@@ -250,7 +250,9 @@ struct PitchDecoupledLongitudinal {
 
     if (samples.size() >= 3 && (max_x_m - min_x_m) >= min_span_m && sigma_beta > 0.0) {
         const double prior_info = 1.0 / (sigma_beta * sigma_beta);
-        for (int32_t iter = 0; iter < 4; ++iter) {
+        const double init_huber_m = std::max(0.35, 4.0 * huber_m);
+        for (int32_t iter = 0; iter < 5; ++iter) {
+            const double active_huber_m = (iter == 0) ? init_huber_m : huber_m;
             double a00 = 0.0;
             double a01 = 0.0;
             double a11 = prior_info;
@@ -261,7 +263,8 @@ struct PitchDecoupledLongitudinal {
                 const double pred = dx_est + beta_est * s.x2_m2;
                 const double res = s.dx_i_m - pred;
                 const double abs_res = std::abs(res);
-                const double huber = (abs_res <= huber_m) ? 1.0 : (huber_m / abs_res);
+                const double huber =
+                    (abs_res <= active_huber_m) ? 1.0 : (active_huber_m / abs_res);
                 const double w = s.w_base * huber;
 
                 a00 += w;
@@ -316,7 +319,8 @@ struct ConsensusHypothesis {
 [[nodiscard]] ConsensusHypothesis score_pose_hypothesis(
     const std::vector<ConeCorrespondence>& correspondences,
     const geometry::Pose2d& candidate_pose,
-    const RegistrationConfig& config
+    const RegistrationConfig& config,
+    double pitch_beta_per_m = 0.0
 ) {
     ConsensusHypothesis hyp;
     hyp.pose = candidate_pose;
@@ -327,9 +331,10 @@ struct ConsensusHypothesis {
     double total_cost = 0.0;
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
-        const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
+        const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
             correspondences[i],
             candidate_pose,
+            pitch_beta_per_m,
             config
         );
         const double d2 = eval.mahalanobis_distance * eval.mahalanobis_distance;
@@ -406,10 +411,18 @@ struct ConsensusHypothesis {
     // Also evaluate the full-set decoupled non-holonomic solution as a candidate hypothesis.
     if (const std::optional<geometry::Pose2d> full_pose =
             solve_nonholonomic_se2(correspondences, {}, config)) {
+        const PitchDecoupledLongitudinal full_pitch =
+            solve_pitch_decoupled_longitudinal(
+                correspondences,
+                ranked_indices,
+                utils::siValue(full_pose->yaw),
+                config
+            );
         ConsensusHypothesis full_cand = score_pose_hypothesis(
             correspondences,
             *full_pose,
-            config
+            config,
+            full_pitch.pitch_beta_per_m
         );
         const bool better =
             (full_cand.inliers.size() > best_hyp.inliers.size()) ||

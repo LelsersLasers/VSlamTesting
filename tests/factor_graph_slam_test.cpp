@@ -1576,6 +1576,7 @@ void test_slam_snapshot_retroactive_publication() {
         .yaw = utils::angle(0.05)
     };
     opt_n1.pose_covariance = 0.02 * Eigen::Matrix3d::Identity();
+    opt_n1.smoothed_speed = utils::speed(4.2);
 
     mapping::GlobalLandmark raw_lm;
     raw_lm.id = utils::LandmarkId{7};
@@ -1617,6 +1618,7 @@ void test_slam_snapshot_retroactive_publication() {
     odometry::OdometryResult odom_res;
     odom_res.frame_index = 2;
     odom_res.current_pose = raw_n1.world_from_vehicle;
+    odom_res.smoothed_speed = raw_n1.smoothed_speed;
     odom_res.latest_node = raw_n1;
 
     tracking::ConeTrack active_track;
@@ -1650,6 +1652,14 @@ void test_slam_snapshot_retroactive_publication() {
     );
     EXPECT_NEAR(utils::siValue(snap.odometry.current_pose.x()), 2.0, 1.0e-12);
     EXPECT_NEAR(snap.odometry.current_pose_covariance(0, 0), 0.02, 1.0e-12);
+    EXPECT_TRUE(snap.odometry.smoothed_speed.has_value());
+    if (snap.odometry.smoothed_speed.has_value()) {
+        EXPECT_NEAR(utils::siValue(*snap.odometry.smoothed_speed), 4.2, 1.0e-12);
+    }
+    EXPECT_TRUE(snap.odometry.latest_node.has_value());
+    if (snap.odometry.latest_node.has_value()) {
+        EXPECT_NEAR(utils::siValue(snap.odometry.latest_node->smoothed_speed), 4.2, 1.0e-12);
+    }
 
     EXPECT_TRUE(snap.landmarks.size() == 1);
     EXPECT_NEAR(utils::siValue(utils::x(snap.landmarks[0].position)), 7.1, 1.0e-12);
