@@ -63,6 +63,14 @@ struct RegistrationConfig {
     double uncorrelated_radial_lateral_weight{0.0035};
     utils::Length nonholonomic_lateral_sigma{utils::length(0.003)};
 
+    // Pitch-decoupled longitudinal registration parameters:
+    // Models apparent longitudinal ground-plane shift under dynamic chassis pitch $\Delta\theta$ as
+    // $\Delta X_i = \Delta x + \beta_\theta \bar{x}_i^2$ ($\beta_\theta = -\Delta\theta / Z_{\text{cam}}$) with Gaussian prior $\sigma_\beta$.
+    double longitudinal_depth_scale_m{5.0};
+    double pitch_coupling_sigma_per_m{0.0012};
+    utils::Length min_pitch_decoupling_depth_span{utils::length(2.0)};
+    utils::Length pitch_decoupling_huber_threshold{utils::length(0.08)};
+
     double consensus_mahalanobis_gate{3.2};
     double inlier_mahalanobis_gate{3.0};
     double huber_threshold{1.8};
