@@ -32,9 +32,9 @@
 int main(int argc, char** argv) {
     // Parse optional CLI overrides for video and camera YAML paths.
     const std::string video_path =
-        (argc > 1) ? argv[1] : "input/bcn_trackdrive/video.mp4";
+        (argc > 1) ? argv[1] : "input/chalmers_fsg24_trackdrive/video.mp4";
     const std::string config_path =
-        (argc > 2) ? argv[2] : "input/bcn_trackdrive/camera_config.yaml";
+        (argc > 2) ? argv[2] : "input/chalmers_fsg24_trackdrive/camera_config.yaml";
 
     // Parse camera configuration YAML once for ROI masking, camera projection, tracking, odometry, and SLAM.
     const YAML::Node config_root = YAML::LoadFile(config_path);
