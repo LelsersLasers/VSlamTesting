@@ -57,6 +57,17 @@ struct ColorEstimate {
     return color == ConeColor::Orange || color == ConeColor::BigOrange;
 }
 
+// Returns true if two cone colors are compatible for data association, deduplication, or constellation matching.
+[[nodiscard]] constexpr bool are_cone_colors_compatible(
+    ConeColor a,
+    ConeColor b
+) noexcept {
+    if (a == ConeColor::Unknown || b == ConeColor::Unknown || a == b) {
+        return true;
+    }
+    return is_orange_family(a) && is_orange_family(b);
+}
+
 // Tunable penalties and thresholds for cone color compatibility in data association.
 struct ColorMatchConfig {
     double unknown_color_penalty{0.35};

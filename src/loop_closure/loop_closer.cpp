@@ -66,19 +66,6 @@ struct PoseCluster {
     }
 };
 
-// Returns true if two cone colors are compatible for constellation matching.
-[[nodiscard]] bool are_colors_compatible(
-    perception::ConeColor a,
-    perception::ConeColor b
-) noexcept {
-    if (a == perception::ConeColor::Unknown ||
-        b == perception::ConeColor::Unknown ||
-        a == b) {
-        return true;
-    }
-    return perception::is_orange_family(a) && perception::is_orange_family(b);
-}
-
 // Computes a soft color-evidence dissimilarity penalty in [0, 0.35] from accumulated ColorEvidence vectors.
 [[nodiscard]] double compute_color_evidence_dissimilarity(
     const perception::ColorEvidence& a,
@@ -259,7 +246,7 @@ struct PoseCluster {
             const double ang_loc = std::atan2(dp_loc.y(), dp_loc.x());
 
             for (size_t j1 = 0; j1 < candidate_landmarks.size(); ++j1) {
-                if (!are_colors_compatible(
+                if (!perception::are_cone_colors_compatible(
                         query_cones[i1].color,
                         candidate_landmarks[j1].color
                     )) {
@@ -267,7 +254,7 @@ struct PoseCluster {
                 }
                 for (size_t j2 = 0; j2 < candidate_landmarks.size(); ++j2) {
                     if (j1 == j2 ||
-                        !are_colors_compatible(
+                        !perception::are_cone_colors_compatible(
                             query_cones[i2].color,
                             candidate_landmarks[j2].color
                         )) {
@@ -332,7 +319,7 @@ void score_pose_cluster(
         const double r_loc = qc.local_pos_m.norm();
         double min_d = std::numeric_limits<double>::infinity();
         for (const HistoricalLandmark& hlm : candidate_landmarks) {
-            if (!are_colors_compatible(qc.color, hlm.color)) {
+            if (!perception::are_cone_colors_compatible(qc.color, hlm.color)) {
                 continue;
             }
             const double ref_yaw = find_pass1_vehicle_yaw_at_range(
@@ -440,7 +427,7 @@ void score_pose_cluster(
 
         for (size_t j = 0; j < candidate_landmarks.size(); ++j) {
             const HistoricalLandmark& hlm = candidate_landmarks[j];
-            if (!are_colors_compatible(qc.color, hlm.color)) {
+            if (!perception::are_cone_colors_compatible(qc.color, hlm.color)) {
                 continue;
             }
             const double ref_yaw = find_pass1_vehicle_yaw_at_range(

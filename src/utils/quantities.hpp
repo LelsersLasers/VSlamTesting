@@ -74,4 +74,6 @@ template <mp_units::Quantity Q>
     return q.numerical_value_in(mp_units::si::degree / mp_units::si::second);
 }
 
+using mp_units::abs;
+
 } // namespace utils

@@ -194,13 +194,7 @@ struct LandmarkAssociationMatrices {
     const GlobalLandmark& a,
     const GlobalLandmark& b
 ) noexcept {
-    if (a.color == perception::ConeColor::Unknown ||
-        b.color == perception::ConeColor::Unknown ||
-        a.color == b.color) {
-        return true;
-    }
-    return perception::is_orange_family(a.color) &&
-           perception::is_orange_family(b.color);
+    return perception::are_cone_colors_compatible(a.color, b.color);
 }
 
 // Enforces unseen-frame re-observation dead-zone, constellation readiness, and range-matched Pass-1 vehicle heading compatibility.
@@ -237,8 +231,9 @@ struct LandmarkAssociationMatrices {
             obs_range_m,
             config.reobservation_min_frame_gap
         );
-        const double dyaw = std::remainder(current_yaw_rad - ref_yaw, 2.0 * M_PI);
-        if (std::abs(dyaw) > utils::siValue(config.max_reobservation_yaw_difference)) {
+        const utils::Angle dyaw =
+            geometry::wrap_angle(utils::angle(current_yaw_rad - ref_yaw));
+        if (utils::abs(dyaw) > config.max_reobservation_yaw_difference) {
             return false;
         }
     }
@@ -259,12 +254,12 @@ struct LandmarkAssociationMatrices {
     }
     if (!earlier_pass_lm.observation_history.empty() &&
         !current_pass_lm.observation_history.empty()) {
-        const double earlier_yaw =
-            utils::siValue(earlier_pass_lm.observation_history.front().vehicle_yaw);
-        const double current_yaw =
-            utils::siValue(current_pass_lm.observation_history.front().vehicle_yaw);
-        const double dyaw = std::remainder(current_yaw - earlier_yaw, 2.0 * M_PI);
-        if (std::abs(dyaw) > utils::siValue(config.max_inter_pass_heading_diff)) {
+        const utils::Angle earlier_yaw =
+            earlier_pass_lm.observation_history.front().vehicle_yaw;
+        const utils::Angle current_yaw =
+            current_pass_lm.observation_history.front().vehicle_yaw;
+        const utils::Angle dyaw = geometry::wrap_angle(current_yaw - earlier_yaw);
+        if (utils::abs(dyaw) > config.max_inter_pass_heading_diff) {
             return false;
         }
     }
@@ -849,6 +844,8 @@ void reject_false_tentative_landmarks(
         if (lm.expected_in_fov_misses >= config.max_tentative_in_fov_misses ||
             unseen_frames > config.max_tentative_unseen_frames) {
             lm.status = LandmarkStatus::Rejected;
+            lm.latest_track_id = std::nullopt;
+            lm.observation_history.clear();
             ++diag.newly_rejected_count;
         }
     }
@@ -944,6 +941,7 @@ void merge_duplicate_into_primary(
 
     duplicate.status = LandmarkStatus::Rejected;
     duplicate.latest_track_id = std::nullopt;
+    duplicate.observation_history.clear();
     ++diag.newly_rejected_count;
     ++diag.deduplicated_count;
 }
@@ -1023,10 +1021,10 @@ void deduplicate_converged_landmarks(
                         later_r,
                         config.reobservation_min_frame_gap
                     );
-                    const double yaw_later =
-                        utils::siValue(later_lm.observation_history.front().vehicle_yaw);
-                    const double dyaw = std::remainder(yaw_earlier - yaw_later, 2.0 * M_PI);
-                    if (std::abs(dyaw) > utils::siValue(config.max_inter_pass_heading_diff)) {
+                    const utils::Angle dyaw = geometry::wrap_angle(
+                        utils::angle(yaw_earlier) - later_lm.observation_history.front().vehicle_yaw
+                    );
+                    if (utils::abs(dyaw) > config.max_inter_pass_heading_diff) {
                         continue;
                     }
                 }
@@ -1186,6 +1184,7 @@ void resolve_inter_pass_track_handoff_duplicates(
                 config.min_distinct_cone_separation) {
             other_lm.status = LandmarkStatus::Rejected;
             other_lm.latest_track_id = std::nullopt;
+            other_lm.observation_history.clear();
             ++diag.newly_rejected_count;
             ++diag.deduplicated_count;
         }
@@ -1471,21 +1470,16 @@ void GlobalConeMap::sync_optimized_landmarks(
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
         if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
-            const double dyaw = std::remainder(
-                utils::siValue(*opt.optimized_created_yaw) -
-                    utils::siValue(lm.observation_history.front().vehicle_yaw),
-                2.0 * M_PI
+            const utils::Angle dyaw = geometry::wrap_angle(
+                *opt.optimized_created_yaw - lm.observation_history.front().vehicle_yaw
             );
-            if (std::abs(dyaw) > 1.0e-9) {
+            if (std::abs(utils::siValue(dyaw)) > 1.0e-9) {
                 for (LandmarkObservationRecord& rec : lm.observation_history) {
                     if (rec.frame_index >=
                         lm.created_frame + this->config.reobservation_min_frame_gap) {
                         break;
                     }
-                    rec.vehicle_yaw = utils::angle(std::remainder(
-                        utils::siValue(rec.vehicle_yaw) + dyaw,
-                        2.0 * M_PI
-                    ));
+                    rec.vehicle_yaw = geometry::wrap_angle(rec.vehicle_yaw + dyaw);
                 }
             }
         }

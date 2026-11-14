@@ -510,15 +510,17 @@ void collect_valid_landmark_observations(
     }
 
     const double state_cur_yaw = utils::siValue(initial_state.pose(cur_pose_var).yaw);
-    const double state_dyaw =
-        std::abs(std::remainder(state_cur_yaw - state_ref_yaw, 2.0 * M_PI));
+    const double state_dyaw = std::abs(utils::siValue(
+        geometry::wrap_angle(utils::angle(state_cur_yaw - state_ref_yaw))
+    ));
     double effective_dyaw = state_dyaw;
 
     const double rec_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw);
     const double rec_cur_yaw = utils::siValue(rec.vehicle_yaw);
     if (std::abs(rec_ref_yaw) > 1.0e-9 || std::abs(rec_cur_yaw) > 1.0e-9) {
-        const double rec_dyaw =
-            std::abs(std::remainder(rec_cur_yaw - rec_ref_yaw, 2.0 * M_PI));
+        const double rec_dyaw = std::abs(utils::siValue(
+            geometry::wrap_angle(utils::angle(rec_cur_yaw - rec_ref_yaw))
+        ));
         effective_dyaw = std::min(state_dyaw, rec_dyaw);
     }
 
