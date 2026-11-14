@@ -73,13 +73,13 @@
 
 ## 5. Loop closure and full-lap mapping
 
-- [ ] Generate revisited-place candidates using persistent cone arrangements and color evidence
-- [ ] Geometrically verify candidate loop closures against existing landmarks
-- [ ] Reject ambiguous matches and repeated-looking cone patterns
-- [ ] Add verified reobservations / closure constraints without duplicating measurement information
-- [ ] Reoptimize the global map and historical trajectory after loop closure
-- [ ] Display closure candidates, accepted closures, and before/after map correction
-- [ ] Determine whether the car has completed a lap using verified map correspondence
+- [x] Generate revisited-place candidates using persistent cone arrangements and color evidence
+- [x] Geometrically verify candidate loop closures against existing landmarks
+- [x] Reject ambiguous matches and repeated-looking cone patterns
+- [x] Add verified reobservations / closure constraints without duplicating measurement information
+- [x] Reoptimize the global map and historical trajectory after loop closure
+- [x] Display closure candidates, accepted closures, and before/after map correction
+- [x] Determine whether the car has completed a lap using verified map correspondence
 
 **Done when:** returning to an earlier track section triggers a validated correction rather than simply declaring closure based on proximity.
 
@@ -161,6 +161,6 @@ public:
 - [ ] Estimate the camera/vehicle trajectory and persistent cone map online
 - [ ] Show original, ROI-masked, and annotated frames plus local/global cone maps
 - [ ] Show uncertainty, speed-colored trajectory, and estimated yaw rate
-- [ ] Correct drift through verified loop closure
+- [x] Correct drift through verified loop closure
 - [ ] Reconstruct the track and fit a closed periodic centerline spline
 - [ ] Sustain real-time playback on the target development machine, with measurable latency and explicit degraded behavior

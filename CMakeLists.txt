@@ -164,3 +164,15 @@ add_test(
     COMMAND factor_graph_slam_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+add_executable(loop_closure_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop_closure_test.cpp"
+)
+target_include_directories(loop_closure_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(loop_closure_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(loop_closure_test PRIVATE vslam_core)
+add_test(
+    NAME loop_closure_test
+    COMMAND loop_closure_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
