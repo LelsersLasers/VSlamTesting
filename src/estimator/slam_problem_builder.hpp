@@ -40,9 +40,18 @@ struct SlamBackendConfig {
     size_t open_loop_sliding_pose_window{180};
     size_t closed_loop_sliding_pose_window{90};
     size_t historical_keyframe_stride{6};
+    size_t max_historical_keyframes{90};
+    size_t max_historical_obs_per_landmark{8};
     bool fix_historical_poses_outside_window{false};
     utils::Length anchored_landmark_prior_sigma{utils::length(0.05)};
     double closed_loop_max_yaw_var_rad2{2.5e-4};
+
+    // Huber-gated trailing window parameters for synchronizing trajectory velocity/yaw-rate kinematics.
+    utils::Speed max_kinematic_sync_dv{utils::speed(3.5)};
+    utils::AngularSpeed max_kinematic_sync_dw{utils::angularSpeed(1.5)};
+    size_t kinematic_sync_window_frames{6};
+    utils::Speed kinematic_sync_huber_dv{utils::speed(0.60)};
+    utils::AngularSpeed kinematic_sync_huber_dw{utils::angularSpeed(0.25)};
 
     size_t min_shared_multiview_landmarks{2};
     utils::Length min_multiview_spatial_spread{utils::length(0.60)};

@@ -66,16 +66,17 @@ struct PoseCluster {
     }
 };
 
-// Computes a soft color-evidence dissimilarity penalty in [0, 0.35] from accumulated ColorEvidence vectors.
+// Computes a soft color-evidence dissimilarity penalty from accumulated ColorEvidence vectors.
 [[nodiscard]] double compute_color_evidence_dissimilarity(
     const perception::ColorEvidence& a,
     perception::ConeColor col_a,
     const perception::ColorEvidence& b,
-    perception::ConeColor col_b
+    perception::ConeColor col_b,
+    const LoopClosureConfig& config
 ) noexcept {
     if (col_a == perception::ConeColor::Unknown ||
         col_b == perception::ConeColor::Unknown) {
-        return 0.15;
+        return config.unknown_color_evidence_penalty;
     }
     double norm_a_sq = 0.0;
     double norm_b_sq = 0.0;
@@ -86,11 +87,11 @@ struct PoseCluster {
         dot_ab += a[i] * b[i];
     }
     if (norm_a_sq <= 1.0e-9 || norm_b_sq <= 1.0e-9) {
-        return (col_a == col_b) ? 0.0 : 0.10;
+        return (col_a == col_b) ? 0.0 : config.uninformative_color_mismatch_penalty;
     }
     const double cosine =
         std::clamp(dot_ab / std::sqrt(norm_a_sq * norm_b_sq), 0.0, 1.0);
-    return 0.25 * (1.0 - cosine);
+    return config.max_color_cosine_penalty * (1.0 - cosine);
 }
 
 // Collects earlier-pass Confirmed landmarks within candidate_search_radius whose Pass-1 heading is compatible.
@@ -447,7 +448,7 @@ void score_pose_cluster(
             }
 
             Eigen::Matrix2d s_cov = hlm.world_cov_m2 + world_obs_cov;
-            s_cov.diagonal().array() += 0.01;
+            s_cov.diagonal().array() += config.correspondence_cov_diagonal_floor_m2;
             const std::optional<double> d_maha =
                 geometry::mahalanobis_distance_2d(res_m, s_cov);
             if (!d_maha.has_value() || *d_maha > max_maha) {
@@ -458,14 +459,20 @@ void score_pose_cluster(
                 qc.color_evidence,
                 qc.color,
                 hlm.color_evidence,
-                hlm.color
+                hlm.color,
+                config
             );
             cost_mat(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
-                d_euclid * d_euclid + 0.05 * (*d_maha) + color_pen;
+                d_euclid * d_euclid +
+                config.correspondence_mahalanobis_weight * (*d_maha) +
+                color_pen;
         }
     }
 
-    const double max_valid_cost = max_euclid_m * max_euclid_m + 0.05 * max_maha + 0.50;
+    const double max_valid_cost =
+        max_euclid_m * max_euclid_m +
+        config.correspondence_mahalanobis_weight * max_maha +
+        config.correspondence_max_color_cost_allowance;
     const std::vector<tracking::AssignmentPair> pairs =
         tracking::solve_hungarian(cost_mat, max_valid_cost);
     std::vector<std::pair<size_t, size_t>> matched;
@@ -497,7 +504,7 @@ void score_pose_cluster(
 
     for (const auto& [q_idx, l_idx] : matches) {
         const double var_m2 = std::max(
-            0.02,
+            config.kabsch_min_point_variance_m2,
             query_cones[q_idx].local_cov_m2.trace() +
                 candidate_landmarks[l_idx].world_cov_m2.trace()
         );
@@ -622,19 +629,23 @@ void score_pose_cluster(
         const double d_m = res_m.norm();
         Eigen::Matrix2d s_cov =
             hlm.world_cov_m2 + rot * qc.local_cov_m2 * rot.transpose();
-        s_cov.diagonal().array() += 0.01;
+        s_cov.diagonal().array() += config.correspondence_cov_diagonal_floor_m2;
         const double d_maha =
             geometry::mahalanobis_distance_2d(res_m, s_cov).value_or(0.0);
         const double color_pen = compute_color_evidence_dissimilarity(
             qc.color_evidence,
             qc.color,
             hlm.color_evidence,
-            hlm.color
+            hlm.color,
+            config
         );
 
         sum_sq_res += d_m * d_m;
         sum_maha += d_maha;
-        total_cost += d_m * d_m + 0.05 * d_maha + color_pen;
+        total_cost +=
+            d_m * d_m +
+            config.correspondence_mahalanobis_weight * d_maha +
+            color_pen;
 
         inlier_local_pts.push_back(qc.local_pos_m);
         min_y_m = std::min(min_y_m, qc.local_pos_m.y());
@@ -768,7 +779,8 @@ void score_pose_cluster(
 
     // Check against competing distinct hypotheses (e.g., periodic cone patterns along a straight or slalom).
     const double max_competing_cost =
-        std::max(0.02, best.total_cost) * config.ambiguous_cost_ratio_margin;
+        std::max(config.min_competing_candidate_cost, best.total_cost) *
+        config.ambiguous_cost_ratio_margin;
     for (size_t i = 1; i < candidates.size(); ++i) {
         LoopClosureCandidate& alt = candidates[i];
         if (!alt.has_cross_track_diversity ||
@@ -939,7 +951,8 @@ LoopClosureResult LoopCloser::evaluate(
                 dot_sum += dl.dot(dw);
                 spread_sq += dl.squaredNorm();
             }
-            if (spread_sq >= 2.0 && (cross_sum * cross_sum + dot_sum * dot_sum) > 1.0e-6) {
+            if (spread_sq >= this->config_.min_track_lock_kabsch_spread_m2 &&
+                (cross_sum * cross_sum + dot_sum * dot_sum) > 1.0e-6) {
                 const double kabsch_yaw = std::atan2(cross_sum, dot_sum);
                 const double dyaw =
                     std::remainder(kabsch_yaw - pred_yaw_rad, 2.0 * std::numbers::pi);
@@ -1115,7 +1128,8 @@ void LoopCloser::update_post_association(
     } else {
         const double step_m =
             utils::siValue(utils::distance(this->prev_pose_.translation, current_pose.translation));
-        if (std::isfinite(step_m) && step_m <= 5.0) {
+        if (std::isfinite(step_m) &&
+            step_m <= utils::siValue(this->config_.max_valid_odometry_step)) {
             this->total_arc_length_m_ += step_m;
             this->current_lap_arc_length_m_ += step_m;
         }
@@ -1128,7 +1142,8 @@ void LoopCloser::update_post_association(
         if (this->max_excursion_from_start_m_ >=
                 utils::siValue(this->config_.min_lap_excursion_distance) &&
             this->current_lap_arc_length_m_ >=
-                0.5 * utils::siValue(this->config_.min_lap_arc_length)) {
+                this->config_.start_departure_min_arc_fraction *
+                    utils::siValue(this->config_.min_lap_arc_length)) {
             this->departed_start_zone_ = true;
         }
     }

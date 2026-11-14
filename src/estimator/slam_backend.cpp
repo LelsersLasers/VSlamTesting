@@ -26,7 +26,8 @@ namespace {
 // while single-frame landmark-subset switching jitter and loop-closure gauge snaps are suppressed.
 void synchronize_optimized_trajectory_kinematics(
     std::vector<odometry::TrajectoryNode>& opt_trajectory,
-    const std::vector<odometry::TrajectoryNode>& raw_trajectory
+    const std::vector<odometry::TrajectoryNode>& raw_trajectory,
+    const SlamBackendConfig& config
 ) noexcept {
     const size_t n = std::min(opt_trajectory.size(), raw_trajectory.size());
     if (n < 2) {
@@ -41,8 +42,8 @@ void synchronize_optimized_trajectory_kinematics(
     };
     std::vector<StepVelocityCorrection> step_corrections(n);
 
-    constexpr double max_step_dv_mps = 3.5;
-    constexpr double max_step_dw_rads = 1.5;
+    const double max_step_dv_mps = utils::siValue(config.max_kinematic_sync_dv);
+    const double max_step_dw_rads = utils::siValue(config.max_kinematic_sync_dw);
 
     for (size_t k = 1; k < n; ++k) {
         const geometry::Pose2d opt_rel = geometry::Pose2d::between(
@@ -76,9 +77,9 @@ void synchronize_optimized_trajectory_kinematics(
         };
     }
 
-    constexpr size_t window_size = 6;
-    constexpr double huber_dv_mps = 0.60;
-    constexpr double huber_dw_rads = 0.25;
+    const size_t window_size = std::max<size_t>(1, config.kinematic_sync_window_frames);
+    const double huber_dv_mps = utils::siValue(config.kinematic_sync_huber_dv);
+    const double huber_dw_rads = utils::siValue(config.kinematic_sync_huber_dw);
 
     for (size_t k = 1; k < n; ++k) {
         if (!step_corrections[k].valid) {
@@ -598,7 +599,11 @@ SlamBackendResult SlamBackend::update(
         );
     }
 
-    synchronize_optimized_trajectory_kinematics(result.optimized_trajectory, trajectory);
+    synchronize_optimized_trajectory_kinematics(
+        result.optimized_trajectory,
+        trajectory,
+        this->config_
+    );
 
     result.current_pose = result.optimized_trajectory.back().world_from_vehicle;
     result.current_pose_covariance = result.optimized_trajectory.back().pose_covariance;

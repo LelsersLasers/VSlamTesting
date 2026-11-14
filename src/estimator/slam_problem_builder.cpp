@@ -267,9 +267,10 @@ private:
 
     const size_t open_window = std::max<size_t>(32, config.open_loop_sliding_pose_window);
     const size_t recent_start = (n > open_window) ? (n - open_window) : 0;
+    const size_t max_hist_kf = std::max<size_t>(1, config.max_historical_keyframes);
     const size_t stride = std::max<size_t>(
         config.historical_keyframe_stride,
-        recent_start / 90
+        recent_start / max_hist_kf
     );
 
     mask[0] = 1;
@@ -595,9 +596,13 @@ void add_landmark_cone_factors(
             (warm_start_state != nullptr) &&
             warm_start_state->contains(lm_var);
         if (anchored_by_fixed_history) {
+            const size_t effective_hist_obs = std::max<size_t>(
+                1,
+                std::min<size_t>(historical_obs_count, config.max_historical_obs_per_landmark)
+            );
             const double scaled_var_m2 =
                 (base_prior_sigma_m * base_prior_sigma_m) /
-                static_cast<double>(std::min<size_t>(historical_obs_count, 8));
+                static_cast<double>(effective_hist_obs);
             const Eigen::Matrix2d lm_prior_cov =
                 scaled_var_m2 * Eigen::Matrix2d::Identity();
             problem.graph.emplace_factor<slam::LandmarkPriorFactor>(

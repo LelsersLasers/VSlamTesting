@@ -74,6 +74,17 @@ struct LoopClosureConfig {
     utils::Length max_verified_rms_residual{utils::length(0.45)};
     utils::Length distinct_hypothesis_separation{utils::length(1.20)};
     double ambiguous_cost_ratio_margin{1.35};
+    double min_competing_candidate_cost{0.02};
+
+    // Correspondence cost weighting, color evidence penalties, and Kabsch conditioning.
+    double unknown_color_evidence_penalty{0.15};
+    double uninformative_color_mismatch_penalty{0.10};
+    double max_color_cosine_penalty{0.25};
+    double correspondence_cov_diagonal_floor_m2{0.01};
+    double correspondence_mahalanobis_weight{0.05};
+    double correspondence_max_color_cost_allowance{0.50};
+    double kabsch_min_point_variance_m2{0.02};
+    double min_track_lock_kabsch_spread_m2{2.0};
 
     // Lap completion verification parameters.
     uint64_t start_zone_max_frame{60};
@@ -84,6 +95,8 @@ struct LoopClosureConfig {
     utils::Length start_finish_gate_radius{utils::length(12.0)};
     utils::Angle max_start_heading_diff{utils::degAngle(35.0)};
     size_t min_lap_completion_landmarks{2};
+    utils::Length max_valid_odometry_step{utils::length(5.0)};
+    double start_departure_min_arc_fraction{0.5};
 };
 
 // Single verified correspondence linking a current-frame local cone track to an earlier-pass global landmark.
