@@ -152,6 +152,65 @@ void PosePriorFactor::evaluate(
     }
 }
 
+LandmarkPriorFactor::LandmarkPriorFactor(
+    SqrtInfoTag,
+    utils::VariableId landmark_id,
+    const utils::Position2d& prior_position,
+    const Eigen::Matrix2d& sqrt_info,
+    std::shared_ptr<const RobustLoss> loss
+) noexcept
+    : SizedFactor({landmark_id}, std::move(loss)),
+      prior_pos_(prior_position),
+      sqrt_info_(sqrt_info) {}
+
+LandmarkPriorFactor::LandmarkPriorFactor(
+    utils::VariableId landmark_id,
+    const utils::Position2d& prior_position,
+    const Eigen::Matrix2d& covariance,
+    std::shared_ptr<const RobustLoss> loss
+) noexcept
+    : LandmarkPriorFactor(
+          SqrtInfoTag{},
+          landmark_id,
+          prior_position,
+          sqrt_information_from_covariance_2d(covariance),
+          std::move(loss)
+      ) {}
+
+LandmarkPriorFactor LandmarkPriorFactor::from_information(
+    utils::VariableId landmark_id,
+    const utils::Position2d& prior_position,
+    const Eigen::Matrix2d& information,
+    std::shared_ptr<const RobustLoss> loss
+) noexcept {
+    return LandmarkPriorFactor(
+        SqrtInfoTag{},
+        landmark_id,
+        prior_position,
+        sqrt_information_from_information_2d(information),
+        std::move(loss)
+    );
+}
+
+void LandmarkPriorFactor::evaluate(
+    const State& state,
+    Eigen::VectorXd& residual,
+    JacobianBlocks* jacobians
+) const {
+    const auto& ids = this->var_ids();
+    const utils::Position2d& pos = state.landmark(ids[0]);
+    const Eigen::Vector2d dp_m =
+        utils::siValue(pos) - utils::siValue(this->prior_pos_);
+
+    residual = this->sqrt_info_ * dp_m;
+
+    if (jacobians != nullptr) {
+        jacobians->resize(1);
+        (*jacobians)[0].variable_id = ids[0];
+        (*jacobians)[0].matrix = this->sqrt_info_;
+    }
+}
+
 ConeObservationFactor::ConeObservationFactor(
     SqrtInfoTag,
     utils::VariableId pose_id,

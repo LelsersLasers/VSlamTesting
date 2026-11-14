@@ -236,6 +236,8 @@ void SlamBackend::reset() noexcept {
     this->warm_start_state_.clear();
     this->latest_result_ = SlamBackendResult{};
     this->has_active_closure_baseline_ = false;
+    this->closure_snapshot_finalized_ = false;
+    this->full_lap_closure_optimized_ = false;
     this->closure_trigger_frame_ = 0;
     this->last_closure_opt_frame_ = 0;
     this->pre_closure_trajectory_poses_.clear();
@@ -364,20 +366,23 @@ SlamBackendResult SlamBackend::update(
             }
         }
     } else if (this->has_active_closure_baseline_) {
-        if (loop_closure.closure_triggered_this_frame) {
+        if (loop_closure.closure_triggered_this_frame && cooldown_elapsed) {
             this->closure_trigger_frame_ = latest_frame;
+            this->closure_snapshot_finalized_ = false;
         }
-        while (this->pre_closure_trajectory_poses_.size() < trajectory.size()) {
-            const size_t k = this->pre_closure_trajectory_poses_.size();
-            const geometry::Pose2d next_open_pose =
-                this->pre_closure_trajectory_poses_.back().compose(
-                    trajectory[k].relative_motion
-                );
-            this->pre_closure_trajectory_poses_.push_back(next_open_pose);
-        }
-        for (const mapping::GlobalLandmark& lm : landmarks) {
-            if (lm.is_active() && !this->pre_closure_landmark_positions_.contains(lm.id)) {
-                this->pre_closure_landmark_positions_.emplace(lm.id, lm.position);
+        if (!this->closure_snapshot_finalized_) {
+            while (this->pre_closure_trajectory_poses_.size() < trajectory.size()) {
+                const size_t k = this->pre_closure_trajectory_poses_.size();
+                const geometry::Pose2d next_open_pose =
+                    this->pre_closure_trajectory_poses_.back().compose(
+                        trajectory[k].relative_motion
+                    );
+                this->pre_closure_trajectory_poses_.push_back(next_open_pose);
+            }
+            for (const mapping::GlobalLandmark& lm : landmarks) {
+                if (lm.is_active() && !this->pre_closure_landmark_positions_.contains(lm.id)) {
+                    this->pre_closure_landmark_positions_.emplace(lm.id, lm.position);
+                }
             }
         }
     }
@@ -418,7 +423,7 @@ SlamBackendResult SlamBackend::update(
             std::max(utils::x(this->latest_result_.trajectory_max), appended.world_from_vehicle.x()),
             std::max(utils::y(this->latest_result_.trajectory_max), appended.world_from_vehicle.y())
         );
-        if (this->has_active_closure_baseline_) {
+        if (this->has_active_closure_baseline_ && !this->closure_snapshot_finalized_) {
             this->latest_result_.closure_correction.before_trajectory_positions.push_back(
                 this->pre_closure_trajectory_poses_.back().translation
             );
@@ -434,10 +439,17 @@ SlamBackendResult SlamBackend::update(
         return this->latest_result_;
     }
 
+    SlamBackendConfig build_cfg = this->config_;
+    if (this->full_lap_closure_optimized_ &&
+        !loop_closure.closure_triggered_this_frame &&
+        !this->warm_start_state_.empty()) {
+        build_cfg.fix_historical_poses_outside_window = true;
+    }
+
     BuiltSlamProblem problem = build_slam_problem(
         trajectory,
         landmarks,
-        this->config_,
+        build_cfg,
         this->warm_start_state_.empty() ? nullptr : &this->warm_start_state_
     );
 
@@ -483,13 +495,16 @@ SlamBackendResult SlamBackend::update(
     SlamBackendResult result;
     result.optimized_trajectory.resize(trajectory.size());
     std::vector<size_t> active_indices;
-    active_indices.reserve(problem.pose_variable_count);
+    active_indices.reserve(trajectory.size());
 
     for (size_t k = 0; k < trajectory.size(); ++k) {
         odometry::TrajectoryNode opt_node = trajectory[k];
         const utils::VariableId pose_var = utils::pose_variable_id(opt_node.pose_id);
         if (pose_var.is_valid() && solved_state.contains(pose_var)) {
             opt_node.world_from_vehicle = solved_state.pose(pose_var);
+            active_indices.push_back(k);
+        } else if (pose_var.is_valid() && this->warm_start_state_.contains(pose_var)) {
+            opt_node.world_from_vehicle = this->warm_start_state_.pose(pose_var);
             active_indices.push_back(k);
         }
         if (k == 0) {
@@ -547,7 +562,26 @@ SlamBackendResult SlamBackend::update(
     }
 
     if (opt_summary.succeeded()) {
-        this->warm_start_state_ = solved_state;
+        if (this->warm_start_state_.empty() || !build_cfg.fix_historical_poses_outside_window) {
+            this->warm_start_state_ = solved_state;
+        } else {
+            for (const slam::State::VariableEntry& entry : solved_state.entries()) {
+                if (std::holds_alternative<slam::Pose2dBlock>(entry.storage)) {
+                    this->warm_start_state_.set_pose(
+                        entry.id,
+                        std::get<slam::Pose2dBlock>(entry.storage).value()
+                    );
+                } else if (std::holds_alternative<slam::Landmark2dBlock>(entry.storage)) {
+                    this->warm_start_state_.set_landmark(
+                        entry.id,
+                        std::get<slam::Landmark2dBlock>(entry.storage).value()
+                    );
+                }
+            }
+        }
+        if (loop_closure.is_verified() || loop_closure.diagnostics.lap_completed) {
+            this->full_lap_closure_optimized_ = true;
+        }
     }
 
     utils::Position2d min_pos = result.optimized_trajectory.front().world_from_vehicle.translation;
@@ -571,15 +605,23 @@ SlamBackendResult SlamBackend::update(
     result.trajectory_min = min_pos;
     result.trajectory_max = max_pos;
 
-    result.optimized_landmarks.reserve(problem.landmark_variable_count);
+    result.optimized_landmarks.reserve(landmarks.size());
     for (const mapping::GlobalLandmark& lm : landmarks) {
         const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
-        if (!lm.is_active() || !lm_var.is_valid() || !solved_state.contains(lm_var)) {
+        if (!lm.is_active() || !lm_var.is_valid()) {
+            continue;
+        }
+        utils::Position2d lm_pos = lm.position;
+        if (solved_state.contains(lm_var)) {
+            lm_pos = solved_state.landmark(lm_var);
+        } else if (this->warm_start_state_.contains(lm_var)) {
+            lm_pos = this->warm_start_state_.landmark(lm_var);
+        } else {
             continue;
         }
 
         Eigen::Matrix2d lm_cov_m2 = utils::siValue(lm.marginal_covariance);
-        if (marginals.has_value()) {
+        if (marginals.has_value() && solved_state.contains(lm_var)) {
             if (const std::optional<Eigen::Matrix2d> m_cov =
                     marginals->landmark_covariance(lm_var)) {
                 lm_cov_m2 = geometry::condition_covariance_2d(
@@ -593,28 +635,41 @@ SlamBackendResult SlamBackend::update(
         if (!lm.observation_history.empty()) {
             const utils::VariableId created_pose_var =
                 utils::pose_variable_id(lm.observation_history.front().pose_id);
-            if (created_pose_var.is_valid() && solved_state.contains(created_pose_var)) {
-                opt_created_yaw = solved_state.pose(created_pose_var).yaw;
+            if (created_pose_var.is_valid()) {
+                if (solved_state.contains(created_pose_var)) {
+                    opt_created_yaw = solved_state.pose(created_pose_var).yaw;
+                } else if (this->warm_start_state_.contains(created_pose_var)) {
+                    opt_created_yaw = this->warm_start_state_.pose(created_pose_var).yaw;
+                }
             }
         }
 
         result.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
             .id = lm.id,
-            .position = solved_state.landmark(lm_var),
+            .position = lm_pos,
             .marginal_covariance = utils::cov2d(lm_cov_m2),
             .optimized_created_yaw = opt_created_yaw
         });
     }
 
     if (this->has_active_closure_baseline_) {
-        result.closure_correction = build_closure_correction_snapshot(
-            this->closure_trigger_frame_,
-            this->pre_closure_trajectory_poses_,
-            this->pre_closure_landmark_positions_,
-            result.optimized_trajectory,
-            result.optimized_landmarks,
-            loop_closure
-        );
+        if (!this->closure_snapshot_finalized_) {
+            result.closure_correction = build_closure_correction_snapshot(
+                this->closure_trigger_frame_,
+                this->pre_closure_trajectory_poses_,
+                this->pre_closure_landmark_positions_,
+                result.optimized_trajectory,
+                result.optimized_landmarks,
+                loop_closure
+            );
+            if (loop_closure.is_verified() ||
+                latest_frame >=
+                    this->closure_trigger_frame_ + this->config_.closure_reopt_cooldown_frames) {
+                this->closure_snapshot_finalized_ = true;
+            }
+        } else {
+            result.closure_correction = this->latest_result_.closure_correction;
+        }
     }
 
     result.diagnostics = SlamOptimizationDiagnostics{

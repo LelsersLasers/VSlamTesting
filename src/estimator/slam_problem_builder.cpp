@@ -221,18 +221,36 @@ private:
 }
 
 // Selects which trajectory poses enter the active factor graph.
-// Poses inside the trailing `max_full_rate_pose_window` remain at 100% frame rate; older historical poses
-// are subsampled at `historical_keyframe_stride` while always retaining Pose 0 and each landmark's
-// first, closest-range, and last Pass-1 anchor poses so multi-view triangulation and loop closure are preserved.
+// - For trajectories up to `max_full_rate_pose_window`, all poses remain active at 100% rate.
+// - When `fix_historical_poses_outside_window` is true (steady-state closed-loop tracking after Lap 1 closure),
+//   only the trailing `closed_loop_sliding_pose_window` poses are active variables while older converged poses
+//   are held fixed.
+// - Otherwise (open-loop / initial full-lap closure beyond `max_full_rate_pose_window`), the trailing
+//   `open_loop_sliding_pose_window` poses remain at full rate and older historical poses are subsampled at
+//   `historical_keyframe_stride`, retaining extra poses only for landmarks with < 2 strided Pass-1 observations.
 [[nodiscard]] std::vector<uint8_t> select_active_pose_mask(
     const std::vector<odometry::TrajectoryNode>& trajectory,
     const std::vector<mapping::GlobalLandmark>& landmarks,
     const PoseIndexLookup& pose_lookup,
-    const SlamBackendConfig& config
+    const SlamBackendConfig& config,
+    const slam::State* warm_start_state
 ) {
     const size_t n = trajectory.size();
     std::vector<uint8_t> mask(n, 0);
     if (n == 0) {
+        return mask;
+    }
+
+    if (config.fix_historical_poses_outside_window &&
+        warm_start_state != nullptr &&
+        !warm_start_state->empty()) {
+        const size_t window = std::max<size_t>(16, config.closed_loop_sliding_pose_window);
+        const size_t recent_start = (n > window) ? (n - window) : 0;
+        for (size_t k = recent_start; k < n; ++k) {
+            if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+                mask[k] = 1;
+            }
+        }
         return mask;
     }
 
@@ -247,10 +265,11 @@ private:
         return mask;
     }
 
-    const size_t recent_start = n - config.max_full_rate_pose_window;
+    const size_t open_window = std::max<size_t>(32, config.open_loop_sliding_pose_window);
+    const size_t recent_start = (n > open_window) ? (n - open_window) : 0;
     const size_t stride = std::max<size_t>(
         config.historical_keyframe_stride,
-        recent_start / 180
+        recent_start / 90
     );
 
     mask[0] = 1;
@@ -265,7 +284,7 @@ private:
         }
     }
 
-    // Retain first, closest-range, and last Pass-1 observation poses for every active landmark.
+    // Ensure every active landmark has at least 2 Pass-1 observations on active poses for triangulation.
     for (const mapping::GlobalLandmark& lm : landmarks) {
         if (!lm.is_active() || lm.observation_history.empty()) {
             continue;
@@ -273,6 +292,7 @@ private:
         size_t first_idx = n;
         size_t last_pass1_idx = n;
         size_t min_range_idx = n;
+        size_t active_pass1_count = 0;
         double min_range_m = std::numeric_limits<double>::infinity();
         uint64_t prev_frame = lm.observation_history.front().frame_index;
 
@@ -297,28 +317,35 @@ private:
                 utils::siValue(rec.local_observation.covariance).trace();
             const double r =
                 utils::siValue(rec.local_observation.position).norm();
-            if (obs_var <= config.max_cone_factor_variance_m2 && r < min_range_m) {
-                min_range_m = r;
-                min_range_idx = k;
+            if (obs_var <= config.max_cone_factor_variance_m2) {
+                if (mask[k] != 0) {
+                    ++active_pass1_count;
+                }
+                if (r < min_range_m) {
+                    min_range_m = r;
+                    min_range_idx = k;
+                }
             }
         }
 
-        if (first_idx < n) {
-            mask[first_idx] = 1;
-        }
-        if (min_range_idx < n) {
-            mask[min_range_idx] = 1;
-        }
-        if (last_pass1_idx < n) {
-            mask[last_pass1_idx] = 1;
+        if (active_pass1_count < 2) {
+            if (first_idx < n) {
+                mask[first_idx] = 1;
+            }
+            if (min_range_idx < n) {
+                mask[min_range_idx] = 1;
+            }
+            if (last_pass1_idx < n) {
+                mask[last_pass1_idx] = 1;
+            }
         }
     }
 
     return mask;
 }
 
-// Collects unique in-graph pose observations passing `max_cone_factor_variance_m2`,
-// falling back to the single lowest-variance observation only if every observation exceeded the gate.
+// Collects unique in-graph pose observations passing `max_cone_factor_variance_m2` and counts
+// valid historical observations on fixed poses outside the active pose mask.
 void collect_valid_landmark_observations(
     const mapping::GlobalLandmark& lm,
     const PoseIndexLookup& pose_lookup,
@@ -327,10 +354,12 @@ void collect_valid_landmark_observations(
     uint32_t current_stamp,
     const SlamBackendConfig& config,
     std::vector<const mapping::LandmarkObservationRecord*>& valid_records,
-    std::vector<size_t>& valid_pose_indices
+    std::vector<size_t>& valid_pose_indices,
+    size_t& historical_obs_count
 ) {
     valid_records.clear();
     valid_pose_indices.clear();
+    historical_obs_count = 0;
 
     const mapping::LandmarkObservationRecord* min_var_fallback = nullptr;
     size_t min_var_pose_idx = 0;
@@ -342,13 +371,20 @@ void collect_valid_landmark_observations(
             continue;
         }
         const size_t pose_idx = *pose_idx_opt;
-        if (active_pose_mask[pose_idx] == 0 || pose_seen_stamp[pose_idx] == current_stamp) {
+        if (pose_seen_stamp[pose_idx] == current_stamp) {
             continue;
         }
         pose_seen_stamp[pose_idx] = current_stamp;
 
         const double obs_var_trace =
             utils::siValue(rec.local_observation.covariance).trace();
+        if (active_pose_mask[pose_idx] == 0) {
+            if (obs_var_trace <= config.max_cone_factor_variance_m2) {
+                ++historical_obs_count;
+            }
+            continue;
+        }
+
         if (obs_var_trace < min_var_trace) {
             min_var_trace = obs_var_trace;
             min_var_fallback = &rec;
@@ -359,7 +395,7 @@ void collect_valid_landmark_observations(
             valid_pose_indices.push_back(pose_idx);
         }
     }
-    if (valid_records.empty() && min_var_fallback != nullptr) {
+    if (valid_records.empty() && historical_obs_count == 0 && min_var_fallback != nullptr) {
         valid_records.push_back(min_var_fallback);
         valid_pose_indices.push_back(min_var_pose_idx);
     }
@@ -415,46 +451,71 @@ void collect_valid_landmark_observations(
 
 // Checks whether a later-pass observation's heading is compatible with Pass 1 at matching range.
 [[nodiscard]] bool is_reobservation_heading_compatible(
-    const std::vector<const mapping::LandmarkObservationRecord*>& valid_records,
-    size_t idx,
-    size_t pass1_end_index,
+    const mapping::GlobalLandmark& lm,
+    const mapping::LandmarkObservationRecord& rec,
     const slam::State& initial_state,
+    const slam::State* warm_start_state,
     const SlamBackendConfig& config
 ) {
-    const mapping::LandmarkObservationRecord* rec = valid_records[idx];
+    if (lm.observation_history.empty()) {
+        return true;
+    }
+
+    const uint64_t first_frame = lm.observation_history.front().frame_index;
+    uint64_t pass1_last_frame = first_frame;
+    for (size_t j = 1; j < lm.observation_history.size(); ++j) {
+        const uint64_t f_j = lm.observation_history[j].frame_index;
+        if (config.reobservation_min_frame_gap > 0 &&
+            f_j > pass1_last_frame &&
+            (f_j - pass1_last_frame) >= config.reobservation_min_frame_gap) {
+            break;
+        }
+        pass1_last_frame = f_j;
+    }
+
     const bool is_later_pass_obs =
-        (idx >= pass1_end_index) ||
-        (rec->frame_index >=
-         valid_records.front()->frame_index + config.min_inter_pass_yaw_gate_frames);
+        (rec.frame_index > pass1_last_frame) ||
+        (rec.frame_index >= first_frame + config.min_inter_pass_yaw_gate_frames);
     if (!is_later_pass_obs) {
         return true;
     }
 
-    const double obs_r = utils::siValue(rec->local_observation.position).norm();
+    const double obs_r = utils::siValue(rec.local_observation.position).norm();
     double best_dr = std::numeric_limits<double>::infinity();
-    size_t best_j = 0;
-    for (size_t j = 0; j < pass1_end_index; ++j) {
+    const mapping::LandmarkObservationRecord* best_pass1_rec = &lm.observation_history.front();
+    for (const mapping::LandmarkObservationRecord& p1_rec : lm.observation_history) {
+        if (p1_rec.frame_index > pass1_last_frame) {
+            break;
+        }
         const double r_j =
-            utils::siValue(valid_records[j]->local_observation.position).norm();
+            utils::siValue(p1_rec.local_observation.position).norm();
         const double dr = std::abs(r_j - obs_r);
         if (dr < best_dr) {
             best_dr = dr;
-            best_j = j;
+            best_pass1_rec = &p1_rec;
         }
     }
 
     const utils::VariableId ref_pose_var =
-        utils::pose_variable_id(valid_records[best_j]->pose_id);
+        utils::pose_variable_id(best_pass1_rec->pose_id);
     const utils::VariableId cur_pose_var =
-        utils::pose_variable_id(rec->pose_id);
-    const double state_ref_yaw = utils::siValue(initial_state.pose(ref_pose_var).yaw);
+        utils::pose_variable_id(rec.pose_id);
+
+    double state_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw);
+    if (ref_pose_var.is_valid() && initial_state.contains(ref_pose_var)) {
+        state_ref_yaw = utils::siValue(initial_state.pose(ref_pose_var).yaw);
+    } else if (warm_start_state != nullptr && ref_pose_var.is_valid() &&
+               warm_start_state->contains(ref_pose_var)) {
+        state_ref_yaw = utils::siValue(warm_start_state->pose(ref_pose_var).yaw);
+    }
+
     const double state_cur_yaw = utils::siValue(initial_state.pose(cur_pose_var).yaw);
     const double state_dyaw =
         std::abs(std::remainder(state_cur_yaw - state_ref_yaw, 2.0 * M_PI));
     double effective_dyaw = state_dyaw;
 
-    const double rec_ref_yaw = utils::siValue(valid_records[best_j]->vehicle_yaw);
-    const double rec_cur_yaw = utils::siValue(rec->vehicle_yaw);
+    const double rec_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw);
+    const double rec_cur_yaw = utils::siValue(rec.vehicle_yaw);
     if (std::abs(rec_ref_yaw) > 1.0e-9 || std::abs(rec_cur_yaw) > 1.0e-9) {
         const double rec_dyaw =
             std::abs(std::remainder(rec_cur_yaw - rec_ref_yaw, 2.0 * M_PI));
@@ -464,7 +525,7 @@ void collect_valid_landmark_observations(
     return effective_dyaw <= utils::siValue(config.max_reobservation_heading_diff);
 }
 
-// Adds active 2D landmark variables and ConeObservationFactors to `problem`.
+// Adds active 2D landmark variables, historical LandmarkPriorFactors, and ConeObservationFactors to `problem`.
 void add_landmark_cone_factors(
     const std::vector<mapping::GlobalLandmark>& landmarks,
     const PoseIndexLookup& pose_lookup,
@@ -486,6 +547,8 @@ void add_landmark_cone_factors(
 
     const bool use_physical_depth_discount = (config.depth_correlation_rho > 0.0);
     const double excess_margin_m = std::max(0.0, utils::siValue(config.excess_range_margin));
+    const double base_prior_sigma_m =
+        std::max(1.0e-3, utils::siValue(config.anchored_landmark_prior_sigma));
 
     std::vector<uint32_t> pose_seen_stamp(active_pose_mask.size(), 0);
     uint32_t current_stamp = 0;
@@ -501,6 +564,7 @@ void add_landmark_cone_factors(
         }
 
         ++current_stamp;
+        size_t historical_obs_count = 0;
         collect_valid_landmark_observations(
             lm,
             pose_lookup,
@@ -509,7 +573,8 @@ void add_landmark_cone_factors(
             current_stamp,
             config,
             valid_records,
-            valid_pose_indices
+            valid_pose_indices,
+            historical_obs_count
         );
         if (valid_records.empty()) {
             continue;
@@ -522,18 +587,42 @@ void add_landmark_cone_factors(
         problem.initial_state.set_landmark(lm_var, init_lm_pos);
         ++problem.landmark_variable_count;
 
+        const bool anchored_by_fixed_history =
+            config.fix_historical_poses_outside_window &&
+            (historical_obs_count > 0) &&
+            (warm_start_state != nullptr) &&
+            warm_start_state->contains(lm_var);
+        if (anchored_by_fixed_history) {
+            const double scaled_var_m2 =
+                (base_prior_sigma_m * base_prior_sigma_m) /
+                static_cast<double>(std::min<size_t>(historical_obs_count, 8));
+            const Eigen::Matrix2d lm_prior_cov =
+                scaled_var_m2 * Eigen::Matrix2d::Identity();
+            problem.graph.emplace_factor<slam::LandmarkPriorFactor>(
+                lm_var,
+                init_lm_pos,
+                lm_prior_cov
+            );
+            ++problem.prior_factor_count;
+        }
+
         const ObservationPassPartition partition =
             partition_observation_passes(valid_records, config);
-        const bool is_multiview = (valid_records.size() >= 2);
-        const bool is_multipass = (partition.num_passes >= 2);
+        const bool is_multiview = (valid_records.size() + historical_obs_count >= 2);
+        const bool is_multipass =
+            (partition.num_passes >= 2) ||
+            (anchored_by_fixed_history &&
+             !lm.observation_history.empty() &&
+             valid_records.back()->frame_index >=
+                 lm.observation_history.front().frame_index + config.reobservation_min_frame_gap);
 
         for (size_t idx = 0; idx < valid_records.size(); ++idx) {
             const mapping::LandmarkObservationRecord* rec = valid_records[idx];
             if (!is_reobservation_heading_compatible(
-                    valid_records,
-                    idx,
-                    partition.pass1_end_index,
+                    lm,
+                    *rec,
                     problem.initial_state,
+                    warm_start_state,
                     config
                 )) {
                 continue;
@@ -553,24 +642,31 @@ void add_landmark_cone_factors(
                     std::max(0.0, obs_r - (partition.pass_min_range_m[idx] + excess_margin_m));
                 const double span_inflate =
                     1.0 + config.excess_range_weight_quad_scale * excess_r * excess_r;
-                const double pass_weight = is_multipass
-                    ? (config.multi_pass_depth_discount_weight * span_inflate)
-                    : (config.single_pass_depth_discount_weight * span_inflate);
-                if (is_multipass) {
+                if (anchored_by_fixed_history) {
+                    const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
+                    obs_cov(0, 0) = span_inflate * iso_var;
+                    obs_cov(1, 1) = span_inflate * iso_var;
+                } else if (is_multipass) {
+                    const double pass_weight =
+                        config.multi_pass_depth_discount_weight * span_inflate;
                     const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
                     obs_cov(0, 0) = pass_weight * iso_var;
                     obs_cov(1, 1) = pass_weight * iso_var;
                 } else {
-                    obs_cov *= pass_weight;
+                    obs_cov *= (config.single_pass_depth_discount_weight * span_inflate);
                 }
             }
 
+            const std::shared_ptr<const slam::RobustLoss>& factor_loss =
+                (use_physical_depth_discount && is_multipass && !anchored_by_fixed_history)
+                    ? multipass_loss
+                    : cone_loss;
             problem.graph.emplace_factor<slam::ConeObservationFactor>(
                 pose_var,
                 lm_var,
                 rec->local_observation.position,
                 obs_cov,
-                (use_physical_depth_discount && is_multipass) ? multipass_loss : cone_loss
+                factor_loss
             );
             ++problem.cone_factor_count;
 
@@ -667,6 +763,9 @@ void add_trajectory_motion_factors(
         curr_node.relative_covariance.isZero(1.0e-12)) {
         return build_fallback_relative_covariance(config);
     }
+    const double max_yaw_var = config.fix_historical_poses_outside_window
+        ? std::max(config.differential_backbone_max_yaw_var_rad2, config.closed_loop_max_yaw_var_rad2)
+        : config.differential_backbone_max_yaw_var_rad2;
     Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
     rel_cov(0, 0) = std::max(
         config.differential_backbone_min_trans_var_m2,
@@ -679,7 +778,7 @@ void add_trajectory_motion_factors(
     rel_cov(2, 2) = std::clamp(
         curr_node.relative_covariance(2, 2),
         config.differential_backbone_min_yaw_var_rad2,
-        config.differential_backbone_max_yaw_var_rad2
+        max_yaw_var
     );
     return rel_cov;
 }
@@ -815,7 +914,7 @@ BuiltSlamProblem build_slam_problem(
 
     const PoseIndexLookup pose_lookup(trajectory);
     const std::vector<uint8_t> active_pose_mask =
-        select_active_pose_mask(trajectory, landmarks, pose_lookup, config);
+        select_active_pose_mask(trajectory, landmarks, pose_lookup, config, warm_start_state);
 
     std::vector<size_t> active_pose_indices;
     active_pose_indices.reserve(trajectory.size());
@@ -875,7 +974,7 @@ BuiltSlamProblem build_slam_problem(
     if (anchor_var.is_valid() && problem.initial_state.contains(anchor_var)) {
         problem.graph.emplace_factor<slam::PosePriorFactor>(
             anchor_var,
-            anchor_node.world_from_vehicle,
+            problem.initial_state.pose(anchor_var),
             prior_cov
         );
         problem.prior_factor_count = 1;

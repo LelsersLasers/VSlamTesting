@@ -86,6 +86,55 @@ private:
     Eigen::Matrix3d sqrt_info_{Eigen::Matrix3d::Identity()};
 };
 
+// Unary 2D landmark position prior factor anchoring a previously converged landmark:
+// $$ \mathbf{e}(\mathbf{l}) = L (\mathbf{l} - \bar{\mathbf{l}}) $$
+class LandmarkPriorFactor final : public SizedFactor<2, 1> {
+public:
+    using Factor::evaluate;
+
+    LandmarkPriorFactor(
+        utils::VariableId landmark_id,
+        const utils::Position2d& prior_position,
+        const Eigen::Matrix2d& covariance,
+        std::shared_ptr<const RobustLoss> loss = nullptr
+    ) noexcept;
+
+    [[nodiscard]] static LandmarkPriorFactor from_information(
+        utils::VariableId landmark_id,
+        const utils::Position2d& prior_position,
+        const Eigen::Matrix2d& information,
+        std::shared_ptr<const RobustLoss> loss = nullptr
+    ) noexcept;
+
+    void evaluate(
+        const State& state,
+        Eigen::VectorXd& residual,
+        JacobianBlocks* jacobians = nullptr
+    ) const override;
+
+    [[nodiscard]] const utils::Position2d& prior_position() const noexcept {
+        return this->prior_pos_;
+    }
+
+    [[nodiscard]] const Eigen::Matrix2d& sqrt_information() const noexcept {
+        return this->sqrt_info_;
+    }
+
+private:
+    struct SqrtInfoTag {};
+
+    LandmarkPriorFactor(
+        SqrtInfoTag,
+        utils::VariableId landmark_id,
+        const utils::Position2d& prior_position,
+        const Eigen::Matrix2d& sqrt_info,
+        std::shared_ptr<const RobustLoss> loss
+    ) noexcept;
+
+    utils::Position2d prior_pos_{utils::pos2d(0.0, 0.0)};
+    Eigen::Matrix2d sqrt_info_{Eigen::Matrix2d::Identity()};
+};
+
 // Binary SE(2)-pose-to-2D-landmark local cone observation factor:
 // $$ \mathbf{e}(T_i, \mathbf{l}_j) = L_{ij} \bigl(R(\psi_i)^\top (\mathbf{l}_j - \mathbf{t}_i) - \mathbf{z}_{ij}\bigr) $$
 class ConeObservationFactor final : public SizedFactor<2, 2> {

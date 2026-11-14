@@ -940,8 +940,32 @@ LoopClosureResult LoopCloser::evaluate(
         mean_loc /= static_cast<double>(active_mp_locks);
         mean_world /= static_cast<double>(active_mp_locks);
 
+        double aligned_yaw_rad = pred_yaw_rad;
+        if (active_mp_locks >= 2) {
+            double cross_sum = 0.0;
+            double dot_sum = 0.0;
+            double spread_sq = 0.0;
+            for (const VerifiedLandmarkCorrespondence& c : locked_corrs) {
+                const Eigen::Vector2d dl = utils::siValue(c.local_position) - mean_loc;
+                const Eigen::Vector2d dw = utils::siValue(c.world_landmark_position) - mean_world;
+                cross_sum += dl.x() * dw.y() - dl.y() * dw.x();
+                dot_sum += dl.dot(dw);
+                spread_sq += dl.squaredNorm();
+            }
+            if (spread_sq >= 2.0 && (cross_sum * cross_sum + dot_sum * dot_sum) > 1.0e-6) {
+                const double kabsch_yaw = std::atan2(cross_sum, dot_sum);
+                const double dyaw =
+                    std::remainder(kabsch_yaw - pred_yaw_rad, 2.0 * std::numbers::pi);
+                if (std::abs(dyaw) <= utils::siValue(this->config_.max_pose_yaw_correction)) {
+                    aligned_yaw_rad = kabsch_yaw;
+                    result.aligned_odometry.current_pose.yaw = utils::angle(aligned_yaw_rad);
+                    result.diagnostics.pose_yaw_correction = utils::angle(std::abs(dyaw));
+                }
+            }
+        }
+
         const Eigen::Matrix2d r_pred =
-            geometry::Pose2d{.yaw = utils::angle(pred_yaw_rad)}.rotation_matrix();
+            geometry::Pose2d{.yaw = utils::angle(aligned_yaw_rad)}.rotation_matrix();
         const Eigen::Vector2d aligned_t = mean_world - r_pred * mean_loc;
         const double shift_m = (aligned_t - pred_pos_m).norm();
         if (shift_m <= utils::siValue(this->config_.max_track_lock_translation_correction)) {
