@@ -73,6 +73,8 @@ struct SlamSnapshot {
     std::vector<UiLandmark> landmarks{};
     mapping::GlobalMapDiagnostics map_diagnostics{};
     estimator::SlamOptimizationDiagnostics slam_diagnostics{};
+    loop_closure::LoopClosureResult loop_closure{};
+    estimator::LoopClosureCorrectionSnapshot closure_correction{};
 };
 
 // Converts full TrajectoryNode records into lightweight UiTrajectoryNode entries for dashboard rendering.
@@ -252,7 +254,9 @@ struct SlamSnapshot {
         .current_world_cones = std::move(world_cones),
         .landmarks = std::move(ui_landmarks),
         .map_diagnostics = map_res.diagnostics,
-        .slam_diagnostics = slam_res.diagnostics
+        .slam_diagnostics = slam_res.diagnostics,
+        .loop_closure = map_res.loop_closure,
+        .closure_correction = slam_res.closure_correction
     };
 }
 

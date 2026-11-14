@@ -49,6 +49,12 @@ struct WorldViewportTransform {
     for (const utils::Position2d& raw_pt : snapshot.raw_odometry_positions) {
         expand_bounds(raw_pt);
     }
+    if (snapshot.closure_correction.has_correction) {
+        for (const utils::Position2d& pre_pt :
+             snapshot.closure_correction.before_trajectory_positions) {
+            expand_bounds(pre_pt);
+        }
+    }
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.is_active()) {
             expand_bounds(lm.position);
@@ -476,15 +482,19 @@ void draw_persistent_landmarks(
     }
 }
 
-// Draws a compact legend in the top-right corner of the global map canvas showing LandmarkStatus symbols and raw odometry reference.
+// Draws a compact legend in the top-right corner of the global map canvas showing LandmarkStatus symbols,
+// loop-closure overlays, and lap completion status.
 void draw_landmark_status_legend(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
-    const mapping::GlobalMapDiagnostics& diag
+    const SlamSnapshot& snapshot
 ) {
-    constexpr float box_w = 166.0f;
-    constexpr float box_h = 85.0f;
+    const mapping::GlobalMapDiagnostics& diag = snapshot.map_diagnostics;
+    const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
+
+    constexpr float box_w = 186.0f;
+    constexpr float box_h = 123.0f;
     const float x0 = canvas_max.x - box_w - 10.0f;
     const float y0 = canvas_min.y + 10.0f;
 
@@ -527,19 +537,126 @@ void draw_landmark_status_legend(
     const std::string rej_str = std::format("Rejected ({})", diag.rejected_landmarks);
     draw_list->AddText(ImVec2(text_x, y_rej - 7.0f), IM_COL32(215, 115, 115, 205), rej_str.c_str());
 
-    // Row 4: Raw Odometry Reference
+    // Row 4: Pre-Closure / Raw Odom Reference
     const float y_raw = y0 + 71.0f;
     draw_list->AddLine(
         ImVec2(marker_x - 6.0f, y_raw),
         ImVec2(marker_x + 6.0f, y_raw),
-        IM_COL32(150, 165, 190, 150),
-        1.5f
+        snapshot.closure_correction.has_correction
+            ? IM_COL32(255, 145, 95, 200)
+            : IM_COL32(150, 165, 190, 150),
+        1.8f
     );
     draw_list->AddText(
         ImVec2(text_x, y_raw - 7.0f),
-        IM_COL32(165, 178, 198, 210),
-        "Raw Odom Ref"
+        snapshot.closure_correction.has_correction
+            ? IM_COL32(255, 175, 130, 230)
+            : IM_COL32(165, 178, 198, 210),
+        snapshot.closure_correction.has_correction ? "Pre-Closure Ref" : "Raw Odom Ref"
     );
+
+    // Row 5: Loop Closure Correspondences
+    const float y_lc = y0 + 90.0f;
+    draw_list->AddCircle(ImVec2(marker_x, y_lc), 4.6f, IM_COL32(60, 255, 165, 235), 14, 1.6f);
+    const std::string lc_str = std::format(
+        "Closure ({}/{})",
+        lcdiag.active_inter_pass_matches,
+        lcdiag.total_closures_verified
+    );
+    draw_list->AddText(ImVec2(text_x, y_lc - 7.0f), IM_COL32(140, 255, 200, 235), lc_str.c_str());
+
+    // Row 6: Lap Completion Status
+    const float y_lap = y0 + 109.0f;
+    const ImU32 lap_col = lcdiag.lap_completed
+        ? IM_COL32(55, 255, 155, 245)
+        : IM_COL32(165, 185, 210, 215);
+    draw_list->AddCircleFilled(ImVec2(marker_x, y_lap), 3.8f, lap_col, 12);
+    const std::string lap_str = lcdiag.lap_completed
+        ? std::format("LAP #{} COMPLETE", lcdiag.completed_lap_count)
+        : std::format("Lap 1 ({:.0f}m)", utils::siValue(lcdiag.current_lap_distance));
+    draw_list->AddText(ImVec2(text_x, y_lap - 7.0f), lap_col, lap_str.c_str());
+}
+
+// Draws before/after map and trajectory correction overlays produced by loop-closure reoptimization.
+void draw_before_after_closure_correction(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const estimator::LoopClosureCorrectionSnapshot& correction
+) {
+    if (!correction.has_correction) {
+        return;
+    }
+
+    // 1. Pre-closure trajectory path (warm coral reference curve behind the optimized path).
+    if (correction.before_trajectory_positions.size() >= 2) {
+        const ImU32 before_col = IM_COL32(255, 140, 90, 125);
+        for (size_t i = 1; i < correction.before_trajectory_positions.size(); ++i) {
+            const ImVec2 p0 = viewport.to_screen(correction.before_trajectory_positions[i - 1]);
+            const ImVec2 p1 = viewport.to_screen(correction.before_trajectory_positions[i]);
+            draw_list->AddLine(p0, p1, before_col, 1.8f);
+        }
+    }
+
+    // 2. Landmark shift vectors from pre-closure position to post-closure optimized position.
+    constexpr double min_visible_shift_m = 0.05;
+    const ImU32 ghost_col = IM_COL32(255, 150, 100, 130);
+    const ImU32 arrow_col = IM_COL32(255, 175, 115, 175);
+    for (const estimator::LandmarkCorrectionVector& lmc : correction.landmark_corrections) {
+        const double shift_m =
+            (utils::siValue(lmc.after_position) - utils::siValue(lmc.before_position)).norm();
+        if (shift_m < min_visible_shift_m) {
+            continue;
+        }
+        const ImVec2 before_px = viewport.to_screen(lmc.before_position);
+        const ImVec2 after_px = viewport.to_screen(lmc.after_position);
+        draw_list->AddCircle(before_px, 3.4f, ghost_col, 12, 1.1f);
+        draw_list->AddLine(before_px, after_px, arrow_col, 1.3f);
+    }
+}
+
+// Draws evaluated loop-closure candidate poses (rejected vs accepted) and active Pass-1 landmark correspondence rays.
+void draw_loop_closure_candidates_and_correspondences(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const loop_closure::LoopClosureResult& lc,
+    const geometry::Pose2d& current_pose
+) {
+    // 1. Draw rejected candidate poses evaluated in the current frame.
+    for (const loop_closure::LoopClosureCandidate& cand : lc.candidates) {
+        if (cand.accepted) {
+            continue;
+        }
+        const ImVec2 cand_px = viewport.to_screen(cand.candidate_pose.translation);
+        const ImU32 cand_col =
+            (cand.status == loop_closure::LoopClosureStatus::RejectedAmbiguousPattern)
+                ? IM_COL32(245, 110, 200, 185)
+                : IM_COL32(235, 145, 95, 155);
+        draw_list->AddCircle(cand_px, 5.2f, cand_col, 12, 1.5f);
+
+        const double yaw_rad = utils::siValue(cand.candidate_pose.yaw);
+        const utils::Position2d heading_tip = utils::pos2d(
+            utils::siValue(cand.candidate_pose.x()) + 1.2 * std::cos(yaw_rad),
+            utils::siValue(cand.candidate_pose.y()) + 1.2 * std::sin(yaw_rad)
+        );
+        draw_list->AddLine(cand_px, viewport.to_screen(heading_tip), cand_col, 1.4f);
+    }
+
+    // 2. Draw accepted candidate pose marker and active verified Pass-1 landmark correspondences.
+    if (lc.accepted_candidate.has_value()) {
+        const ImVec2 acc_px =
+            viewport.to_screen(lc.accepted_candidate->candidate_pose.translation);
+        draw_list->AddCircle(acc_px, 8.5f, IM_COL32(55, 255, 155, 225), 18, 2.0f);
+    }
+
+    const ImVec2 vehicle_px = viewport.to_screen(current_pose.translation);
+    for (const loop_closure::VerifiedLandmarkCorrespondence& corr :
+         lc.active_correspondences) {
+        const ImVec2 lm_px = viewport.to_screen(corr.world_landmark_position);
+        const ImVec2 proj_px = viewport.to_screen(corr.projected_world_position);
+        draw_list->AddLine(vehicle_px, lm_px, IM_COL32(55, 255, 160, 145), 1.6f);
+        draw_list->AddLine(proj_px, lm_px, IM_COL32(110, 255, 195, 210), 1.8f);
+        draw_list->AddCircle(lm_px, 8.2f, IM_COL32(55, 255, 155, 235), 16, 1.8f);
+    }
 }
 
 // Draws the unoptimized dead-reckoned odometry trajectory as a faint reference line behind the SLAM-optimized path.
@@ -744,6 +861,28 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         utils::siValue(reg.rms_residual),
         snapshot.compute_ms
     );
+
+    const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
+    const estimator::LoopClosureCorrectionSnapshot& corr = snapshot.closure_correction;
+    const std::string lap_label = lcdiag.lap_completed
+        ? std::format(
+              "COMPLETE (Lap #{}, {:.1f}m)",
+              lcdiag.completed_lap_count,
+              utils::siValue(lcdiag.total_distance)
+          )
+        : std::format("In Progress ({:.1f}m)", utils::siValue(lcdiag.current_lap_distance));
+    ImGui::Text(
+        "Loop Closure: %s (%zu inliers, %zu cands, %zu verified) | Correction: %.2fm / %.1f deg (Map med/max %.2f/%.2fm) | Lap: %s",
+        loop_closure::loop_closure_status_to_label(snapshot.loop_closure.status),
+        lcdiag.active_inter_pass_matches,
+        lcdiag.distinct_candidates_count,
+        lcdiag.total_closures_verified,
+        utils::siValue(corr.pose_translation_correction),
+        utils::degValue(corr.pose_yaw_correction),
+        utils::siValue(corr.median_landmark_shift),
+        utils::siValue(corr.max_landmark_shift),
+        lap_label.c_str()
+    );
 }
 
 } // namespace
@@ -771,7 +910,7 @@ void draw_global_map_panel(
         );
         ImGui::Separator();
 
-        const float footer_height = 2.0f * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
+        const float footer_height = 3.0f * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 map_size(
             avail.x,
@@ -800,7 +939,18 @@ void draw_global_map_panel(
                 tf.viewport,
                 slam_snapshot.raw_odometry_positions
             );
+            draw_before_after_closure_correction(
+                draw_list,
+                tf.viewport,
+                slam_snapshot.closure_correction
+            );
             draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
+            draw_loop_closure_candidates_and_correspondences(
+                draw_list,
+                tf.viewport,
+                slam_snapshot.loop_closure,
+                slam_snapshot.odometry.current_pose
+            );
             draw_speed_colored_trajectory(
                 draw_list,
                 tf.viewport,
@@ -816,7 +966,7 @@ void draw_global_map_panel(
                 draw_list,
                 canvas_min,
                 canvas_max,
-                slam_snapshot.map_diagnostics
+                slam_snapshot
             );
             draw_speed_legend(draw_list, canvas_max);
 
