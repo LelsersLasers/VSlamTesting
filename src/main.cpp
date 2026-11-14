@@ -161,8 +161,11 @@ int main(int argc, char** argv) {
                 slam_backend.predict_odometry(raw_odom_res);
             mapping::GlobalMapResult map_res =
                 global_cone_map.update(tracking_res.tracks, predicted_odom_res);
-            estimator::SlamBackendResult slam_res =
-                slam_backend.update(monocular_odometry.trajectory(), map_res.landmarks);
+            estimator::SlamBackendResult slam_res = slam_backend.update(
+                monocular_odometry.trajectory(),
+                map_res.landmarks,
+                map_res.loop_closure
+            );
             if (slam_res.diagnostics.optimized_this_frame) {
                 global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
             }

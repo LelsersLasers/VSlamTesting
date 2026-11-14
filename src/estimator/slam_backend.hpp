@@ -2,16 +2,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include <Eigen/Core>
 
 #include "estimator/slam_problem_builder.hpp"
 #include "geometry/frames.hpp"
+#include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "slam/optimizer.hpp"
 #include "slam/state.hpp"
+#include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
 namespace estimator {
@@ -29,6 +32,26 @@ struct SlamOptimizationDiagnostics {
     double final_cost{0.0};
 };
 
+// Before/after world position of a persistent landmark around a loop-closure reoptimization.
+struct LandmarkCorrectionVector {
+    utils::LandmarkId id{};
+    utils::Position2d before_position{utils::pos2d(0.0, 0.0)};
+    utils::Position2d after_position{utils::pos2d(0.0, 0.0)};
+};
+
+// Snapshot of trajectory and landmark adjustments produced by loop-closure reoptimization.
+struct LoopClosureCorrectionSnapshot {
+    bool has_correction{false};
+    uint64_t closure_frame_index{0};
+    utils::Length pose_translation_correction{utils::length(0.0)};
+    utils::Angle pose_yaw_correction{utils::angle(0.0)};
+    utils::Length median_landmark_shift{utils::length(0.0)};
+    utils::Length max_landmark_shift{utils::length(0.0)};
+    std::vector<utils::Position2d> before_trajectory_positions{};
+    std::vector<utils::Position2d> after_trajectory_positions{};
+    std::vector<LandmarkCorrectionVector> landmark_corrections{};
+};
+
 // Jointly optimized trajectory, landmark estimates, marginal covariances, and solver telemetry.
 struct SlamBackendResult {
     std::vector<odometry::TrajectoryNode> optimized_trajectory{};
@@ -38,6 +61,7 @@ struct SlamBackendResult {
     utils::Position2d trajectory_min{utils::pos2d(0.0, 0.0)};
     utils::Position2d trajectory_max{utils::pos2d(0.0, 0.0)};
     SlamOptimizationDiagnostics diagnostics{};
+    LoopClosureCorrectionSnapshot closure_correction{};
 };
 
 // Single owner of mutable factor-graph state coordinating warm-started joint pose + landmark optimization.
@@ -62,7 +86,8 @@ public:
     // Updates the factor graph from the trajectory and global map, optimizes poses + landmarks, and extracts marginals.
     [[nodiscard]] SlamBackendResult update(
         const std::vector<odometry::TrajectoryNode>& trajectory,
-        const std::vector<mapping::GlobalLandmark>& landmarks
+        const std::vector<mapping::GlobalLandmark>& landmarks,
+        const loop_closure::LoopClosureResult& loop_closure = {}
     );
 
     [[nodiscard]] const slam::State& warm_start_state() const noexcept {
@@ -73,6 +98,11 @@ private:
     SlamBackendConfig config_{};
     slam::State warm_start_state_{};
     SlamBackendResult latest_result_{};
+
+    bool has_active_closure_baseline_{false};
+    uint64_t closure_trigger_frame_{0};
+    std::vector<geometry::Pose2d> pre_closure_trajectory_poses_{};
+    std::unordered_map<utils::LandmarkId, utils::Position2d> pre_closure_landmark_positions_{};
 };
 
 } // namespace estimator

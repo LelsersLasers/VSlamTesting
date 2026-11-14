@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -129,6 +130,103 @@ void synchronize_optimized_trajectory_kinematics(
     }
 }
 
+// Detects whether any active landmark observed in `latest_frame` bridges an inter-pass gap.
+[[nodiscard]] bool has_long_term_landmark_reobservation(
+    const std::vector<mapping::GlobalLandmark>& landmarks,
+    uint64_t latest_frame,
+    uint64_t min_frame_gap
+) noexcept {
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (!lm.is_active() ||
+            lm.last_observed_frame != latest_frame ||
+            lm.observation_history.size() < 2) {
+            continue;
+        }
+        const size_t n = lm.observation_history.size();
+        const uint64_t prev_obs_frame = lm.observation_history[n - 2].frame_index;
+        const uint64_t curr_obs_frame = lm.observation_history[n - 1].frame_index;
+        if (curr_obs_frame > prev_obs_frame + min_frame_gap) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Builds a LoopClosureCorrectionSnapshot comparing the pre-closure baseline against the optimized result.
+[[nodiscard]] LoopClosureCorrectionSnapshot build_closure_correction_snapshot(
+    uint64_t closure_frame_index,
+    const std::vector<geometry::Pose2d>& pre_closure_poses,
+    const std::unordered_map<utils::LandmarkId, utils::Position2d>& pre_closure_landmarks,
+    const std::vector<odometry::TrajectoryNode>& optimized_trajectory,
+    const std::vector<mapping::OptimizedLandmarkEstimate>& optimized_landmarks,
+    const loop_closure::LoopClosureResult& loop_closure
+) {
+    LoopClosureCorrectionSnapshot snap;
+    if (pre_closure_poses.empty() || optimized_trajectory.empty()) {
+        return snap;
+    }
+
+    snap.has_correction = true;
+    snap.closure_frame_index = closure_frame_index;
+
+    snap.before_trajectory_positions.reserve(pre_closure_poses.size());
+    for (const geometry::Pose2d& pose : pre_closure_poses) {
+        snap.before_trajectory_positions.push_back(pose.translation);
+    }
+
+    snap.after_trajectory_positions.reserve(optimized_trajectory.size());
+    for (const odometry::TrajectoryNode& node : optimized_trajectory) {
+        snap.after_trajectory_positions.push_back(node.world_from_vehicle.translation);
+    }
+
+    const geometry::Pose2d& before_tail = pre_closure_poses.back();
+    const geometry::Pose2d& after_tail = optimized_trajectory.back().world_from_vehicle;
+    const utils::Length graph_trans_shift = utils::length(
+        (utils::siValue(after_tail.translation) - utils::siValue(before_tail.translation)).norm()
+    );
+    const utils::Angle graph_yaw_shift = utils::angle(
+        std::abs(utils::siValue(geometry::wrap_angle(after_tail.yaw - before_tail.yaw)))
+    );
+
+    snap.pose_translation_correction = loop_closure.is_verified()
+        ? std::max(graph_trans_shift, loop_closure.diagnostics.pose_translation_correction)
+        : graph_trans_shift;
+    snap.pose_yaw_correction = loop_closure.is_verified()
+        ? std::max(graph_yaw_shift, loop_closure.diagnostics.pose_yaw_correction)
+        : graph_yaw_shift;
+
+    std::vector<double> landmark_shifts_m;
+    landmark_shifts_m.reserve(optimized_landmarks.size());
+    snap.landmark_corrections.reserve(optimized_landmarks.size());
+
+    for (const mapping::OptimizedLandmarkEstimate& est : optimized_landmarks) {
+        const auto it = pre_closure_landmarks.find(est.id);
+        if (it == pre_closure_landmarks.end()) {
+            continue;
+        }
+        const double shift_m =
+            (utils::siValue(est.position) - utils::siValue(it->second)).norm();
+        landmark_shifts_m.push_back(shift_m);
+        snap.landmark_corrections.push_back(LandmarkCorrectionVector{
+            .id = est.id,
+            .before_position = it->second,
+            .after_position = est.position
+        });
+    }
+
+    if (!landmark_shifts_m.empty()) {
+        std::ranges::sort(landmark_shifts_m);
+        snap.max_landmark_shift = utils::length(landmark_shifts_m.back());
+        const size_t mid = landmark_shifts_m.size() / 2;
+        const double median_m = (landmark_shifts_m.size() % 2 == 1)
+            ? landmark_shifts_m[mid]
+            : 0.5 * (landmark_shifts_m[mid - 1] + landmark_shifts_m[mid]);
+        snap.median_landmark_shift = utils::length(median_m);
+    }
+
+    return snap;
+}
+
 } // namespace
 
 SlamBackend::SlamBackend(const SlamBackendConfig& config)
@@ -137,6 +235,10 @@ SlamBackend::SlamBackend(const SlamBackendConfig& config)
 void SlamBackend::reset() noexcept {
     this->warm_start_state_.clear();
     this->latest_result_ = SlamBackendResult{};
+    this->has_active_closure_baseline_ = false;
+    this->closure_trigger_frame_ = 0;
+    this->pre_closure_trajectory_poses_.clear();
+    this->pre_closure_landmark_positions_.clear();
 }
 
 geometry::Pose2d SlamBackend::predict_world_pose(
@@ -181,7 +283,8 @@ odometry::OdometryResult SlamBackend::predict_odometry(
 
 SlamBackendResult SlamBackend::update(
     const std::vector<odometry::TrajectoryNode>& trajectory,
-    const std::vector<mapping::GlobalLandmark>& landmarks
+    const std::vector<mapping::GlobalLandmark>& landmarks,
+    const loop_closure::LoopClosureResult& loop_closure
 ) {
     if (trajectory.empty()) {
         this->reset();
@@ -190,26 +293,85 @@ SlamBackendResult SlamBackend::update(
 
     const uint64_t latest_frame = trajectory.back().frame_index;
     const uint64_t cadence = std::max<uint64_t>(1, this->config_.optimize_every_n_frames);
-    bool reobserved_long_term_landmark = false;
-    for (const mapping::GlobalLandmark& lm : landmarks) {
-        if (!lm.is_active() ||
-            lm.last_observed_frame != latest_frame ||
-            lm.observation_history.size() < 2) {
-            continue;
+    const bool reobserved_long_term_landmark = has_long_term_landmark_reobservation(
+        landmarks,
+        latest_frame,
+        this->config_.reobservation_min_frame_gap
+    );
+    const bool is_closure_event =
+        reobserved_long_term_landmark ||
+        loop_closure.closure_triggered_this_frame ||
+        loop_closure.is_verified();
+
+    // Capture or extend the pre-closure trajectory and landmark baseline when loop closure activates.
+    if (is_closure_event && !this->has_active_closure_baseline_) {
+        this->has_active_closure_baseline_ = true;
+        this->closure_trigger_frame_ = latest_frame;
+        this->pre_closure_trajectory_poses_.clear();
+        this->pre_closure_trajectory_poses_.reserve(trajectory.size());
+
+        if (!this->latest_result_.optimized_trajectory.empty() &&
+            this->latest_result_.optimized_trajectory.size() <= trajectory.size()) {
+            for (const odometry::TrajectoryNode& opt_node :
+                 this->latest_result_.optimized_trajectory) {
+                this->pre_closure_trajectory_poses_.push_back(opt_node.world_from_vehicle);
+            }
+            for (size_t k = this->pre_closure_trajectory_poses_.size();
+                 k < trajectory.size();
+                 ++k) {
+                const geometry::Pose2d next_open_pose =
+                    this->pre_closure_trajectory_poses_.back().compose(
+                        trajectory[k].relative_motion
+                    );
+                this->pre_closure_trajectory_poses_.push_back(next_open_pose);
+            }
+        } else {
+            for (const odometry::TrajectoryNode& raw_node : trajectory) {
+                this->pre_closure_trajectory_poses_.push_back(raw_node.world_from_vehicle);
+            }
         }
-        const size_t n = lm.observation_history.size();
-        const uint64_t prev_obs_frame = lm.observation_history[n - 2].frame_index;
-        const uint64_t curr_obs_frame = lm.observation_history[n - 1].frame_index;
-        if (curr_obs_frame > prev_obs_frame + this->config_.reobservation_min_frame_gap) {
-            reobserved_long_term_landmark = true;
-            break;
+
+        this->pre_closure_landmark_positions_.clear();
+        this->pre_closure_landmark_positions_.reserve(landmarks.size());
+        for (const mapping::GlobalLandmark& lm : landmarks) {
+            if (!lm.is_active()) {
+                continue;
+            }
+            const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+            if (!this->warm_start_state_.empty() &&
+                lm_var.is_valid() &&
+                this->warm_start_state_.contains(lm_var)) {
+                this->pre_closure_landmark_positions_.emplace(
+                    lm.id,
+                    this->warm_start_state_.landmark(lm_var)
+                );
+            } else {
+                this->pre_closure_landmark_positions_.emplace(lm.id, lm.position);
+            }
+        }
+    } else if (this->has_active_closure_baseline_) {
+        if (loop_closure.closure_triggered_this_frame) {
+            this->closure_trigger_frame_ = latest_frame;
+        }
+        while (this->pre_closure_trajectory_poses_.size() < trajectory.size()) {
+            const size_t k = this->pre_closure_trajectory_poses_.size();
+            const geometry::Pose2d next_open_pose =
+                this->pre_closure_trajectory_poses_.back().compose(
+                    trajectory[k].relative_motion
+                );
+            this->pre_closure_trajectory_poses_.push_back(next_open_pose);
+        }
+        for (const mapping::GlobalLandmark& lm : landmarks) {
+            if (lm.is_active() && !this->pre_closure_landmark_positions_.contains(lm.id)) {
+                this->pre_closure_landmark_positions_.emplace(lm.id, lm.position);
+            }
         }
     }
 
     const bool should_optimize =
         this->latest_result_.optimized_trajectory.empty() ||
         trajectory.size() <= 2 ||
-        reobserved_long_term_landmark ||
+        is_closure_event ||
         (latest_frame % cadence == 0);
 
     if (!should_optimize &&
@@ -242,6 +404,14 @@ SlamBackendResult SlamBackend::update(
             std::max(utils::x(this->latest_result_.trajectory_max), appended.world_from_vehicle.x()),
             std::max(utils::y(this->latest_result_.trajectory_max), appended.world_from_vehicle.y())
         );
+        if (this->has_active_closure_baseline_) {
+            this->latest_result_.closure_correction.before_trajectory_positions.push_back(
+                this->pre_closure_trajectory_poses_.back().translation
+            );
+            this->latest_result_.closure_correction.after_trajectory_positions.push_back(
+                appended.world_from_vehicle.translation
+            );
+        }
         this->latest_result_.diagnostics.optimized_this_frame = false;
         this->latest_result_.diagnostics.pose_variables =
             this->latest_result_.optimized_trajectory.size();
@@ -257,12 +427,20 @@ SlamBackendResult SlamBackend::update(
         this->warm_start_state_.empty() ? nullptr : &this->warm_start_state_
     );
 
+    slam::OptimizerConfig solver_config = this->config_.optimizer;
+    if (is_closure_event) {
+        solver_config.max_iterations = std::max(
+            solver_config.max_iterations,
+            this->config_.loop_closure_max_iterations
+        );
+    }
+
     slam::State solved_state = std::move(problem.initial_state);
     slam::LinearizedSystem final_sys;
     const slam::OptimizationSummary opt_summary = slam::optimize(
         problem.graph,
         solved_state,
-        this->config_.optimizer,
+        solver_config,
         &final_sys
     );
 
@@ -372,6 +550,17 @@ SlamBackendResult SlamBackend::update(
             .marginal_covariance = utils::cov2d(lm_cov_m2),
             .optimized_created_yaw = opt_created_yaw
         });
+    }
+
+    if (this->has_active_closure_baseline_) {
+        result.closure_correction = build_closure_correction_snapshot(
+            this->closure_trigger_frame_,
+            this->pre_closure_trajectory_poses_,
+            this->pre_closure_landmark_positions_,
+            result.optimized_trajectory,
+            result.optimized_landmarks,
+            loop_closure
+        );
     }
 
     result.diagnostics = SlamOptimizationDiagnostics{

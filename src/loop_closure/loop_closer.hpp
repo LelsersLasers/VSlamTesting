@@ -162,6 +162,11 @@ struct LoopClosureResult {
     std::vector<VerifiedLandmarkCorrespondence> active_correspondences{};
 
     LoopClosureDiagnostics diagnostics{};
+
+    [[nodiscard]] constexpr bool is_verified() const noexcept {
+        return this->status == LoopClosureStatus::Verified ||
+               this->status == LoopClosureStatus::TrackingClosedLoop;
+    }
 };
 
 // Finds the Pass-1 vehicle heading recorded when a landmark was observed at the closest local range to obs_range_m.
