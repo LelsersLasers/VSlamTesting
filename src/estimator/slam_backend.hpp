@@ -101,6 +101,7 @@ private:
 
     bool has_active_closure_baseline_{false};
     uint64_t closure_trigger_frame_{0};
+    uint64_t last_closure_opt_frame_{0};
     std::vector<geometry::Pose2d> pre_closure_trajectory_poses_{};
     std::unordered_map<utils::LandmarkId, utils::Position2d> pre_closure_landmark_positions_{};
 };

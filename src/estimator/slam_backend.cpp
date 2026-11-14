@@ -237,6 +237,7 @@ void SlamBackend::reset() noexcept {
     this->latest_result_ = SlamBackendResult{};
     this->has_active_closure_baseline_ = false;
     this->closure_trigger_frame_ = 0;
+    this->last_closure_opt_frame_ = 0;
     this->pre_closure_trajectory_poses_.clear();
     this->pre_closure_landmark_positions_.clear();
 }
@@ -298,13 +299,26 @@ SlamBackendResult SlamBackend::update(
         latest_frame,
         this->config_.reobservation_min_frame_gap
     );
-    const bool is_closure_event =
-        reobserved_long_term_landmark ||
+    const bool cooldown_elapsed =
+        (this->last_closure_opt_frame_ == 0) ||
+        (latest_frame >=
+         this->last_closure_opt_frame_ + this->config_.closure_reopt_cooldown_frames);
+
+    // Only treat discrete closure transitions (or long-term landmark reobservations outside steady-state
+    // closed-loop tracking) as emergency out-of-cadence optimization triggers. Once in TrackingClosedLoop,
+    // new Pass-1 cone reobservations along Lap 2+ are optimized smoothly on the regular cadence.
+    const bool is_discrete_closure_event =
         loop_closure.closure_triggered_this_frame ||
+        (reobserved_long_term_landmark &&
+         loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop &&
+         cooldown_elapsed);
+    const bool has_closure_activity =
+        is_discrete_closure_event ||
+        reobserved_long_term_landmark ||
         loop_closure.is_verified();
 
     // Capture or extend the pre-closure trajectory and landmark baseline when loop closure activates.
-    if (is_closure_event && !this->has_active_closure_baseline_) {
+    if (has_closure_activity && !this->has_active_closure_baseline_) {
         this->has_active_closure_baseline_ = true;
         this->closure_trigger_frame_ = latest_frame;
         this->pre_closure_trajectory_poses_.clear();
@@ -371,7 +385,7 @@ SlamBackendResult SlamBackend::update(
     const bool should_optimize =
         this->latest_result_.optimized_trajectory.empty() ||
         trajectory.size() <= 2 ||
-        is_closure_event ||
+        is_discrete_closure_event ||
         (latest_frame % cadence == 0);
 
     if (!should_optimize &&
@@ -428,7 +442,8 @@ SlamBackendResult SlamBackend::update(
     );
 
     slam::OptimizerConfig solver_config = this->config_.optimizer;
-    if (is_closure_event) {
+    if (is_discrete_closure_event) {
+        this->last_closure_opt_frame_ = latest_frame;
         solver_config.max_iterations = std::max(
             solver_config.max_iterations,
             this->config_.loop_closure_max_iterations
@@ -465,20 +480,17 @@ SlamBackendResult SlamBackend::update(
             marginal_targets
         );
 
-    if (opt_summary.succeeded()) {
-        this->warm_start_state_ = solved_state;
-    }
-
     SlamBackendResult result;
-    result.optimized_trajectory.reserve(trajectory.size());
-    utils::Position2d min_pos = trajectory.front().world_from_vehicle.translation;
-    utils::Position2d max_pos = min_pos;
+    result.optimized_trajectory.resize(trajectory.size());
+    std::vector<size_t> active_indices;
+    active_indices.reserve(problem.pose_variable_count);
 
     for (size_t k = 0; k < trajectory.size(); ++k) {
         odometry::TrajectoryNode opt_node = trajectory[k];
         const utils::VariableId pose_var = utils::pose_variable_id(opt_node.pose_id);
         if (pose_var.is_valid() && solved_state.contains(pose_var)) {
             opt_node.world_from_vehicle = solved_state.pose(pose_var);
+            active_indices.push_back(k);
         }
         if (k == 0) {
             opt_node.pose_covariance = Eigen::Matrix3d::Zero();
@@ -492,22 +504,64 @@ SlamBackendResult SlamBackend::update(
                     this->latest_result_.optimized_trajectory[k].pose_covariance;
             }
         }
+        result.optimized_trajectory[k] = std::move(opt_node);
+    }
 
-        if (k == 0) {
-            min_pos = opt_node.world_from_vehicle.translation;
-            max_pos = opt_node.world_from_vehicle.translation;
-        } else {
-            min_pos = utils::vector2(
-                std::min(utils::x(min_pos), opt_node.world_from_vehicle.x()),
-                std::min(utils::y(min_pos), opt_node.world_from_vehicle.y())
-            );
-            max_pos = utils::vector2(
-                std::max(utils::x(max_pos), opt_node.world_from_vehicle.x()),
-                std::max(utils::y(max_pos), opt_node.world_from_vehicle.y())
-            );
+    // Smoothly interpolate any intermediate historical poses between strided active keyframes.
+    for (size_t m = 1; m < active_indices.size(); ++m) {
+        const size_t k_prev = active_indices[m - 1];
+        const size_t k_curr = active_indices[m];
+        if (k_curr <= k_prev + 1) {
+            continue;
         }
+        geometry::Pose2d chain_pose = result.optimized_trajectory[k_prev].world_from_vehicle;
+        for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+            chain_pose = chain_pose.compose(trajectory[j].relative_motion);
+            if (j < k_curr) {
+                result.optimized_trajectory[j].world_from_vehicle = chain_pose;
+            }
+        }
+        const geometry::Pose2d& target_end =
+            result.optimized_trajectory[k_curr].world_from_vehicle;
+        const Eigen::Vector2d dt_err_m =
+            utils::siValue(target_end.translation) - utils::siValue(chain_pose.translation);
+        const double dyaw_err_rad =
+            utils::siValue(geometry::wrap_angle(target_end.yaw - chain_pose.yaw));
+        const double inv_span = 1.0 / static_cast<double>(k_curr - k_prev);
 
-        result.optimized_trajectory.push_back(std::move(opt_node));
+        for (size_t j = k_prev + 1; j < k_curr; ++j) {
+            const double alpha = static_cast<double>(j - k_prev) * inv_span;
+            geometry::Pose2d& interp_pose = result.optimized_trajectory[j].world_from_vehicle;
+            interp_pose.translation = utils::pos2d(
+                utils::siValue(interp_pose.translation) + alpha * dt_err_m
+            );
+            interp_pose.yaw = geometry::wrap_angle(
+                interp_pose.yaw + utils::angle(alpha * dyaw_err_rad)
+            );
+            const utils::VariableId interp_var =
+                utils::pose_variable_id(result.optimized_trajectory[j].pose_id);
+            if (interp_var.is_valid()) {
+                solved_state.set_pose(interp_var, interp_pose);
+            }
+        }
+    }
+
+    if (opt_summary.succeeded()) {
+        this->warm_start_state_ = solved_state;
+    }
+
+    utils::Position2d min_pos = result.optimized_trajectory.front().world_from_vehicle.translation;
+    utils::Position2d max_pos = min_pos;
+    for (size_t k = 1; k < result.optimized_trajectory.size(); ++k) {
+        const geometry::Pose2d& p = result.optimized_trajectory[k].world_from_vehicle;
+        min_pos = utils::vector2(
+            std::min(utils::x(min_pos), p.x()),
+            std::min(utils::y(min_pos), p.y())
+        );
+        max_pos = utils::vector2(
+            std::max(utils::x(max_pos), p.x()),
+            std::max(utils::y(max_pos), p.y())
+        );
     }
 
     synchronize_optimized_trajectory_kinematics(result.optimized_trajectory, trajectory);

@@ -32,7 +32,12 @@ struct SlamBackendConfig {
     };
     uint64_t optimize_every_n_frames{3};
     uint64_t reobservation_min_frame_gap{90};
+    uint64_t closure_reopt_cooldown_frames{24};
     uint32_t loop_closure_max_iterations{20};
+
+    // Sliding full-rate pose window and historical keyframe striding to bound multi-lap graph complexity.
+    size_t max_full_rate_pose_window{360};
+    size_t historical_keyframe_stride{4};
 
     size_t min_shared_multiview_landmarks{2};
     utils::Length min_multiview_spatial_spread{utils::length(0.60)};

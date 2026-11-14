@@ -2,10 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
-#include <unordered_map>
-#include <unordered_set>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
@@ -20,8 +21,10 @@ namespace estimator {
 namespace {
 
 // Per-pose summary of constraining multi-view landmarks (landmarks observed by >= 2 poses in the graph).
+// Because landmarks are iterated once in outer order and observations are deduplicated per pose,
+// `landmark_ids` is naturally sorted in ascending order of insertion without needing a hash set.
 struct PoseMultiviewSummary {
-    std::unordered_set<utils::LandmarkId> landmark_ids{};
+    std::vector<utils::LandmarkId> landmark_ids{};
     std::vector<Eigen::Vector2d> local_positions_m{};
 };
 
@@ -33,15 +36,83 @@ struct ObservationPassPartition {
     size_t pass1_end_index = 0;
 };
 
-// Counts landmarks present in both pose summaries.
+// Fast O(1) / O(log N) lookup from PoseId to trajectory index avoiding std::unordered_map allocations.
+class PoseIndexLookup {
+public:
+    explicit PoseIndexLookup(const std::vector<odometry::TrajectoryNode>& trajectory) {
+        uint64_t max_id = 0;
+        for (const odometry::TrajectoryNode& node : trajectory) {
+            if (node.pose_id.is_valid()) {
+                max_id = std::max(max_id, node.pose_id.value);
+            }
+        }
+        if (max_id > 0 && max_id <= trajectory.size() * 4 + 16) {
+            this->direct_lut_.assign(static_cast<size_t>(max_id + 1), INVALID_INDEX);
+            for (size_t k = 0; k < trajectory.size(); ++k) {
+                const utils::PoseId pid = trajectory[k].pose_id;
+                if (pid.is_valid()) {
+                    this->direct_lut_[static_cast<size_t>(pid.value)] = k;
+                }
+            }
+        } else {
+            this->sorted_pairs_.reserve(trajectory.size());
+            for (size_t k = 0; k < trajectory.size(); ++k) {
+                if (trajectory[k].pose_id.is_valid()) {
+                    this->sorted_pairs_.emplace_back(trajectory[k].pose_id, k);
+                }
+            }
+            std::ranges::sort(this->sorted_pairs_, {}, & std::pair<utils::PoseId, size_t>::first);
+        }
+    }
+
+    [[nodiscard]] std::optional<size_t> find(utils::PoseId id) const noexcept {
+        if (!id.is_valid()) {
+            return std::nullopt;
+        }
+        if (!this->direct_lut_.empty()) {
+            const auto raw = static_cast<size_t>(id.value);
+            if (raw < this->direct_lut_.size() && this->direct_lut_[raw] != INVALID_INDEX) {
+                return this->direct_lut_[raw];
+            }
+            return std::nullopt;
+        }
+        const auto it = std::ranges::lower_bound(
+            this->sorted_pairs_,
+            id,
+            {},
+            &std::pair<utils::PoseId, size_t>::first
+        );
+        if (it != this->sorted_pairs_.end() && it->first == id) {
+            return it->second;
+        }
+        return std::nullopt;
+    }
+
+private:
+    static constexpr size_t INVALID_INDEX = std::numeric_limits<size_t>::max();
+    std::vector<size_t> direct_lut_{};
+    std::vector<std::pair<utils::PoseId, size_t>> sorted_pairs_{};
+};
+
+// Counts landmarks present in both pose summaries using a two-pointer scan on sorted landmark_ids.
 [[nodiscard]] size_t count_shared_landmarks(
     const PoseMultiviewSummary& prev_summary,
     const PoseMultiviewSummary& curr_summary
 ) noexcept {
     size_t shared = 0;
-    for (utils::LandmarkId id : curr_summary.landmark_ids) {
-        if (prev_summary.landmark_ids.contains(id)) {
+    size_t i = 0;
+    size_t j = 0;
+    const auto& a = prev_summary.landmark_ids;
+    const auto& b = curr_summary.landmark_ids;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] == b[j]) {
             ++shared;
+            ++i;
+            ++j;
+        } else if (a[i] < b[j]) {
+            ++i;
+        } else {
+            ++j;
         }
     }
     return shared;
@@ -149,41 +220,149 @@ struct ObservationPassPartition {
     return cov;
 }
 
-// Collects unique in-graph pose observations passing `max_cone_factor_variance_m2`,
-// falling back to the single lowest-variance observation only if every observation exceeded the gate.
-[[nodiscard]] std::vector<const mapping::LandmarkObservationRecord*>
-collect_valid_landmark_observations(
-    const mapping::GlobalLandmark& lm,
-    const std::unordered_map<utils::PoseId, size_t>& pose_idx_by_id,
+// Selects which trajectory poses enter the active factor graph.
+// Poses inside the trailing `max_full_rate_pose_window` remain at 100% frame rate; older historical poses
+// are subsampled at `historical_keyframe_stride` while always retaining Pose 0 and each landmark's
+// first, closest-range, and last Pass-1 anchor poses so multi-view triangulation and loop closure are preserved.
+[[nodiscard]] std::vector<uint8_t> select_active_pose_mask(
+    const std::vector<odometry::TrajectoryNode>& trajectory,
+    const std::vector<mapping::GlobalLandmark>& landmarks,
+    const PoseIndexLookup& pose_lookup,
     const SlamBackendConfig& config
 ) {
-    std::vector<const mapping::LandmarkObservationRecord*> valid_records;
-    valid_records.reserve(lm.observation_history.size());
-    std::unordered_set<utils::PoseId> seen_poses;
-    seen_poses.reserve(lm.observation_history.size());
+    const size_t n = trajectory.size();
+    std::vector<uint8_t> mask(n, 0);
+    if (n == 0) {
+        return mask;
+    }
+
+    if (config.max_full_rate_pose_window == 0 ||
+        config.historical_keyframe_stride <= 1 ||
+        n <= config.max_full_rate_pose_window) {
+        for (size_t k = 0; k < n; ++k) {
+            if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+                mask[k] = 1;
+            }
+        }
+        return mask;
+    }
+
+    const size_t recent_start = n - config.max_full_rate_pose_window;
+    const size_t stride = std::max<size_t>(
+        config.historical_keyframe_stride,
+        recent_start / 180
+    );
+
+    mask[0] = 1;
+    for (size_t k = 0; k < recent_start; k += stride) {
+        if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            mask[k] = 1;
+        }
+    }
+    for (size_t k = recent_start; k < n; ++k) {
+        if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            mask[k] = 1;
+        }
+    }
+
+    // Retain first, closest-range, and last Pass-1 observation poses for every active landmark.
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (!lm.is_active() || lm.observation_history.empty()) {
+            continue;
+        }
+        size_t first_idx = n;
+        size_t last_pass1_idx = n;
+        size_t min_range_idx = n;
+        double min_range_m = std::numeric_limits<double>::infinity();
+        uint64_t prev_frame = lm.observation_history.front().frame_index;
+
+        for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
+            if (config.reobservation_min_frame_gap > 0 &&
+                rec.frame_index > prev_frame &&
+                (rec.frame_index - prev_frame) >= config.reobservation_min_frame_gap) {
+                break;
+            }
+            prev_frame = rec.frame_index;
+
+            const std::optional<size_t> k_opt = pose_lookup.find(rec.pose_id);
+            if (!k_opt.has_value()) {
+                continue;
+            }
+            const size_t k = *k_opt;
+            if (first_idx == n) {
+                first_idx = k;
+            }
+            last_pass1_idx = k;
+            const double obs_var =
+                utils::siValue(rec.local_observation.covariance).trace();
+            const double r =
+                utils::siValue(rec.local_observation.position).norm();
+            if (obs_var <= config.max_cone_factor_variance_m2 && r < min_range_m) {
+                min_range_m = r;
+                min_range_idx = k;
+            }
+        }
+
+        if (first_idx < n) {
+            mask[first_idx] = 1;
+        }
+        if (min_range_idx < n) {
+            mask[min_range_idx] = 1;
+        }
+        if (last_pass1_idx < n) {
+            mask[last_pass1_idx] = 1;
+        }
+    }
+
+    return mask;
+}
+
+// Collects unique in-graph pose observations passing `max_cone_factor_variance_m2`,
+// falling back to the single lowest-variance observation only if every observation exceeded the gate.
+void collect_valid_landmark_observations(
+    const mapping::GlobalLandmark& lm,
+    const PoseIndexLookup& pose_lookup,
+    const std::vector<uint8_t>& active_pose_mask,
+    std::vector<uint32_t>& pose_seen_stamp,
+    uint32_t current_stamp,
+    const SlamBackendConfig& config,
+    std::vector<const mapping::LandmarkObservationRecord*>& valid_records,
+    std::vector<size_t>& valid_pose_indices
+) {
+    valid_records.clear();
+    valid_pose_indices.clear();
 
     const mapping::LandmarkObservationRecord* min_var_fallback = nullptr;
+    size_t min_var_pose_idx = 0;
     double min_var_trace = std::numeric_limits<double>::infinity();
 
     for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
-        if (!pose_idx_by_id.contains(rec.pose_id) ||
-            !seen_poses.insert(rec.pose_id).second) {
+        const std::optional<size_t> pose_idx_opt = pose_lookup.find(rec.pose_id);
+        if (!pose_idx_opt.has_value()) {
             continue;
         }
+        const size_t pose_idx = *pose_idx_opt;
+        if (active_pose_mask[pose_idx] == 0 || pose_seen_stamp[pose_idx] == current_stamp) {
+            continue;
+        }
+        pose_seen_stamp[pose_idx] = current_stamp;
+
         const double obs_var_trace =
             utils::siValue(rec.local_observation.covariance).trace();
         if (obs_var_trace < min_var_trace) {
             min_var_trace = obs_var_trace;
             min_var_fallback = &rec;
+            min_var_pose_idx = pose_idx;
         }
         if (obs_var_trace <= config.max_cone_factor_variance_m2) {
             valid_records.push_back(&rec);
+            valid_pose_indices.push_back(pose_idx);
         }
     }
     if (valid_records.empty() && min_var_fallback != nullptr) {
         valid_records.push_back(min_var_fallback);
+        valid_pose_indices.push_back(min_var_pose_idx);
     }
-    return valid_records;
 }
 
 // Partitions `valid_records` into continuous observation passes separated by `>= reobservation_min_frame_gap`
@@ -288,7 +467,9 @@ collect_valid_landmark_observations(
 // Adds active 2D landmark variables and ConeObservationFactors to `problem`.
 void add_landmark_cone_factors(
     const std::vector<mapping::GlobalLandmark>& landmarks,
-    const std::unordered_map<utils::PoseId, size_t>& pose_idx_by_id,
+    const PoseIndexLookup& pose_lookup,
+    const std::vector<uint8_t>& active_pose_mask,
+    bool need_multiview_summary,
     const SlamBackendConfig& config,
     const slam::State* warm_start_state,
     BuiltSlamProblem& problem,
@@ -306,14 +487,30 @@ void add_landmark_cone_factors(
     const bool use_physical_depth_discount = (config.depth_correlation_rho > 0.0);
     const double excess_margin_m = std::max(0.0, utils::siValue(config.excess_range_margin));
 
+    std::vector<uint32_t> pose_seen_stamp(active_pose_mask.size(), 0);
+    uint32_t current_stamp = 0;
+    std::vector<const mapping::LandmarkObservationRecord*> valid_records;
+    std::vector<size_t> valid_pose_indices;
+    valid_records.reserve(64);
+    valid_pose_indices.reserve(64);
+
     for (const mapping::GlobalLandmark& lm : landmarks) {
         const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
         if (!lm.is_active() || !lm_var.is_valid()) {
             continue;
         }
 
-        const std::vector<const mapping::LandmarkObservationRecord*> valid_records =
-            collect_valid_landmark_observations(lm, pose_idx_by_id, config);
+        ++current_stamp;
+        collect_valid_landmark_observations(
+            lm,
+            pose_lookup,
+            active_pose_mask,
+            pose_seen_stamp,
+            current_stamp,
+            config,
+            valid_records,
+            valid_pose_indices
+        );
         if (valid_records.empty()) {
             continue;
         }
@@ -342,7 +539,7 @@ void add_landmark_cone_factors(
                 continue;
             }
 
-            const size_t pose_idx = pose_idx_by_id.at(rec->pose_id);
+            const size_t pose_idx = valid_pose_indices[idx];
             const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
             const double obs_r = utils::siValue(rec->local_observation.position).norm();
 
@@ -377,8 +574,8 @@ void add_landmark_cone_factors(
             );
             ++problem.cone_factor_count;
 
-            if (is_multiview) {
-                multiview_per_pose[pose_idx].landmark_ids.insert(lm.id);
+            if (need_multiview_summary && is_multiview) {
+                multiview_per_pose[pose_idx].landmark_ids.push_back(lm.id);
                 multiview_per_pose[pose_idx].local_positions_m.push_back(
                     utils::siValue(rec->local_observation.position)
                 );
@@ -391,6 +588,7 @@ void add_landmark_cone_factors(
 // when RelativePoseFactors are disabled.
 void add_trajectory_motion_factors(
     const std::vector<odometry::TrajectoryNode>& trajectory,
+    const std::vector<size_t>& active_pose_indices,
     const SlamBackendConfig& config,
     BuiltSlamProblem& problem
 ) {
@@ -399,14 +597,14 @@ void add_trajectory_motion_factors(
     }
 
     if (utils::siValue(config.planar_arc_lateral_sigma) > 0.0) {
-        for (size_t k = 1; k < trajectory.size(); ++k) {
+        for (size_t m = 1; m < active_pose_indices.size(); ++m) {
+            const size_t k_prev = active_pose_indices[m - 1];
+            const size_t k_curr = active_pose_indices[m];
             const utils::VariableId prev_var =
-                utils::pose_variable_id(trajectory[k - 1].pose_id);
+                utils::pose_variable_id(trajectory[k_prev].pose_id);
             const utils::VariableId curr_var =
-                utils::pose_variable_id(trajectory[k].pose_id);
-            if (!prev_var.is_valid() || !curr_var.is_valid() ||
-                !problem.initial_state.contains(prev_var) ||
-                !problem.initial_state.contains(curr_var)) {
+                utils::pose_variable_id(trajectory[k_curr].pose_id);
+            if (!prev_var.is_valid() || !curr_var.is_valid()) {
                 continue;
             }
             problem.graph.emplace_factor<slam::PlanarArcMotionFactor>(
@@ -419,31 +617,31 @@ void add_trajectory_motion_factors(
 
     if (utils::siValue(config.constant_velocity_lon_sigma) > 0.0 &&
         utils::siValue(config.constant_velocity_yaw_sigma) > 0.0) {
-        for (size_t k = 2; k < trajectory.size(); ++k) {
-            const utils::VariableId p_i = utils::pose_variable_id(trajectory[k - 2].pose_id);
-            const utils::VariableId p_j = utils::pose_variable_id(trajectory[k - 1].pose_id);
-            const utils::VariableId p_k = utils::pose_variable_id(trajectory[k].pose_id);
-            if (!p_i.is_valid() || !p_j.is_valid() || !p_k.is_valid() ||
-                !problem.initial_state.contains(p_i) ||
-                !problem.initial_state.contains(p_j) ||
-                !problem.initial_state.contains(p_k)) {
+        for (size_t m = 2; m < active_pose_indices.size(); ++m) {
+            const size_t k_i = active_pose_indices[m - 2];
+            const size_t k_j = active_pose_indices[m - 1];
+            const size_t k_k = active_pose_indices[m];
+            const utils::VariableId p_i = utils::pose_variable_id(trajectory[k_i].pose_id);
+            const utils::VariableId p_j = utils::pose_variable_id(trajectory[k_j].pose_id);
+            const utils::VariableId p_k = utils::pose_variable_id(trajectory[k_k].pose_id);
+            if (!p_i.is_valid() || !p_j.is_valid() || !p_k.is_valid()) {
                 continue;
             }
 
             utils::Duration dt_prev =
-                trajectory[k - 1].timestamp - trajectory[k - 2].timestamp;
+                trajectory[k_j].timestamp - trajectory[k_i].timestamp;
             utils::Duration dt_curr =
-                trajectory[k].timestamp - trajectory[k - 1].timestamp;
+                trajectory[k_k].timestamp - trajectory[k_j].timestamp;
             if (utils::siValue(dt_prev) <= 1.0e-6 || utils::siValue(dt_curr) <= 1.0e-6) {
-                if (trajectory[k - 1].frame_index <= trajectory[k - 2].frame_index ||
-                    trajectory[k].frame_index <= trajectory[k - 1].frame_index) {
+                if (trajectory[k_j].frame_index <= trajectory[k_i].frame_index ||
+                    trajectory[k_k].frame_index <= trajectory[k_j].frame_index) {
                     continue;
                 }
                 dt_prev = utils::duration(static_cast<double>(
-                    trajectory[k - 1].frame_index - trajectory[k - 2].frame_index
+                    trajectory[k_j].frame_index - trajectory[k_i].frame_index
                 ));
                 dt_curr = utils::duration(static_cast<double>(
-                    trajectory[k].frame_index - trajectory[k - 1].frame_index
+                    trajectory[k_k].frame_index - trajectory[k_j].frame_index
                 ));
             }
 
@@ -460,9 +658,36 @@ void add_trajectory_motion_factors(
     }
 }
 
-// Adds RelativePoseFactors according to the anti-double-counting policy.
+// Computes the single-step differential-backbone covariance for node `curr_node`.
+[[nodiscard]] Eigen::Matrix3d compute_differential_backbone_step_covariance(
+    const odometry::TrajectoryNode& curr_node,
+    const SlamBackendConfig& config
+) noexcept {
+    if (!curr_node.relative_covariance.allFinite() ||
+        curr_node.relative_covariance.isZero(1.0e-12)) {
+        return build_fallback_relative_covariance(config);
+    }
+    Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
+    rel_cov(0, 0) = std::max(
+        config.differential_backbone_min_trans_var_m2,
+        curr_node.relative_covariance(0, 0)
+    );
+    rel_cov(1, 1) = std::max(
+        config.differential_backbone_min_trans_var_m2,
+        curr_node.relative_covariance(1, 1)
+    );
+    rel_cov(2, 2) = std::clamp(
+        curr_node.relative_covariance(2, 2),
+        config.differential_backbone_min_yaw_var_rad2,
+        config.differential_backbone_max_yaw_var_rad2
+    );
+    return rel_cov;
+}
+
+// Adds RelativePoseFactors between consecutive active poses according to the anti-double-counting policy.
 void add_relative_pose_factors(
     const std::vector<odometry::TrajectoryNode>& trajectory,
+    const std::vector<size_t>& active_pose_indices,
     const std::vector<PoseMultiviewSummary>& multiview_per_pose,
     const SlamBackendConfig& config,
     BuiltSlamProblem& problem
@@ -477,37 +702,47 @@ void add_relative_pose_factors(
             : nullptr;
     const bool use_differential_backbone = (config.depth_correlation_rho > 0.0);
 
-    for (size_t k = 1; k < trajectory.size(); ++k) {
-        const odometry::TrajectoryNode& prev_node = trajectory[k - 1];
-        const odometry::TrajectoryNode& curr_node = trajectory[k];
+    for (size_t m = 1; m < active_pose_indices.size(); ++m) {
+        const size_t k_prev = active_pose_indices[m - 1];
+        const size_t k_curr = active_pose_indices[m];
+        const odometry::TrajectoryNode& prev_node = trajectory[k_prev];
+        const odometry::TrajectoryNode& curr_node = trajectory[k_curr];
         const utils::VariableId prev_var = utils::pose_variable_id(prev_node.pose_id);
         const utils::VariableId curr_var = utils::pose_variable_id(curr_node.pose_id);
-        if (!prev_var.is_valid() || !curr_var.is_valid() ||
-            !problem.initial_state.contains(prev_var) ||
-            !problem.initial_state.contains(curr_var)) {
+        if (!prev_var.is_valid() || !curr_var.is_valid()) {
+            continue;
+        }
+
+        // Compose intermediate relative motions when connecting strided historical keyframes (k_curr > k_prev + 1).
+        if (k_curr > k_prev + 1) {
+            geometry::Pose2d composed_rel = geometry::Pose2d::identity();
+            Eigen::Matrix3d composed_cov = Eigen::Matrix3d::Zero();
+            for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+                const Eigen::Matrix3d step_cov = use_differential_backbone
+                    ? compute_differential_backbone_step_covariance(trajectory[j], config)
+                    : sanitize_relative_covariance(trajectory[j].relative_covariance, config);
+                composed_cov = geometry::propagate_pose_covariance(
+                    composed_rel,
+                    composed_cov,
+                    trajectory[j].relative_motion,
+                    step_cov
+                );
+                composed_rel = composed_rel.compose(trajectory[j].relative_motion);
+            }
+            problem.graph.emplace_factor<slam::RelativePoseFactor>(
+                prev_var,
+                curr_var,
+                composed_rel,
+                sanitize_relative_covariance(composed_cov, config),
+                rel_loss
+            );
+            ++problem.relative_pose_factor_count;
             continue;
         }
 
         if (use_differential_backbone) {
-            Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
-            if (!curr_node.relative_covariance.allFinite() ||
-                curr_node.relative_covariance.isZero(1.0e-12)) {
-                rel_cov = build_fallback_relative_covariance(config);
-            } else {
-                rel_cov(0, 0) = std::max(
-                    config.differential_backbone_min_trans_var_m2,
-                    curr_node.relative_covariance(0, 0)
-                );
-                rel_cov(1, 1) = std::max(
-                    config.differential_backbone_min_trans_var_m2,
-                    curr_node.relative_covariance(1, 1)
-                );
-                rel_cov(2, 2) = std::clamp(
-                    curr_node.relative_covariance(2, 2),
-                    config.differential_backbone_min_yaw_var_rad2,
-                    config.differential_backbone_max_yaw_var_rad2
-                );
-            }
+            const Eigen::Matrix3d rel_cov =
+                compute_differential_backbone_step_covariance(curr_node, config);
             problem.graph.emplace_factor<slam::RelativePoseFactor>(
                 prev_var,
                 curr_var,
@@ -536,11 +771,11 @@ void add_relative_pose_factors(
         // UnconstrainedPosesOnly: skip RelativePoseFactor when shared multi-view landmarks already
         // constrain pose progression with non-degenerate spatial spread (zero cone double counting).
         const size_t shared_mv = count_shared_landmarks(
-            multiview_per_pose[k - 1],
-            multiview_per_pose[k]
+            multiview_per_pose[k_prev],
+            multiview_per_pose[k_curr]
         );
         const utils::Length mv_spread =
-            geometry::compute_rms_point_spread(multiview_per_pose[k].local_positions_m);
+            geometry::compute_rms_point_spread(multiview_per_pose[k_curr].local_positions_m);
         const bool well_constrained_by_cones =
             (shared_mv >= config.min_shared_multiview_landmarks) &&
             (mv_spread >= config.min_multiview_spatial_spread);
@@ -578,35 +813,45 @@ BuiltSlamProblem build_slam_problem(
         return problem;
     }
 
-    problem.initial_state.reserve(trajectory.size() + landmarks.size());
+    const PoseIndexLookup pose_lookup(trajectory);
+    const std::vector<uint8_t> active_pose_mask =
+        select_active_pose_mask(trajectory, landmarks, pose_lookup, config);
 
-    std::unordered_map<utils::PoseId, size_t> pose_idx_by_id;
-    pose_idx_by_id.reserve(trajectory.size());
+    std::vector<size_t> active_pose_indices;
+    active_pose_indices.reserve(trajectory.size());
+    for (size_t k = 0; k < trajectory.size(); ++k) {
+        if (active_pose_mask[k] != 0) {
+            active_pose_indices.push_back(k);
+        }
+    }
+    if (active_pose_indices.empty()) {
+        return problem;
+    }
 
-    // 1. Initialize SE(2) pose variables (anchored at Pose 0, warm-started when available).
+    problem.initial_state.reserve(active_pose_indices.size() + landmarks.size());
+
+    // 1. Initialize active SE(2) pose variables (anchored at Pose 0, warm-started when available).
+    geometry::Pose2d rolling_pose = trajectory.front().world_from_vehicle;
     for (size_t k = 0; k < trajectory.size(); ++k) {
         const odometry::TrajectoryNode& node = trajectory[k];
         const utils::VariableId pose_var = utils::pose_variable_id(node.pose_id);
-        if (!pose_var.is_valid()) {
+        if (k == 0) {
+            rolling_pose = node.world_from_vehicle;
+        } else if (warm_start_state != nullptr && pose_var.is_valid() &&
+                   warm_start_state->contains(pose_var)) {
+            rolling_pose = warm_start_state->pose(pose_var);
+        } else if (k > 0) {
+            rolling_pose = rolling_pose.compose(node.relative_motion);
+        } else {
+            rolling_pose = node.world_from_vehicle;
+        }
+
+        if (active_pose_mask[k] == 0 || !pose_var.is_valid()) {
             continue;
         }
-        pose_idx_by_id.emplace(node.pose_id, k);
 
-        geometry::Pose2d init_pose = node.world_from_vehicle;
-        if (k > 0 && warm_start_state != nullptr) {
-            if (warm_start_state->contains(pose_var)) {
-                init_pose = warm_start_state->pose(pose_var);
-            } else {
-                const utils::VariableId prev_var =
-                    utils::pose_variable_id(trajectory[k - 1].pose_id);
-                if (prev_var.is_valid() && problem.initial_state.contains(prev_var)) {
-                    init_pose = problem.initial_state.pose(prev_var).compose(
-                        node.relative_motion
-                    );
-                }
-            }
-        }
-
+        const geometry::Pose2d init_pose =
+            (k == 0 || warm_start_state == nullptr) ? node.world_from_vehicle : rolling_pose;
         problem.initial_state.set_pose(pose_var, init_pose);
         ++problem.pose_variable_count;
     }
@@ -625,24 +870,29 @@ BuiltSlamProblem build_slam_problem(
     prior_cov(1, 1) = prior_xy_m * prior_xy_m;
     prior_cov(2, 2) = prior_yaw_rad * prior_yaw_rad;
 
-    for (const odometry::TrajectoryNode& node : trajectory) {
-        const utils::VariableId anchor_var = utils::pose_variable_id(node.pose_id);
-        if (anchor_var.is_valid() && problem.initial_state.contains(anchor_var)) {
-            problem.graph.emplace_factor<slam::PosePriorFactor>(
-                anchor_var,
-                node.world_from_vehicle,
-                prior_cov
-            );
-            problem.prior_factor_count = 1;
-            break;
-        }
+    const odometry::TrajectoryNode& anchor_node = trajectory[active_pose_indices.front()];
+    const utils::VariableId anchor_var = utils::pose_variable_id(anchor_node.pose_id);
+    if (anchor_var.is_valid() && problem.initial_state.contains(anchor_var)) {
+        problem.graph.emplace_factor<slam::PosePriorFactor>(
+            anchor_var,
+            anchor_node.world_from_vehicle,
+            prior_cov
+        );
+        problem.prior_factor_count = 1;
     }
 
     // 3. Add active 2D landmark variables and ConeObservationFactors from raw vehicle-frame observations.
-    std::vector<PoseMultiviewSummary> multiview_per_pose(trajectory.size());
+    const bool need_multiview_summary =
+        (config.relative_pose_policy == RelativePoseFactorPolicy::UnconstrainedPosesOnly) &&
+        (config.depth_correlation_rho <= 0.0);
+    std::vector<PoseMultiviewSummary> multiview_per_pose(
+        need_multiview_summary ? trajectory.size() : 0
+    );
     add_landmark_cone_factors(
         landmarks,
-        pose_idx_by_id,
+        pose_lookup,
+        active_pose_mask,
+        need_multiview_summary,
         config,
         warm_start_state,
         problem,
@@ -650,10 +900,16 @@ BuiltSlamProblem build_slam_problem(
     );
 
     // 4. Add trajectory smoothness factors when RelativePoseFactors are disabled.
-    add_trajectory_motion_factors(trajectory, config, problem);
+    add_trajectory_motion_factors(trajectory, active_pose_indices, config, problem);
 
     // 5. Add optional RelativePoseFactors according to the anti-double-counting policy.
-    add_relative_pose_factors(trajectory, multiview_per_pose, config, problem);
+    add_relative_pose_factors(
+        trajectory,
+        active_pose_indices,
+        multiview_per_pose,
+        config,
+        problem
+    );
 
     return problem;
 }
