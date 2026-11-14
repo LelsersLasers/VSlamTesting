@@ -230,9 +230,10 @@ public:
     // Clears all stored landmarks and resets counters while keeping LandmarkId assignment monotonic.
     void reset() noexcept;
 
-    // Synchronizes active landmarks with optimized positions and marginal covariances from the factor-graph backend.
+    // Synchronizes active landmarks with optimized positions, marginal covariances, and per-frame vehicle yaws.
     void sync_optimized_landmarks(
-        std::span<const OptimizedLandmarkEstimate> optimized_landmarks
+        std::span<const OptimizedLandmarkEstimate> optimized_landmarks,
+        std::span<const odometry::TrajectoryNode> optimized_trajectory = {}
     );
 
     // Returns the full list of stored landmarks (Tentative, Confirmed, and Rejected).

@@ -1440,10 +1440,19 @@ void GlobalConeMap::reset() noexcept {
 }
 
 void GlobalConeMap::sync_optimized_landmarks(
-    std::span<const OptimizedLandmarkEstimate> optimized_landmarks
+    std::span<const OptimizedLandmarkEstimate> optimized_landmarks,
+    std::span<const odometry::TrajectoryNode> optimized_trajectory
 ) {
     if (optimized_landmarks.empty() || this->stored_landmarks.empty()) {
         return;
+    }
+
+    std::unordered_map<utils::PoseId, utils::Angle> yaw_by_pose_id;
+    yaw_by_pose_id.reserve(optimized_trajectory.size());
+    for (const odometry::TrajectoryNode& node : optimized_trajectory) {
+        if (node.pose_id.is_valid()) {
+            yaw_by_pose_id.emplace(node.pose_id, node.world_from_vehicle.yaw);
+        }
     }
 
     std::unordered_map<utils::LandmarkId, size_t> idx_by_id;
@@ -1469,7 +1478,18 @@ void GlobalConeMap::sync_optimized_landmarks(
         const double local_cov_trace_m2 = utils::siValue(lm.marginal_covariance).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
+        if (!yaw_by_pose_id.empty()) {
+            for (LandmarkObservationRecord& rec : lm.observation_history) {
+                if (rec.frame_index >=
+                    lm.created_frame + this->config.reobservation_min_frame_gap) {
+                    break;
+                }
+                if (const auto y_it = yaw_by_pose_id.find(rec.pose_id);
+                    y_it != yaw_by_pose_id.end()) {
+                    rec.vehicle_yaw = y_it->second;
+                }
+            }
+        } else if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
             const utils::Angle dyaw = geometry::wrap_angle(
                 *opt.optimized_created_yaw - lm.observation_history.front().vehicle_yaw
             );

@@ -167,7 +167,10 @@ int main(int argc, char** argv) {
                 map_res.loop_closure
             );
             if (slam_res.diagnostics.optimized_this_frame) {
-                global_cone_map.sync_optimized_landmarks(slam_res.optimized_landmarks);
+                global_cone_map.sync_optimized_landmarks(
+                    slam_res.optimized_landmarks,
+                    slam_res.optimized_trajectory
+                );
                 map_res.landmarks = global_cone_map.landmarks();
                 slam_res.optimized_landmarks.clear();
             }

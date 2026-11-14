@@ -913,7 +913,8 @@ LoopClosureResult LoopCloser::evaluate(
     result.diagnostics.completed_lap_count = this->completed_lap_count_;
     result.diagnostics.first_lap_completion_frame = this->first_lap_completion_frame_;
 
-    // Phase 2: Check active multi-pass track locks when already tracking confirmed earlier-pass landmarks.
+    // Phase 2: Check active multi-pass track locks when already tracking confirmed earlier-pass landmarks
+    // (or on sparse synthetic maps where constellation verification is not applicable).
     std::vector<VerifiedLandmarkCorrespondence> locked_corrs =
         collect_locked_inter_pass_correspondences(
             tracks,
@@ -923,7 +924,11 @@ LoopClosureResult LoopCloser::evaluate(
             this->config_
         );
     const size_t active_mp_locks = locked_corrs.size();
-    if (active_mp_locks >= 2 || (active_mp_locks == 1 && in_closed_loop)) {
+    const bool allow_phase2_track_lock =
+        in_closed_loop ||
+        (candidate_landmarks.size() < this->config_.min_constellation_landmarks);
+    if (allow_phase2_track_lock &&
+        (active_mp_locks >= 2 || (active_mp_locks == 1 && in_closed_loop))) {
         Eigen::Vector2d mean_loc = Eigen::Vector2d::Zero();
         Eigen::Vector2d mean_world = Eigen::Vector2d::Zero();
         uint64_t earliest_frame = current_frame;
@@ -975,6 +980,7 @@ LoopClosureResult LoopCloser::evaluate(
 
         result.status = LoopClosureStatus::TrackingClosedLoop;
         result.allow_inter_pass_reobservation = true;
+        result.closure_triggered_this_frame = !in_closed_loop;
         result.earliest_matched_pose_id = earliest_pose_id;
         result.earliest_matched_frame = earliest_frame;
         result.active_correspondences = std::move(locked_corrs);

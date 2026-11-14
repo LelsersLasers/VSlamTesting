@@ -282,6 +282,10 @@ odometry::OdometryResult SlamBackend::predict_odometry(
         step.relative_motion,
         step.relative_covariance
     );
+    if (predicted.latest_node.has_value()) {
+        predicted.latest_node->world_from_vehicle = predicted.current_pose;
+        predicted.latest_node->pose_covariance = predicted.current_pose_covariance;
+    }
     return predicted;
 }
 
@@ -312,6 +316,8 @@ SlamBackendResult SlamBackend::update(
     // new Pass-1 cone reobservations along Lap 2+ are optimized smoothly on the regular cadence.
     const bool is_discrete_closure_event =
         loop_closure.closure_triggered_this_frame ||
+        (loop_closure.diagnostics.lap_completed_this_frame &&
+         !this->full_lap_closure_optimized_) ||
         (reobserved_long_term_landmark &&
          loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop &&
          cooldown_elapsed);
@@ -442,7 +448,7 @@ SlamBackendResult SlamBackend::update(
 
     SlamBackendConfig build_cfg = this->config_;
     if (this->full_lap_closure_optimized_ &&
-        !loop_closure.closure_triggered_this_frame &&
+        !is_discrete_closure_event &&
         !this->warm_start_state_.empty()) {
         build_cfg.fix_historical_poses_outside_window = true;
     }
@@ -580,7 +586,12 @@ SlamBackendResult SlamBackend::update(
                 }
             }
         }
-        if (loop_closure.is_verified() || loop_closure.diagnostics.lap_completed) {
+        const bool closes_to_start_zone =
+            loop_closure.diagnostics.lap_completed ||
+            (loop_closure.is_verified() &&
+             loop_closure.earliest_matched_frame > 0 &&
+             loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap);
+        if (!build_cfg.fix_historical_poses_outside_window && closes_to_start_zone) {
             this->full_lap_closure_optimized_ = true;
         }
     }
