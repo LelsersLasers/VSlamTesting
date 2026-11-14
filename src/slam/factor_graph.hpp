@@ -1,13 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include <Eigen/Core>
+#include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 
 #include "slam/factor.hpp"
@@ -26,19 +28,31 @@ struct VariableLayoutEntry {
 // Deterministic mapping between VariableIds in State and tangent-space column offsets $[0, D)$.
 struct LinearizationLayout {
     std::vector<VariableLayoutEntry> entries{};
-    std::unordered_map<utils::VariableId, size_t> index_by_id{};
     Eigen::Index total_tangent_dim{0};
+
+    // Finds the index of `id` in `entries` via binary search on sorted VariableIds.
+    [[nodiscard]] std::optional<size_t> find_index(utils::VariableId id) const noexcept {
+        const auto it = std::ranges::lower_bound(
+            this->entries,
+            id,
+            {},
+            &VariableLayoutEntry::variable_id
+        );
+        if (it == this->entries.end() || it->variable_id != id) {
+            return std::nullopt;
+        }
+        return static_cast<size_t>(it - this->entries.begin());
+    }
 };
 
-// Assembled sparse whitened Jacobian $\tilde{J}$, residual $\tilde{\mathbf{e}}$, Gauss-Newton Hessian $H = \tilde{J}^\top \tilde{J}$,
-// gradient $\mathbf{g} = \tilde{J}^\top \tilde{\mathbf{e}}$, and robustified objective cost $F(\mathbf{x})$.
+// Assembled sparse Gauss-Newton Hessian $H = \tilde{J}^\top \tilde{J}$, gradient $\mathbf{g} = \tilde{J}^\top \tilde{\mathbf{e}}$,
+// robustified objective cost $F(\mathbf{x})$, and optional pre-analyzed sparse Cholesky solver for marginal extraction.
 struct LinearizedSystem {
     LinearizationLayout layout{};
-    Eigen::SparseMatrix<double> jacobian{};
-    Eigen::VectorXd weighted_residual{};
     Eigen::SparseMatrix<double> hessian{};
     Eigen::VectorXd gradient{};
     double cost{0.0};
+    std::shared_ptr<Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>> analyzed_ldlt{};
 };
 
 // Owns a collection of generic measurement Factors and evaluates/linearizes them against a State.

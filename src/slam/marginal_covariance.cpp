@@ -38,10 +38,10 @@ namespace {
 // Exploits chordality of $L$ ($\{r_{a+1}, \dots, r_{m-1}\} \subseteq \mathcal{N}(r_a)$) and symmetry of $Z$
 // to accumulate off-diagonal pairs in a single forward linear scan per neighbor column without binary searches.
 [[nodiscard]] std::optional<Eigen::SparseMatrix<double>> compute_takahashi_selected_inverse(
-    const Eigen::SparseMatrix<double>& unit_lower_l,
+    Eigen::SparseMatrix<double> z_mat,
     const Eigen::VectorXd& diag_d
 ) {
-    const Eigen::Index n = unit_lower_l.cols();
+    const Eigen::Index n = z_mat.cols();
     if (diag_d.size() != n) {
         return std::nullopt;
     }
@@ -51,15 +51,16 @@ namespace {
         }
     }
 
-    Eigen::SparseMatrix<double> z_mat = unit_lower_l;
     z_mat.makeCompressed();
 
-    const auto* l_outer = unit_lower_l.outerIndexPtr();
-    const auto* l_inner = unit_lower_l.innerIndexPtr();
-    const double* l_vals = unit_lower_l.valuePtr();
+    const auto* l_outer = z_mat.outerIndexPtr();
+    const auto* l_inner = z_mat.innerIndexPtr();
+    // Because column j only reads L in column j and Z in already-computed columns row_a > j,
+    // z_vals can be updated in place from right to left (j = n - 1 .. 0).
     double* z_vals = z_mat.valuePtr();
 
     std::vector<double> col_sum;
+    col_sum.reserve(64);
 
     for (Eigen::Index j = n - 1; j >= 0; --j) {
         const Eigen::Index col_start = static_cast<Eigen::Index>(l_outer[j]);
@@ -76,7 +77,7 @@ namespace {
         for (size_t a = 0; a < m; ++a) {
             const Eigen::Index idx_a = strict_start + static_cast<Eigen::Index>(a);
             const auto row_a = static_cast<Eigen::Index>(l_inner[idx_a]);
-            const double l_a = l_vals[idx_a];
+            const double l_a = z_vals[idx_a];
 
             const Eigen::Index ra_start = static_cast<Eigen::Index>(l_outer[row_a]);
             const Eigen::Index ra_end = static_cast<Eigen::Index>(l_outer[row_a + 1]);
@@ -93,7 +94,7 @@ namespace {
                     return std::nullopt;
                 }
                 const double z_ba = z_vals[p];
-                col_sum[a] += l_vals[idx_b] * z_ba;
+                col_sum[a] += z_vals[idx_b] * z_ba;
                 col_sum[b] += l_a * z_ba;
                 ++p;
             }
@@ -103,9 +104,10 @@ namespace {
         double z_jj = 1.0 / diag_d(j);
         for (size_t a = 0; a < m; ++a) {
             const Eigen::Index idx_a = strict_start + static_cast<Eigen::Index>(a);
+            const double l_ij = z_vals[idx_a];
             const double z_ij = -col_sum[a];
             z_vals[idx_a] = z_ij;
-            z_jj -= l_vals[idx_a] * z_ij;
+            z_jj -= l_ij * z_ij;
         }
         z_vals[col_start] = z_jj;
     }
@@ -205,14 +207,6 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
         return MarginalCovariances{};
     }
 
-    std::unordered_set<utils::VariableId> target_filter;
-    if (!target_variables.empty()) {
-        target_filter.reserve(target_variables.size());
-        for (utils::VariableId vid : target_variables) {
-            target_filter.insert(vid);
-        }
-    }
-
     const double reg = std::max(0.0, diagonal_regularization);
     if (reg > 0.0) {
         for (Eigen::Index col = 0; col < sys.hessian.outerSize(); ++col) {
@@ -225,33 +219,56 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
         }
     }
 
-    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
-    ldlt.compute(sys.hessian);
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> local_ldlt;
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>& ldlt =
+        (sys.analyzed_ldlt != nullptr) ? *sys.analyzed_ldlt : local_ldlt;
+    if (sys.analyzed_ldlt != nullptr) {
+        ldlt.factorize(sys.hessian);
+    } else {
+        ldlt.compute(sys.hessian);
+    }
     if (ldlt.info() != Eigen::Success) {
         return std::nullopt;
     }
 
-    Eigen::SparseMatrix<double> unit_lower_l(ldlt.matrixL());
-    unit_lower_l.makeCompressed();
-
     const std::optional<Eigen::SparseMatrix<double>> takahashi_z =
-        compute_takahashi_selected_inverse(unit_lower_l, ldlt.vectorD());
+        compute_takahashi_selected_inverse(
+            Eigen::SparseMatrix<double>(ldlt.matrixL()),
+            ldlt.vectorD()
+        );
 
     MarginalCovariances marginals;
-    for (const VariableLayoutEntry& entry : sys.layout.entries) {
-        if (!target_filter.empty() && !target_filter.contains(entry.variable_id)) {
-            continue;
+    if (target_variables.empty()) {
+        for (const VariableLayoutEntry& entry : sys.layout.entries) {
+            Eigen::MatrixXd cov_block = extract_variable_covariance_block(
+                entry,
+                ldlt,
+                takahashi_z.has_value() ? &(*takahashi_z) : nullptr,
+                sys.layout.total_tangent_dim
+            );
+            if (!cov_block.allFinite()) {
+                return std::nullopt;
+            }
+            marginals.insert(entry.variable_id, std::move(cov_block));
         }
-        Eigen::MatrixXd cov_block = extract_variable_covariance_block(
-            entry,
-            ldlt,
-            takahashi_z.has_value() ? &(*takahashi_z) : nullptr,
-            sys.layout.total_tangent_dim
-        );
-        if (!cov_block.allFinite()) {
-            return std::nullopt;
+    } else {
+        for (utils::VariableId vid : target_variables) {
+            const std::optional<size_t> idx = sys.layout.find_index(vid);
+            if (!idx.has_value()) {
+                continue;
+            }
+            const VariableLayoutEntry& entry = sys.layout.entries[*idx];
+            Eigen::MatrixXd cov_block = extract_variable_covariance_block(
+                entry,
+                ldlt,
+                takahashi_z.has_value() ? &(*takahashi_z) : nullptr,
+                sys.layout.total_tangent_dim
+            );
+            if (!cov_block.allFinite()) {
+                return std::nullopt;
+            }
+            marginals.insert(entry.variable_id, std::move(cov_block));
         }
-        marginals.insert(entry.variable_id, std::move(cov_block));
     }
 
     return marginals;
