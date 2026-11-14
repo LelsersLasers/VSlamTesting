@@ -536,7 +536,28 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         final_slam_res.closure_correction.after_trajectory_positions.size()
     );
 
-    // Verify UI SlamSnapshot carries both loop_closure and closure_correction.
+    // Verify predict_odometry synchronizes latest_node->world_from_vehicle and UI SlamSnapshot carries closure state.
+    odometry::OdometryResult next_raw_odom = make_test_odom(
+        113,
+        raw_traj.back().world_from_vehicle
+    );
+    if (next_raw_odom.latest_node.has_value()) {
+        next_raw_odom.latest_node->relative_motion =
+            geometry::Pose2d{.translation = utils::pos2d(0.5, 0.0), .yaw = utils::angle(0.0)};
+    }
+    const odometry::OdometryResult next_pred_odom = backend.predict_odometry(next_raw_odom);
+    EXPECT_TRUE(next_pred_odom.latest_node.has_value());
+    if (next_pred_odom.latest_node.has_value()) {
+        EXPECT_NEAR(
+            utils::siValue(utils::distance(
+                next_pred_odom.latest_node->world_from_vehicle.translation,
+                next_pred_odom.current_pose.translation
+            )),
+            0.0,
+            1.0e-12
+        );
+    }
+
     const ui::SlamSnapshot snap = ui::build_slam_snapshot(
         112,
         2.5,
@@ -713,7 +734,10 @@ void test_real_video_full_lap_loop_closure() {
             last_map_res.loop_closure
         );
         if (last_slam_res.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(last_slam_res.optimized_landmarks);
+            global_map.sync_optimized_landmarks(
+                last_slam_res.optimized_landmarks,
+                last_slam_res.optimized_trajectory
+            );
         }
         const auto t1 = std::chrono::steady_clock::now();
 

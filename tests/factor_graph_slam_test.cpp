@@ -789,6 +789,14 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
     EXPECT_TRUE(no_double_prob.relative_pose_factor_count == 0);
     EXPECT_TRUE(no_double_prob.cone_factor_count == 6);
 
+    // Explicit `use_differential_backbone = false` must also honor UnconstrainedPosesOnly when depth_correlation_rho > 0.
+    estimator::SlamBackendConfig explicit_non_backbone_cfg = pure_cfg;
+    explicit_non_backbone_cfg.depth_correlation_rho = 1.0;
+    explicit_non_backbone_cfg.use_differential_backbone = false;
+    const estimator::BuiltSlamProblem explicit_no_rel_prob =
+        estimator::build_slam_problem(two_poses, landmarks, explicit_non_backbone_cfg);
+    EXPECT_TRUE(explicit_no_rel_prob.relative_pose_factor_count == 0);
+
     estimator::SlamBackendConfig double_counted_cfg = pure_cfg;
     double_counted_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
     const estimator::BuiltSlamProblem double_prob =
