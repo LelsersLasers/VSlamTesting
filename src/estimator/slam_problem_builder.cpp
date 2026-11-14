@@ -450,9 +450,31 @@ void collect_valid_landmark_observations(
     return part;
 }
 
+// Returns the final frame index of Pass 1 (before the first gap >= reobservation_min_frame_gap).
+[[nodiscard]] uint64_t compute_pass1_last_frame(
+    const mapping::GlobalLandmark& lm,
+    const SlamBackendConfig& config
+) noexcept {
+    if (lm.observation_history.empty()) {
+        return 0;
+    }
+    uint64_t pass1_last_frame = lm.observation_history.front().frame_index;
+    for (size_t j = 1; j < lm.observation_history.size(); ++j) {
+        const uint64_t f_j = lm.observation_history[j].frame_index;
+        if (config.reobservation_min_frame_gap > 0 &&
+            f_j > pass1_last_frame &&
+            (f_j - pass1_last_frame) >= config.reobservation_min_frame_gap) {
+            break;
+        }
+        pass1_last_frame = f_j;
+    }
+    return pass1_last_frame;
+}
+
 // Checks whether a later-pass observation's heading is compatible with Pass 1 at matching range.
 [[nodiscard]] bool is_reobservation_heading_compatible(
     const mapping::GlobalLandmark& lm,
+    uint64_t pass1_last_frame,
     const mapping::LandmarkObservationRecord& rec,
     const slam::State& initial_state,
     const slam::State* warm_start_state,
@@ -463,17 +485,6 @@ void collect_valid_landmark_observations(
     }
 
     const uint64_t first_frame = lm.observation_history.front().frame_index;
-    uint64_t pass1_last_frame = first_frame;
-    for (size_t j = 1; j < lm.observation_history.size(); ++j) {
-        const uint64_t f_j = lm.observation_history[j].frame_index;
-        if (config.reobservation_min_frame_gap > 0 &&
-            f_j > pass1_last_frame &&
-            (f_j - pass1_last_frame) >= config.reobservation_min_frame_gap) {
-            break;
-        }
-        pass1_last_frame = f_j;
-    }
-
     const bool is_later_pass_obs =
         (rec.frame_index > pass1_last_frame) ||
         (rec.frame_index >= first_frame + config.min_inter_pass_yaw_gate_frames);
@@ -615,6 +626,7 @@ void add_landmark_cone_factors(
 
         const ObservationPassPartition partition =
             partition_observation_passes(valid_records, config);
+        const uint64_t pass1_last_frame = compute_pass1_last_frame(lm, config);
         const bool is_multiview = (valid_records.size() + historical_obs_count >= 2);
         const bool is_multipass =
             (partition.num_passes >= 2) ||
@@ -627,6 +639,7 @@ void add_landmark_cone_factors(
             const mapping::LandmarkObservationRecord* rec = valid_records[idx];
             if (!is_reobservation_heading_compatible(
                     lm,
+                    pass1_last_frame,
                     *rec,
                     problem.initial_state,
                     warm_start_state,
@@ -806,7 +819,8 @@ void add_relative_pose_factors(
         (config.huber_relative_pose_threshold > 0.0)
             ? std::make_shared<const slam::HuberLoss>(config.huber_relative_pose_threshold)
             : nullptr;
-    const bool use_differential_backbone = (config.depth_correlation_rho > 0.0);
+    const bool use_differential_backbone =
+        config.use_differential_backbone && (config.depth_correlation_rho > 0.0);
 
     for (size_t m = 1; m < active_pose_indices.size(); ++m) {
         const size_t k_prev = active_pose_indices[m - 1];
@@ -990,7 +1004,7 @@ BuiltSlamProblem build_slam_problem(
     // 3. Add active 2D landmark variables and ConeObservationFactors from raw vehicle-frame observations.
     const bool need_multiview_summary =
         (config.relative_pose_policy == RelativePoseFactorPolicy::UnconstrainedPosesOnly) &&
-        (config.depth_correlation_rho <= 0.0);
+        (!config.use_differential_backbone || config.depth_correlation_rho <= 0.0);
     std::vector<PoseMultiviewSummary> multiview_per_pose(
         need_multiview_summary ? trajectory.size() : 0
     );

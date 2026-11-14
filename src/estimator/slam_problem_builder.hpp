@@ -67,6 +67,7 @@ struct SlamBackendConfig {
     double single_pass_depth_discount_weight{16.0};
     double multi_pass_depth_discount_weight{0.25};
 
+    bool use_differential_backbone{true};
     double differential_backbone_min_trans_var_m2{0.0064};
     double differential_backbone_min_yaw_var_rad2{1.0e-6};
     double differential_backbone_max_yaw_var_rad2{4.0e-6};
