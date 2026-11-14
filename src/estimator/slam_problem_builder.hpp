@@ -32,12 +32,25 @@ struct SlamBackendConfig {
     };
     uint64_t optimize_every_n_frames{3};
     uint64_t reobservation_min_frame_gap{90};
+    uint32_t loop_closure_max_iterations{20};
 
     size_t min_shared_multiview_landmarks{2};
     utils::Length min_multiview_spatial_spread{utils::length(0.60)};
 
     double huber_cone_threshold{2.2};
+    double multipass_huber_threshold{25.0};
     double huber_relative_pose_threshold{3.0};
+
+    uint64_t min_inter_pass_yaw_gate_frames{60};
+    utils::Angle max_reobservation_heading_diff{utils::degAngle(35.0)};
+    utils::Length excess_range_margin{utils::length(2.5)};
+    double excess_range_weight_quad_scale{2.0};
+    double single_pass_depth_discount_weight{16.0};
+    double multi_pass_depth_discount_weight{0.25};
+
+    double differential_backbone_min_trans_var_m2{0.0064};
+    double differential_backbone_min_yaw_var_rad2{1.0e-6};
+    double differential_backbone_max_yaw_var_rad2{4.0e-6};
 
     utils::Length anchor_prior_trans_sigma{utils::length(1.0e-4)};
     utils::Angle anchor_prior_yaw_sigma{utils::angle(1.0e-4)};

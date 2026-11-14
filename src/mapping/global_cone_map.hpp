@@ -9,6 +9,7 @@
 #include <Eigen/Core>
 
 #include "geometry/frames.hpp"
+#include "loop_closure/loop_closer.hpp"
 #include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
@@ -83,10 +84,17 @@ struct GlobalMapConfig {
     double max_reobservation_fusion_variance_m2{1.5};
     double reobservation_continuity_mahalanobis_gate{1.5};
     utils::Angle max_reobservation_yaw_difference{utils::degAngle(22.0)};
+    utils::Angle max_inter_pass_heading_diff{utils::degAngle(35.0)};
+    utils::Length max_reobservation_association_range{utils::length(9.0)};
+    utils::Length corridor_max_initialization_range{utils::length(9.0)};
+    utils::Length corridor_min_distinct_separation{utils::length(1.60)};
+    utils::Length inter_pass_handoff_max_distance{utils::length(1.45)};
     uint64_t closed_loop_hold_frames{45};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
+
+    loop_closure::LoopClosureConfig loop_closure{};
 };
 
 // Single historical observation linking a trajectory pose, local track, and raw measurement to a global landmark.
@@ -164,6 +172,7 @@ struct GlobalMapResult {
     std::vector<GlobalLandmark> landmarks{};
     std::vector<FrameLandmarkAssociation> associations{};
     GlobalMapDiagnostics diagnostics{};
+    loop_closure::LoopClosureResult loop_closure{};
 };
 
 // Optimized world-frame landmark position and marginal covariance produced by the SLAM backend.
@@ -231,12 +240,17 @@ public:
         return this->stored_landmarks;
     }
 
+    // Returns the internal LoopCloser tracking closed-loop state and lap completion.
+    [[nodiscard]] const loop_closure::LoopCloser& loop_closer() const noexcept {
+        return this->loop_closer_;
+    }
+
 private:
     CameraCalibration calibration;
     GlobalMapConfig config;
     std::vector<GlobalLandmark> stored_landmarks{};
     uint64_t next_landmark_id{1};
-    std::optional<uint64_t> last_inter_pass_match_frame{};
+    loop_closure::LoopCloser loop_closer_;
 };
 
 } // namespace mapping

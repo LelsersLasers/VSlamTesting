@@ -1,0 +1,235 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "geometry/frames.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "tracking/cone_tracker.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace mapping {
+struct GlobalLandmark;
+struct FrameLandmarkAssociation;
+} // namespace mapping
+
+namespace loop_closure {
+
+// Outcome classification for loop-closure candidate generation and geometric verification.
+enum class LoopClosureStatus : uint8_t {
+    Inactive = 0,
+    TrackingClosedLoop = 1,
+    Verified = 2,
+    RejectedInsufficientInliers = 3,
+    RejectedDegenerateArrangement = 4,
+    RejectedHighResidual = 5,
+    RejectedAmbiguousPattern = 6
+};
+
+// Maps a LoopClosureStatus enum value to a short human-readable diagnostic label.
+[[nodiscard]] const char* loop_closure_status_to_label(
+    LoopClosureStatus status
+) noexcept;
+
+// Configuration parameters for constellation candidate generation, geometric verification,
+// repeated-pattern ambiguity rejection, and verified lap completion detection.
+struct LoopClosureConfig {
+    uint64_t reobservation_min_frame_gap{90};
+    uint64_t closed_loop_hold_frames{45};
+    uint64_t recent_track_lock_frames{5};
+
+    // Query local track filtering and historical landmark search neighborhood.
+    uint32_t min_query_track_hits{2};
+    utils::Length max_query_cone_range{utils::length(15.0)};
+    double max_query_cone_variance_m2{3.5};
+    utils::Length candidate_search_radius{utils::length(22.0)};
+    utils::Angle max_candidate_heading_diff{utils::degAngle(35.0)};
+    size_t min_constellation_landmarks{4};
+    size_t min_sparse_map_landmarks{8};
+
+    // Pairwise baseline matching and SE(2) pose hypothesis bounds.
+    utils::Length min_pair_baseline{utils::length(1.50)};
+    utils::Length max_pair_distance_mismatch{utils::length(0.55)};
+    utils::Length max_pose_translation_correction{utils::length(7.50)};
+    utils::Angle max_pose_yaw_correction{utils::degAngle(10.0)};
+    utils::Length max_track_lock_translation_correction{utils::length(6.00)};
+    utils::Length hypothesis_cluster_radius{utils::length(0.75)};
+    utils::Angle hypothesis_cluster_yaw{utils::degAngle(6.0)};
+    size_t max_published_candidates{6};
+
+    // Geometric verification, arrangement diversity, and repeated-pattern ambiguity gates.
+    utils::Length verification_inlier_radius{utils::length(0.65)};
+    double verification_mahalanobis_gate{3.8};
+    utils::Angle max_verification_heading_diff{utils::degAngle(20.0)};
+    size_t min_verified_inliers{4};
+    size_t min_inlier_numerator{3};
+    size_t min_inlier_denominator{5};
+    utils::Length min_constellation_spread{utils::length(0.75)};
+    utils::Length min_lateral_span{utils::length(1.10)};
+    utils::Length max_verified_rms_residual{utils::length(0.45)};
+    utils::Length distinct_hypothesis_separation{utils::length(1.20)};
+    double ambiguous_cost_ratio_margin{1.35};
+
+    // Lap completion verification parameters.
+    uint64_t start_zone_max_frame{60};
+    utils::Length start_zone_landmark_radius{utils::length(18.0)};
+    utils::Length min_lap_arc_length{utils::length(20.0)};
+    utils::Length min_lap_excursion_distance{utils::length(8.0)};
+    uint64_t min_lap_frames{90};
+    utils::Length start_finish_gate_radius{utils::length(12.0)};
+    utils::Angle max_start_heading_diff{utils::degAngle(35.0)};
+    size_t min_lap_completion_landmarks{2};
+};
+
+// Single verified correspondence linking a current-frame local cone track to an earlier-pass global landmark.
+struct VerifiedLandmarkCorrespondence {
+    utils::TrackId track_id{};
+    utils::DetectionId detection_id{};
+    utils::LandmarkId landmark_id{};
+    utils::PoseId landmark_created_pose_id{};
+    uint64_t landmark_created_frame{0};
+    perception::ConeColor color{perception::ConeColor::Unknown};
+    utils::Position2d local_position{utils::pos2d(0.0, 0.0)};
+    utils::Position2d world_landmark_position{utils::pos2d(0.0, 0.0)};
+    utils::Position2d projected_world_position{utils::pos2d(0.0, 0.0)};
+    utils::Length residual_distance{utils::length(0.0)};
+    double mahalanobis_distance{0.0};
+};
+
+// Candidate SE(2) vehicle pose alignment evaluated during revisited-place verification.
+struct LoopClosureCandidate {
+    geometry::Pose2d candidate_pose{geometry::Pose2d::identity()};
+    geometry::Pose2d pose_correction{geometry::Pose2d::identity()};
+    std::vector<VerifiedLandmarkCorrespondence> correspondences{};
+    size_t inlier_count{0};
+    utils::Length rms_residual{utils::length(0.0)};
+    double mean_mahalanobis{0.0};
+    double total_cost{0.0};
+    utils::Length spatial_spread{utils::length(0.0)};
+    utils::Length lateral_span{utils::length(0.0)};
+    bool has_blue_and_yellow{false};
+    bool has_cross_track_diversity{false};
+    bool accepted{false};
+    LoopClosureStatus status{LoopClosureStatus::Inactive};
+};
+
+// Cumulative and per-frame loop-closure and lap-completion telemetry.
+struct LoopClosureDiagnostics {
+    uint64_t frame_index{0};
+    LoopClosureStatus status{LoopClosureStatus::Inactive};
+    size_t candidate_landmarks_count{0};
+    size_t query_cones_count{0};
+    size_t raw_pair_hypotheses_count{0};
+    size_t distinct_candidates_count{0};
+    size_t verified_inlier_count{0};
+    size_t active_inter_pass_matches{0};
+    size_t start_zone_matches{0};
+
+    utils::Length pose_translation_correction{utils::length(0.0)};
+    utils::Angle pose_yaw_correction{utils::angle(0.0)};
+    utils::Length verified_rms_residual{utils::length(0.0)};
+
+    bool lap_completed{false};
+    bool lap_completed_this_frame{false};
+    uint32_t completed_lap_count{0};
+    std::optional<uint64_t> first_lap_completion_frame{};
+    utils::Length current_lap_distance{utils::length(0.0)};
+    utils::Length total_distance{utils::length(0.0)};
+
+    size_t total_candidates_evaluated{0};
+    size_t total_closures_verified{0};
+    size_t total_ambiguous_rejected{0};
+};
+
+// Output of a LoopCloser evaluation step.
+struct LoopClosureResult {
+    LoopClosureStatus status{LoopClosureStatus::Inactive};
+    odometry::OdometryResult aligned_odometry{};
+    bool allow_inter_pass_reobservation{true};
+    bool in_mapped_corridor{false};
+    bool closure_triggered_this_frame{false};
+
+    std::optional<utils::PoseId> earliest_matched_pose_id{};
+    uint64_t earliest_matched_frame{0};
+
+    std::vector<LoopClosureCandidate> candidates{};
+    std::optional<LoopClosureCandidate> accepted_candidate{};
+    std::vector<VerifiedLandmarkCorrespondence> active_correspondences{};
+
+    LoopClosureDiagnostics diagnostics{};
+};
+
+// Finds the Pass-1 vehicle heading recorded when a landmark was observed at the closest local range to obs_range_m.
+[[nodiscard]] double find_pass1_vehicle_yaw_at_range(
+    const mapping::GlobalLandmark& landmark,
+    double obs_range_m,
+    uint64_t reobservation_min_frame_gap
+) noexcept;
+
+// Stateful loop-closure detector and verifier generating revisited-place candidates from persistent
+// cone arrangements and color evidence, verifying 2D rigid geometry, rejecting ambiguous/repeated
+// patterns, and detecting full-lap completion from verified start-zone map correspondences.
+class LoopCloser {
+public:
+    explicit LoopCloser(const LoopClosureConfig& config = {});
+
+    // Resets stateful closed-loop tracking and lap-completion counters.
+    void reset() noexcept;
+
+    // Generates revisited-place candidates, geometrically verifies them against Confirmed landmarks,
+    // rejects ambiguous/repeated patterns, and returns the aligned odometry pose for map association.
+    [[nodiscard]] LoopClosureResult evaluate(
+        std::span<const tracking::ConeTrack> tracks,
+        const odometry::OdometryResult& predicted_odometry,
+        std::span<const mapping::GlobalLandmark> landmarks
+    );
+
+    // Finalizes inter-pass match state and evaluates verified lap completion after GlobalConeMap
+    // completes current-frame data association.
+    void update_post_association(
+        uint64_t current_frame,
+        const geometry::Pose2d& current_pose,
+        std::span<const mapping::GlobalLandmark> landmarks,
+        std::span<const mapping::FrameLandmarkAssociation> associations,
+        LoopClosureResult& result
+    ) noexcept;
+
+    [[nodiscard]] const LoopClosureConfig& config() const noexcept {
+        return this->config_;
+    }
+
+    [[nodiscard]] uint32_t completed_lap_count() const noexcept {
+        return this->completed_lap_count_;
+    }
+
+    [[nodiscard]] bool has_completed_lap() const noexcept {
+        return this->completed_lap_count_ > 0;
+    }
+
+private:
+    LoopClosureConfig config_{};
+    std::optional<uint64_t> last_inter_pass_match_frame_{};
+
+    bool lap_tracking_initialized_{false};
+    uint64_t initial_start_frame_{1};
+    uint64_t current_lap_start_frame_{1};
+    geometry::Pose2d start_pose_{geometry::Pose2d::identity()};
+    geometry::Pose2d prev_pose_{geometry::Pose2d::identity()};
+    double total_arc_length_m_{0.0};
+    double current_lap_arc_length_m_{0.0};
+    double max_excursion_from_start_m_{0.0};
+    bool departed_start_zone_{false};
+    uint32_t completed_lap_count_{0};
+    std::optional<uint64_t> first_lap_completion_frame_{};
+
+    size_t total_candidates_evaluated_{0};
+    size_t total_closures_verified_{0};
+    size_t total_ambiguous_rejected_{0};
+};
+
+} // namespace loop_closure
