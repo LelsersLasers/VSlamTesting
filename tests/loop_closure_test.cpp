@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -679,18 +680,26 @@ void test_real_video_full_lap_loop_closure() {
     const double fps = std::max(1.0, cap.get(cv::CAP_PROP_FPS));
     const utils::Duration dt = utils::duration(1.0 / fps);
 
-    constexpr int32_t max_frames = 710;
+    constexpr int32_t max_frames = 960;
     cv::Mat frame;
     mapping::GlobalMapResult last_map_res{};
     estimator::SlamBackendResult last_slam_res{};
     size_t verified_closure_frames = 0;
+    size_t lap2_optimized_frames = 0;
+    size_t lap2_total_frames = 0;
+    std::vector<double> odo_map_slam_ms_samples;
+    odo_map_slam_ms_samples.reserve(max_frames);
+    double max_odo_map_slam_ms = 0.0;
+    double max_post_lap_ms = 0.0;
 
+    std::unordered_map<utils::LandmarkId, utils::Position2d> lap1_closed_landmarks;
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = local_mapper.project(dets);
         const auto tr = tracker.update(obs, dt);
 
+        const auto t0 = std::chrono::steady_clock::now();
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
         last_map_res = global_map.update(tr.tracks, pred_ores);
@@ -706,11 +715,54 @@ void test_real_video_full_lap_loop_closure() {
         if (last_slam_res.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(last_slam_res.optimized_landmarks);
         }
+        const auto t1 = std::chrono::steady_clock::now();
+
+        const double step_ms =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        odo_map_slam_ms_samples.push_back(step_ms);
+        max_odo_map_slam_ms = std::max(max_odo_map_slam_ms, step_ms);
+        if (last_map_res.loop_closure.diagnostics.lap_completed) {
+            if (lap1_closed_landmarks.empty()) {
+                for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
+                    if (lm.status == mapping::LandmarkStatus::Confirmed) {
+                        lap1_closed_landmarks.emplace(lm.id, lm.position);
+                    }
+                }
+            }
+            max_post_lap_ms = std::max(max_post_lap_ms, step_ms);
+            ++lap2_total_frames;
+            if (last_slam_res.diagnostics.optimized_this_frame) {
+                ++lap2_optimized_frames;
+            }
+        }
     }
+
+    std::vector<double> lap2_landmark_drifts_m;
+    lap2_landmark_drifts_m.reserve(lap1_closed_landmarks.size());
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
+        if (const auto it = lap1_closed_landmarks.find(lm.id);
+            it != lap1_closed_landmarks.end()) {
+            lap2_landmark_drifts_m.push_back(
+                utils::siValue(utils::distance(lm.position, it->second))
+            );
+        }
+    }
+    std::ranges::sort(lap2_landmark_drifts_m);
+    const double lap2_map_drift_med_m = lap2_landmark_drifts_m.empty()
+        ? 0.0
+        : lap2_landmark_drifts_m[lap2_landmark_drifts_m.size() / 2];
+
+    std::ranges::sort(odo_map_slam_ms_samples);
+    const double p50_ms = odo_map_slam_ms_samples.empty()
+        ? 0.0
+        : odo_map_slam_ms_samples[odo_map_slam_ms_samples.size() / 2];
+    const double p95_ms = odo_map_slam_ms_samples.empty()
+        ? 0.0
+        : odo_map_slam_ms_samples[(odo_map_slam_ms_samples.size() * 95) / 100];
 
     const auto& lcd = last_map_res.loop_closure.diagnostics;
     std::println(
-        "[Video Full-Lap Loop Closure (f=0..{})] confirmed_landmarks: {} | verified_closures: {} (active frames: {}) | lap_completed: {} (laps: {}, first_frame: {}) | corr_pose: {:.2f}m / {:.1f} deg | corr_map_med/max: {:.2f}/{:.2f}m",
+        "[Video Full-Lap Loop Closure (f=0..{})] confirmed_landmarks: {} | verified_closures: {} (active frames: {}) | lap_completed: {} (laps: {}, first_frame: {}) | corr_pose: {:.2f}m / {:.1f} deg | corr_map_med/max: {:.2f}/{:.2f}m | lap2_map_drift_med: {:.3f}m | Odo/Map/SLAM p50/p95/max: {:.2f}/{:.2f}/{:.2f} ms (post-lap max: {:.2f} ms, lap2 opt: {}/{})",
         last_slam_res.optimized_trajectory.size(),
         last_map_res.diagnostics.confirmed_landmarks,
         lcd.total_closures_verified,
@@ -721,11 +773,18 @@ void test_real_video_full_lap_loop_closure() {
         utils::siValue(last_slam_res.closure_correction.pose_translation_correction),
         utils::degValue(last_slam_res.closure_correction.pose_yaw_correction),
         utils::siValue(last_slam_res.closure_correction.median_landmark_shift),
-        utils::siValue(last_slam_res.closure_correction.max_landmark_shift)
+        utils::siValue(last_slam_res.closure_correction.max_landmark_shift),
+        lap2_map_drift_med_m,
+        p50_ms,
+        p95_ms,
+        max_odo_map_slam_ms,
+        max_post_lap_ms,
+        lap2_optimized_frames,
+        lap2_total_frames
     );
 
     EXPECT_TRUE(lcd.total_closures_verified >= 1);
-    EXPECT_TRUE(verified_closure_frames >= 5);
+    EXPECT_TRUE(verified_closure_frames >= 200);
     EXPECT_TRUE(lcd.lap_completed);
     EXPECT_TRUE(lcd.completed_lap_count >= 1);
     EXPECT_TRUE(lcd.first_lap_completion_frame.has_value());
@@ -733,6 +792,17 @@ void test_real_video_full_lap_loop_closure() {
         EXPECT_TRUE(*lcd.first_lap_completion_frame >= 400);
     }
     EXPECT_TRUE(last_slam_res.closure_correction.has_correction);
+    // Verify SLAM/map quality across Lap 2: no duplicate landmark explosion and stable Pass-1 map.
+    EXPECT_TRUE(last_map_res.diagnostics.confirmed_landmarks >= 120);
+    EXPECT_TRUE(last_map_res.diagnostics.confirmed_landmarks <= 155);
+    EXPECT_TRUE(lap2_map_drift_med_m < 0.15);
+    EXPECT_TRUE(last_slam_res.diagnostics.final_cost < 250.0);
+    // Verify Lap 2 obeys cadence (no every-frame solve storm) and runs strictly faster than real-time (< 25 ms max).
+    EXPECT_TRUE(lap2_total_frames >= 200);
+    EXPECT_TRUE(lap2_optimized_frames * 2 <= lap2_total_frames);
+    EXPECT_TRUE(p95_ms < 12.0);
+    EXPECT_TRUE(max_odo_map_slam_ms < 25.0);
+    EXPECT_TRUE(max_post_lap_ms < 10.0);
 }
 
 } // namespace

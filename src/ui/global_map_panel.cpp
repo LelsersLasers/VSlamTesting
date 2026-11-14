@@ -21,6 +21,21 @@ struct WorldViewportTransform {
     double max_y_m{15.0};
 };
 
+// Number of frames (~3s at 30 FPS) to display the transient before/after loop-closure correction overlay.
+inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
+
+// Returns true when the transient before/after loop-closure trajectory and landmark shift overlay should be shown.
+[[nodiscard]] bool is_closure_correction_overlay_active(const SlamSnapshot& snapshot) noexcept {
+    if (!snapshot.closure_correction.has_correction) {
+        return false;
+    }
+    if (snapshot.frame_index < snapshot.closure_correction.closure_frame_index) {
+        return false;
+    }
+    return (snapshot.frame_index - snapshot.closure_correction.closure_frame_index) <=
+           CLOSURE_OVERLAY_DISPLAY_FRAMES;
+}
+
 // Computes an auto-framing WorldViewportTransform that encompasses the trajectory and confirmed/inlier cones,
 // quantizing span steps so transient far-field detections do not cause viewport zoom jitter.
 [[nodiscard]] WorldViewportTransform compute_world_viewport(
@@ -49,7 +64,7 @@ struct WorldViewportTransform {
     for (const utils::Position2d& raw_pt : snapshot.raw_odometry_positions) {
         expand_bounds(raw_pt);
     }
-    if (snapshot.closure_correction.has_correction) {
+    if (is_closure_correction_overlay_active(snapshot)) {
         for (const utils::Position2d& pre_pt :
              snapshot.closure_correction.before_trajectory_positions) {
             expand_bounds(pre_pt);
@@ -537,22 +552,23 @@ void draw_landmark_status_legend(
     const std::string rej_str = std::format("Rejected ({})", diag.rejected_landmarks);
     draw_list->AddText(ImVec2(text_x, y_rej - 7.0f), IM_COL32(215, 115, 115, 205), rej_str.c_str());
 
-    // Row 4: Pre-Closure / Raw Odom Reference
+    // Row 4: Pre-Closure / Raw Odom Reference (mutually exclusive so only one reference line is shown at a time).
+    const bool show_closure_ref = is_closure_correction_overlay_active(snapshot);
     const float y_raw = y0 + 71.0f;
     draw_list->AddLine(
         ImVec2(marker_x - 6.0f, y_raw),
         ImVec2(marker_x + 6.0f, y_raw),
-        snapshot.closure_correction.has_correction
+        show_closure_ref
             ? IM_COL32(255, 145, 95, 200)
             : IM_COL32(150, 165, 190, 150),
         1.8f
     );
     draw_list->AddText(
         ImVec2(text_x, y_raw - 7.0f),
-        snapshot.closure_correction.has_correction
+        show_closure_ref
             ? IM_COL32(255, 175, 130, 230)
             : IM_COL32(165, 178, 198, 210),
-        snapshot.closure_correction.has_correction ? "Pre-Closure Ref" : "Raw Odom Ref"
+        show_closure_ref ? "Pre-Closure Ref" : "Raw Odom Ref"
     );
 
     // Row 5: Loop Closure Correspondences
@@ -577,19 +593,29 @@ void draw_landmark_status_legend(
     draw_list->AddText(ImVec2(text_x, y_lap - 7.0f), lap_col, lap_str.c_str());
 }
 
-// Draws before/after map and trajectory correction overlays produced by loop-closure reoptimization.
+// Draws before/after map and trajectory correction overlays during the transient highlight window after loop closure.
 void draw_before_after_closure_correction(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const estimator::LoopClosureCorrectionSnapshot& correction
+    const SlamSnapshot& snapshot
 ) {
-    if (!correction.has_correction) {
+    if (!is_closure_correction_overlay_active(snapshot)) {
         return;
     }
 
+    const estimator::LoopClosureCorrectionSnapshot& correction = snapshot.closure_correction;
+    const uint64_t age_frames = snapshot.frame_index - correction.closure_frame_index;
+    const double fade = std::clamp(
+        1.0 - 0.65 * (static_cast<double>(age_frames) /
+                      static_cast<double>(CLOSURE_OVERLAY_DISPLAY_FRAMES)),
+        0.35,
+        1.0
+    );
+
     // 1. Pre-closure trajectory path (warm coral reference curve behind the optimized path).
     if (correction.before_trajectory_positions.size() >= 2) {
-        const ImU32 before_col = IM_COL32(255, 140, 90, 125);
+        const auto line_alpha = static_cast<uint8_t>(std::lround(145.0 * fade));
+        const ImU32 before_col = IM_COL32(255, 140, 90, line_alpha);
         for (size_t i = 1; i < correction.before_trajectory_positions.size(); ++i) {
             const ImVec2 p0 = viewport.to_screen(correction.before_trajectory_positions[i - 1]);
             const ImVec2 p1 = viewport.to_screen(correction.before_trajectory_positions[i]);
@@ -598,9 +624,11 @@ void draw_before_after_closure_correction(
     }
 
     // 2. Landmark shift vectors from pre-closure position to post-closure optimized position.
-    constexpr double min_visible_shift_m = 0.05;
-    const ImU32 ghost_col = IM_COL32(255, 150, 100, 130);
-    const ImU32 arrow_col = IM_COL32(255, 175, 115, 175);
+    constexpr double min_visible_shift_m = 0.15;
+    const auto ghost_alpha = static_cast<uint8_t>(std::lround(135.0 * fade));
+    const auto arrow_alpha = static_cast<uint8_t>(std::lround(180.0 * fade));
+    const ImU32 ghost_col = IM_COL32(255, 150, 100, ghost_alpha);
+    const ImU32 arrow_col = IM_COL32(255, 175, 115, arrow_alpha);
     for (const estimator::LandmarkCorrectionVector& lmc : correction.landmark_corrections) {
         const double shift_m =
             (utils::siValue(lmc.after_position) - utils::siValue(lmc.before_position)).norm();
@@ -609,7 +637,7 @@ void draw_before_after_closure_correction(
         }
         const ImVec2 before_px = viewport.to_screen(lmc.before_position);
         const ImVec2 after_px = viewport.to_screen(lmc.after_position);
-        draw_list->AddCircle(before_px, 3.4f, ghost_col, 12, 1.1f);
+        draw_list->AddCircle(before_px, 3.2f, ghost_col, 12, 1.1f);
         draw_list->AddLine(before_px, after_px, arrow_col, 1.3f);
     }
 }
@@ -934,16 +962,19 @@ void draw_global_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
-            draw_raw_odometry_reference(
-                draw_list,
-                tf.viewport,
-                slam_snapshot.raw_odometry_positions
-            );
-            draw_before_after_closure_correction(
-                draw_list,
-                tf.viewport,
-                slam_snapshot.closure_correction
-            );
+            if (is_closure_correction_overlay_active(slam_snapshot)) {
+                draw_before_after_closure_correction(
+                    draw_list,
+                    tf.viewport,
+                    slam_snapshot
+                );
+            } else {
+                draw_raw_odometry_reference(
+                    draw_list,
+                    tf.viewport,
+                    slam_snapshot.raw_odometry_positions
+                );
+            }
             draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
             draw_loop_closure_candidates_and_correspondences(
                 draw_list,
