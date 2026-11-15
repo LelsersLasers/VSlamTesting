@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
 
 #include <Eigen/Core>
 #include <imgui.h>
@@ -12,6 +14,7 @@
 namespace ui {
 
 inline constexpr int32_t DEFAULT_ELLIPSE_SEGMENTS = 32;
+inline constexpr utils::Speed DEFAULT_MAX_COLOR_SPEED = utils::speed(15.0);
 
 // Uniform scale and screen-space origin mapping 2D ISO 8855 coordinates ($+X$ up, $+Y$ left) to ImGui screen pixels.
 struct MapViewport {
@@ -28,8 +31,23 @@ struct MapViewport {
     uint8_t alpha = 255
 ) noexcept;
 
-// Draws a $k_\sigma$ 2D covariance ellipse centered at center_pos in ISO 8855 coordinates:
+// Maps an estimated speed $v \in [0, v_{\max}]$ to a smooth RGB color ramp (Blue -> Cyan/Teal -> Warm Amber/Orange).
+[[nodiscard]] ImU32 speed_to_color(
+    utils::Speed speed,
+    uint8_t alpha = 255,
+    utils::Speed max_speed = DEFAULT_MAX_COLOR_SPEED
+) noexcept;
+
+// Samples a $k_\sigma$ 2D covariance ellipse boundary in ISO 8855 coordinates ($Z = 0$):
 // $$ \mathbf{e}(\alpha) = \boldsymbol{\mu} + k_\sigma \left(\sqrt{\lambda_0}\cos\alpha\,\mathbf{v}_0 + \sqrt{\lambda_1}\sin\alpha\,\mathbf{v}_1\right), \quad \alpha \in [0, 2\pi) $$
+[[nodiscard]] std::optional<std::array<utils::Position2d, DEFAULT_ELLIPSE_SEGMENTS>>
+sample_covariance_ellipse_points(
+    const utils::Position2d& center_pos,
+    const Eigen::Matrix2d& cov_m2,
+    double sigma_scale
+) noexcept;
+
+// Draws a $k_\sigma$ 2D covariance ellipse centered at center_pos in ISO 8855 coordinates.
 void draw_covariance_ellipse(
     ImDrawList* draw_list,
     const MapViewport& viewport,

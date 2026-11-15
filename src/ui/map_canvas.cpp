@@ -27,19 +27,46 @@ ImU32 cone_color_to_imgui(
     return IM_COL32(rgb.r, rgb.g, rgb.b, alpha);
 }
 
-void draw_covariance_ellipse(
-    ImDrawList* draw_list,
-    const MapViewport& viewport,
+ImU32 speed_to_color(
+    utils::Speed speed,
+    uint8_t alpha,
+    utils::Speed max_speed
+) noexcept {
+    const double max_v = std::max(1.0e-3, utils::siValue(max_speed));
+    const double norm_v = std::clamp(std::abs(utils::siValue(speed)) / max_v, 0.0, 1.0);
+
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    if (norm_v < 0.5) {
+        const double t = norm_v * 2.0;
+        r = (1.0 - t) * 35.0  + t * 0.0;
+        g = (1.0 - t) * 115.0 + t * 215.0;
+        b = (1.0 - t) * 255.0 + t * 185.0;
+    } else {
+        const double t = (norm_v - 0.5) * 2.0;
+        r = (1.0 - t) * 0.0   + t * 255.0;
+        g = (1.0 - t) * 215.0 + t * 155.0;
+        b = (1.0 - t) * 185.0 + t * 30.0;
+    }
+
+    return IM_COL32(
+        static_cast<uint8_t>(std::lround(r)),
+        static_cast<uint8_t>(std::lround(g)),
+        static_cast<uint8_t>(std::lround(b)),
+        alpha
+    );
+}
+
+std::optional<std::array<utils::Position2d, DEFAULT_ELLIPSE_SEGMENTS>>
+sample_covariance_ellipse_points(
     const utils::Position2d& center_pos,
     const Eigen::Matrix2d& cov_m2,
-    double sigma_scale,
-    ImU32 fill_col,
-    ImU32 stroke_col,
-    float stroke_width
-) {
+    double sigma_scale
+) noexcept {
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(cov_m2);
     if (solver.info() != Eigen::Success) {
-        return;
+        return std::nullopt;
     }
 
     const Eigen::Vector2d evals = solver.eigenvalues();
@@ -50,14 +77,40 @@ void draw_covariance_ellipse(
     const Eigen::Vector2d axis_1_m = sigma_1_m * evecs.col(1);
     const Eigen::Vector2d center_m = utils::siValue(center_pos);
 
-    std::array<ImVec2, DEFAULT_ELLIPSE_SEGMENTS> pts{};
+    std::array<utils::Position2d, DEFAULT_ELLIPSE_SEGMENTS> world_pts{};
     for (int32_t i = 0; i < DEFAULT_ELLIPSE_SEGMENTS; ++i) {
         const double angle_rad =
             (2.0 * std::numbers::pi * static_cast<double>(i)) /
             static_cast<double>(DEFAULT_ELLIPSE_SEGMENTS);
         const Eigen::Vector2d pt_m =
             center_m + std::cos(angle_rad) * axis_0_m + std::sin(angle_rad) * axis_1_m;
-        pts[static_cast<size_t>(i)] = viewport.to_screen(utils::pos2d(pt_m));
+        world_pts[static_cast<size_t>(i)] = utils::pos2d(pt_m);
+    }
+    return world_pts;
+}
+
+void draw_covariance_ellipse(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const utils::Position2d& center_pos,
+    const Eigen::Matrix2d& cov_m2,
+    double sigma_scale,
+    ImU32 fill_col,
+    ImU32 stroke_col,
+    float stroke_width
+) {
+    const auto world_pts = sample_covariance_ellipse_points(
+        center_pos,
+        cov_m2,
+        sigma_scale
+    );
+    if (!world_pts.has_value()) {
+        return;
+    }
+
+    std::array<ImVec2, DEFAULT_ELLIPSE_SEGMENTS> pts{};
+    for (size_t i = 0; i < world_pts->size(); ++i) {
+        pts[i] = viewport.to_screen((*world_pts)[i]);
     }
 
     draw_list->AddConvexPolyFilled(

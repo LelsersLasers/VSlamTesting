@@ -131,35 +131,6 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
     };
 }
 
-// Maps an estimated speed $v \in [0, v_{\max}]$ to a smooth RGB color ramp
-// (Blue -> Cyan/Teal -> Warm Amber/Orange, matching sample_ui.png).
-[[nodiscard]] ImU32 speed_to_color(utils::Speed speed, uint8_t alpha = 255) noexcept {
-    const double max_v = utils::siValue(GLOBAL_MAP_MAX_COLOR_SPEED);
-    const double norm_v = std::clamp(std::abs(utils::siValue(speed)) / max_v, 0.0, 1.0);
-
-    double r = 0.0;
-    double g = 0.0;
-    double b = 0.0;
-    if (norm_v < 0.5) {
-        const double t = norm_v * 2.0;
-        r = (1.0 - t) * 35.0  + t * 0.0;
-        g = (1.0 - t) * 115.0 + t * 215.0;
-        b = (1.0 - t) * 255.0 + t * 185.0;
-    } else {
-        const double t = (norm_v - 0.5) * 2.0;
-        r = (1.0 - t) * 0.0   + t * 255.0;
-        g = (1.0 - t) * 215.0 + t * 155.0;
-        b = (1.0 - t) * 185.0 + t * 30.0;
-    }
-
-    return IM_COL32(
-        static_cast<uint8_t>(std::lround(r)),
-        static_cast<uint8_t>(std::lround(g)),
-        static_cast<uint8_t>(std::lround(b)),
-        alpha
-    );
-}
-
 // Selects a clean metric grid spacing (5m, 10m, 25m) based on viewport span.
 [[nodiscard]] double choose_grid_step_m(const WorldViewportTransform& tf) noexcept {
     const double max_span = std::max(tf.max_x_m - tf.min_x_m, tf.max_y_m - tf.min_y_m);
@@ -723,7 +694,7 @@ void draw_speed_colored_trajectory(
         const ImVec2 p1 = viewport.to_screen(curr.world_from_vehicle.translation);
 
         const ImU32 seg_col = curr.pose_observable
-            ? speed_to_color(curr.smoothed_speed, 240)
+            ? speed_to_color(curr.smoothed_speed, 240, GLOBAL_MAP_MAX_COLOR_SPEED)
             : IM_COL32(160, 165, 175, 145);
         const float thickness = curr.pose_observable ? 3.2f : 1.8f;
         draw_list->AddLine(p0, p1, seg_col, thickness);
@@ -786,7 +757,7 @@ void draw_speed_legend(
         draw_list->AddRectFilled(
             ImVec2(sx0, y0),
             ImVec2(sx0 + step_w + 0.5f, y0 + bar_h),
-            speed_to_color(s)
+            speed_to_color(s, 255, GLOBAL_MAP_MAX_COLOR_SPEED)
         );
     }
 
