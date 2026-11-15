@@ -84,6 +84,7 @@ add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/map_canvas.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/track_3d_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/tracking_overlay.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewer.cpp"
 )

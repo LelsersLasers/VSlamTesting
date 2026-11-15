@@ -14,6 +14,7 @@
 
 #include "ui/global_map_panel.hpp"
 #include "ui/local_map_panel.hpp"
+#include "ui/track_3d_panel.hpp"
 
 namespace ui {
 
@@ -104,31 +105,31 @@ static void draw_workspace(
         );
         ImGui::Separator();
 
-        // Split workspace into a 2x2 grid:
-        // Row 1: 1. Original Frame (left) and 2. Cone Detections & Temporal Tracking (right).
-        // Row 2: 3. Local Cone Map (left) and 4. Factor-Graph SLAM Global Map & Optimized Trajectory (right).
+        // Split workspace into a 2-row layout for the 5 views:
+        // Row 1 (3 columns): 1. Original Frame, 2. Cone Detections & Tracking, 3. Local Cone Map.
+        // Row 2 (2 columns): 4. Factor-Graph SLAM Global Map (2D), 5. 3D Track View (Rigid Follow Camera).
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
         const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
-        const float col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
+        const float top_col_width = std::max(0.0f, (avail.x - 2.0f * spacing_x) / 3.0f);
+        const float bottom_col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
-        // Row 1: 1. Original Frame (left) and 2. Cone Detections & Temporal Tracking (right).
+        // Row 1: 1. Original Frame (left), 2. Cone Detections & Temporal Tracking (middle), 3. Local Cone Map (right).
         draw_frame_panel(
             "OriginalFramePanel",
             "1. Original Frame (Raw Video)",
             original_tex,
-            ImVec2(col_width, row_height)
+            ImVec2(top_col_width, row_height)
         );
         ImGui::SameLine();
         draw_frame_panel(
             "DetectionsFramePanel",
             "2. Cone Detections & Temporal Tracking (Track IDs + Innovation + Ambiguity)",
             detections_tex,
-            ImVec2(0.0f, row_height)
+            ImVec2(top_col_width, row_height)
         );
-
-        // Row 2: 3. Local Tracked Cone Map (left) and 4. Factor-Graph SLAM Global Map & Optimized Trajectory (right).
+        ImGui::SameLine();
         draw_local_map_panel(
             "LocalMapPanel",
             "3. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
@@ -136,12 +137,21 @@ static void draw_workspace(
             vision_snapshot.associations,
             vision_snapshot.diagnostics,
             calibration,
-            ImVec2(col_width, 0.0f)
+            ImVec2(0.0f, row_height)
         );
-        ImGui::SameLine();
+
+        // Row 2: 4. Factor-Graph SLAM Global Map (left) and 5. 3D Track View (right).
         draw_global_map_panel(
             "GlobalMapPanel",
             "4. Factor-Graph SLAM Global Map & Optimized Trajectory",
+            slam_snapshot,
+            ImVec2(bottom_col_width, 0.0f)
+        );
+        ImGui::SameLine();
+        draw_track_3d_panel(
+            "Track3dPanel",
+            "5. 3D Track View (Rigid Follow Camera)",
+            vision_snapshot.tracks,
             slam_snapshot,
             ImVec2(0.0f, 0.0f)
         );
