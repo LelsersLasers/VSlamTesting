@@ -1,0 +1,371 @@
+#include "planning/delaunay.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <utility>
+
+#include <Eigen/Core>
+
+namespace planning {
+
+namespace {
+
+// Minimum twice-signed-area threshold $|(b - a) \times (c - a)|$ for a non-collinear triangle ($m^2$).
+inline constexpr double MIN_TRIANGLE_TWICE_AREA_M2 = 1.0e-8;
+
+// Minimum Euclidean separation between distinct input vertices ($m$).
+inline constexpr double MIN_DISTINCT_VERTEX_SEPARATION_M = 1.0e-4;
+
+// Scale factor for the enclosing super-triangle relative to the point-cloud bounding span.
+inline constexpr double SUPER_TRIANGLE_SPAN_SCALE = 20.0;
+
+// Internal working triangle representation caching raw meter coordinates of circumcenter and circumradius squared.
+struct WorkingTriangle {
+    std::array<size_t, 3> v{0, 0, 0};
+    Eigen::Vector2d center_m{Eigen::Vector2d::Zero()};
+    double radius_sq_m2{0.0};
+};
+
+// Undirected edge between two vertex indices $(a, b)$ canonicalized so $u = \min(a, b)$ and $v = \max(a, b)$.
+struct IndexedEdge {
+    size_t u{0};
+    size_t v{0};
+
+    constexpr IndexedEdge(size_t a, size_t b) noexcept
+        : u(std::min(a, b)),
+          v(std::max(a, b)) {}
+
+    [[nodiscard]] constexpr bool operator==(const IndexedEdge&) const noexcept = default;
+};
+
+// Computes the 2D cross product $(b - a) \times (c - a)$ (twice the signed area of $\triangle abc$).
+[[nodiscard]] double twice_signed_triangle_area_m2(
+    const Eigen::Vector2d& a,
+    const Eigen::Vector2d& b,
+    const Eigen::Vector2d& c
+) noexcept {
+    return (b.x() - a.x()) * (c.y() - a.y()) -
+           (b.y() - a.y()) * (c.x() - a.x());
+}
+
+// Constructs a CCW-oriented WorkingTriangle and computes its circumcircle, or returns std::nullopt if collinear.
+[[nodiscard]] std::optional<WorkingTriangle> make_working_triangle(
+    size_t i0,
+    size_t i1,
+    size_t i2,
+    std::span<const Eigen::Vector2d> coords_m
+) noexcept {
+    const Eigen::Vector2d& a = coords_m[i0];
+    const Eigen::Vector2d& b = coords_m[i1];
+    const Eigen::Vector2d& c = coords_m[i2];
+
+    double area2 = twice_signed_triangle_area_m2(a, b, c);
+    if (std::abs(area2) <= MIN_TRIANGLE_TWICE_AREA_M2) {
+        return std::nullopt;
+    }
+
+    // Orient vertices counter-clockwise so $area2 > 0$.
+    if (area2 < 0.0) {
+        std::swap(i1, i2);
+        area2 = -area2;
+    }
+
+    const Eigen::Vector2d& p0 = coords_m[i0];
+    const Eigen::Vector2d d1 = coords_m[i1] - p0;
+    const Eigen::Vector2d d2 = coords_m[i2] - p0;
+
+    const double denom = 2.0 * (d1.x() * d2.y() - d1.y() * d2.x());
+    if (std::abs(denom) <= MIN_TRIANGLE_TWICE_AREA_M2) {
+        return std::nullopt;
+    }
+
+    const double d1_sq = d1.squaredNorm();
+    const double d2_sq = d2.squaredNorm();
+    const Eigen::Vector2d rel_center(
+        (d2.y() * d1_sq - d1.y() * d2_sq) / denom,
+        (d1.x() * d2_sq - d2.x() * d1_sq) / denom
+    );
+
+    const Eigen::Vector2d center_m = p0 + rel_center;
+    const double radius_sq_m2 = rel_center.squaredNorm();
+    if (!center_m.allFinite() || !std::isfinite(radius_sq_m2)) {
+        return std::nullopt;
+    }
+
+    return WorkingTriangle{
+        .v = {i0, i1, i2},
+        .center_m = center_m,
+        .radius_sq_m2 = radius_sq_m2
+    };
+}
+
+// Returns true when point_m lies inside or on the boundary of tri's circumcircle (within relative tolerance).
+[[nodiscard]] bool is_point_in_working_circumcircle(
+    const Eigen::Vector2d& point_m,
+    const WorkingTriangle& tri
+) noexcept {
+    const double dist_sq = (point_m - tri.center_m).squaredNorm();
+    const double tol = 1.0e-10 * std::max(1.0, tri.radius_sq_m2);
+    return dist_sq <= (tri.radius_sq_m2 + tol);
+}
+
+// Extracts unique undirected edges and their incident triangle indices from a list of DelaunayTriangles.
+[[nodiscard]] std::vector<DelaunayEdge> extract_unique_edges(
+    std::span<const DelaunayTriangle> triangles,
+    std::span<const Eigen::Vector2d> coords_m
+) {
+    struct EdgeRecord {
+        size_t u{0};
+        size_t v{0};
+        std::optional<size_t> tri_a{};
+        std::optional<size_t> tri_b{};
+    };
+
+    std::vector<EdgeRecord> records;
+    records.reserve(triangles.size() * 3);
+
+    auto add_half_edge = [&](size_t a, size_t b, size_t tri_idx) {
+        const size_t u = std::min(a, b);
+        const size_t v = std::max(a, b);
+        for (EdgeRecord& rec : records) {
+            if (rec.u == u && rec.v == v) {
+                if (!rec.tri_b.has_value()) {
+                    rec.tri_b = tri_idx;
+                }
+                return;
+            }
+        }
+        records.push_back(EdgeRecord{
+            .u = u,
+            .v = v,
+            .tri_a = tri_idx,
+            .tri_b = std::nullopt
+        });
+    };
+
+    for (size_t t_idx = 0; t_idx < triangles.size(); ++t_idx) {
+        const auto& v = triangles[t_idx].vertices;
+        add_half_edge(v[0], v[1], t_idx);
+        add_half_edge(v[1], v[2], t_idx);
+        add_half_edge(v[2], v[0], t_idx);
+    }
+
+    std::ranges::sort(records, [](const EdgeRecord& lhs, const EdgeRecord& rhs) {
+        return (lhs.u != rhs.u) ? (lhs.u < rhs.u) : (lhs.v < rhs.v);
+    });
+
+    std::vector<DelaunayEdge> edges;
+    edges.reserve(records.size());
+    for (const EdgeRecord& rec : records) {
+        const Eigen::Vector2d& pu = coords_m[rec.u];
+        const Eigen::Vector2d& pv = coords_m[rec.v];
+        const double len_m = (pv - pu).norm();
+        const Eigen::Vector2d mid_m = 0.5 * (pu + pv);
+        edges.push_back(DelaunayEdge{
+            .u = rec.u,
+            .v = rec.v,
+            .length = utils::length(len_m),
+            .midpoint = utils::pos2d(mid_m),
+            .tri_a = rec.tri_a,
+            .tri_b = rec.tri_b
+        });
+    }
+    return edges;
+}
+
+// Builds fallback sequential edges along the principal axis when input points are collinear or $N = 2$.
+[[nodiscard]] std::vector<DelaunayEdge> build_collinear_fallback_edges(
+    std::span<const size_t> valid_indices,
+    std::span<const Eigen::Vector2d> coords_m
+) {
+    if (valid_indices.size() < 2) {
+        return {};
+    }
+
+    std::vector<size_t> sorted_idx(valid_indices.begin(), valid_indices.end());
+    std::ranges::sort(sorted_idx, [&](size_t a, size_t b) {
+        const Eigen::Vector2d& pa = coords_m[a];
+        const Eigen::Vector2d& pb = coords_m[b];
+        if (std::abs(pa.x() - pb.x()) > 1.0e-6) {
+            return pa.x() < pb.x();
+        }
+        return pa.y() < pb.y();
+    });
+
+    std::vector<DelaunayEdge> edges;
+    edges.reserve(sorted_idx.size() - 1);
+    for (size_t k = 1; k < sorted_idx.size(); ++k) {
+        const size_t u = std::min(sorted_idx[k - 1], sorted_idx[k]);
+        const size_t v = std::max(sorted_idx[k - 1], sorted_idx[k]);
+        const Eigen::Vector2d& pu = coords_m[u];
+        const Eigen::Vector2d& pv = coords_m[v];
+        edges.push_back(DelaunayEdge{
+            .u = u,
+            .v = v,
+            .length = utils::length((pv - pu).norm()),
+            .midpoint = utils::pos2d(0.5 * (pu + pv)),
+            .tri_a = std::nullopt,
+            .tri_b = std::nullopt
+        });
+    }
+    return edges;
+}
+
+} // namespace
+
+bool point_strictly_inside_circumcircle(
+    const utils::Position2d& query_point,
+    const DelaunayTriangle& tri,
+    double rel_eps
+) noexcept {
+    const Eigen::Vector2d q_m = utils::siValue(query_point);
+    const Eigen::Vector2d c_m = utils::siValue(tri.circumcenter);
+    const double r_m = utils::siValue(tri.circumradius);
+    const double r_sq = r_m * r_m;
+    const double dist_sq = (q_m - c_m).squaredNorm();
+    const double margin = rel_eps * std::max(1.0, r_sq);
+    return dist_sq < (r_sq - margin);
+}
+
+DelaunayMesh compute_delaunay_triangulation(
+    std::span<const utils::Position2d> points
+) {
+    DelaunayMesh mesh;
+    const size_t n = points.size();
+    if (n < 2) {
+        return mesh;
+    }
+
+    // Extract raw meter coordinates and deduplicate near-coincident vertices.
+    std::vector<Eigen::Vector2d> coords_m(n + 3, Eigen::Vector2d::Zero());
+    std::vector<size_t> unique_indices;
+    unique_indices.reserve(n);
+
+    double min_x =  1.0e30;
+    double max_x = -1.0e30;
+    double min_y =  1.0e30;
+    double max_y = -1.0e30;
+
+    for (size_t i = 0; i < n; ++i) {
+        const Eigen::Vector2d pt_m = utils::siValue(points[i]);
+        coords_m[i] = pt_m;
+        if (!pt_m.allFinite()) {
+            continue;
+        }
+
+        bool is_duplicate = false;
+        for (size_t prev_idx : unique_indices) {
+            if ((pt_m - coords_m[prev_idx]).squaredNorm() <
+                MIN_DISTINCT_VERTEX_SEPARATION_M * MIN_DISTINCT_VERTEX_SEPARATION_M) {
+                is_duplicate = true;
+                break;
+            }
+        }
+        if (is_duplicate) {
+            continue;
+        }
+
+        unique_indices.push_back(i);
+        min_x = std::min(min_x, pt_m.x());
+        max_x = std::max(max_x, pt_m.x());
+        min_y = std::min(min_y, pt_m.y());
+        max_y = std::max(max_y, pt_m.y());
+    }
+
+    if (unique_indices.size() < 2) {
+        return mesh;
+    }
+    if (unique_indices.size() == 2) {
+        mesh.edges = build_collinear_fallback_edges(unique_indices, coords_m);
+        return mesh;
+    }
+
+    // Construct an enclosing super-triangle at indices (n, n + 1, n + 2).
+    const double span = std::max({1.0, max_x - min_x, max_y - min_y});
+    const double mid_x = 0.5 * (min_x + max_x);
+    const double mid_y = 0.5 * (min_y + max_y);
+    const double delta = SUPER_TRIANGLE_SPAN_SCALE * span;
+
+    const size_t super_v0 = n;
+    const size_t super_v1 = n + 1;
+    const size_t super_v2 = n + 2;
+    coords_m[super_v0] = Eigen::Vector2d(mid_x - 2.0 * delta, mid_y - delta);
+    coords_m[super_v1] = Eigen::Vector2d(mid_x + 2.0 * delta, mid_y - delta);
+    coords_m[super_v2] = Eigen::Vector2d(mid_x,               mid_y + 2.0 * delta);
+
+    std::vector<WorkingTriangle> working_tris;
+    working_tris.reserve(unique_indices.size() * 2 + 4);
+    if (const auto super_tri = make_working_triangle(super_v0, super_v1, super_v2, coords_m);
+        super_tri.has_value()) {
+        working_tris.push_back(*super_tri);
+    }
+
+    std::vector<IndexedEdge> polygon_edges;
+    std::vector<WorkingTriangle> surviving_tris;
+
+    // Bowyer-Watson incremental point insertion.
+    for (size_t pt_idx : unique_indices) {
+        const Eigen::Vector2d& pt_m = coords_m[pt_idx];
+        polygon_edges.clear();
+        surviving_tris.clear();
+        surviving_tris.reserve(working_tris.size() + 6);
+
+        for (const WorkingTriangle& tri : working_tris) {
+            if (is_point_in_working_circumcircle(pt_m, tri)) {
+                polygon_edges.emplace_back(tri.v[0], tri.v[1]);
+                polygon_edges.emplace_back(tri.v[1], tri.v[2]);
+                polygon_edges.emplace_back(tri.v[2], tri.v[0]);
+            } else {
+                surviving_tris.push_back(tri);
+            }
+        }
+
+        // Retain only boundary edges of the cavity (edges that appear exactly once among bad triangles).
+        for (size_t i = 0; i < polygon_edges.size(); ++i) {
+            bool shared = false;
+            for (size_t j = 0; j < polygon_edges.size(); ++j) {
+                if (i != j && polygon_edges[i] == polygon_edges[j]) {
+                    shared = true;
+                    break;
+                }
+            }
+            if (!shared) {
+                if (const auto new_tri = make_working_triangle(
+                        polygon_edges[i].u,
+                        polygon_edges[i].v,
+                        pt_idx,
+                        coords_m
+                    );
+                    new_tri.has_value()) {
+                    surviving_tris.push_back(*new_tri);
+                }
+            }
+        }
+
+        working_tris = std::move(surviving_tris);
+    }
+
+    // Discard triangles incident to the artificial super-triangle vertices.
+    mesh.triangles.reserve(working_tris.size());
+    for (const WorkingTriangle& tri : working_tris) {
+        if (tri.v[0] >= n || tri.v[1] >= n || tri.v[2] >= n) {
+            continue;
+        }
+        mesh.triangles.push_back(DelaunayTriangle{
+            .vertices = tri.v,
+            .circumcenter = utils::pos2d(tri.center_m),
+            .circumradius = utils::length(std::sqrt(std::max(0.0, tri.radius_sq_m2)))
+        });
+    }
+
+    if (mesh.triangles.empty()) {
+        mesh.edges = build_collinear_fallback_edges(unique_indices, coords_m);
+        return mesh;
+    }
+
+    mesh.edges = extract_unique_edges(mesh.triangles, coords_m);
+    return mesh;
+}
+
+} // namespace planning

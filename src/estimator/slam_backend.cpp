@@ -510,7 +510,15 @@ SlamBackendResult SlamBackend::update(
         if (pose_var.is_valid() && solved_state.contains(pose_var)) {
             opt_node.world_from_vehicle = solved_state.pose(pose_var);
             active_indices.push_back(k);
-        } else if (pose_var.is_valid() && this->warm_start_state_.contains(pose_var)) {
+        } else if (build_cfg.fix_historical_poses_outside_window &&
+                   k < this->latest_result_.optimized_trajectory.size() &&
+                   this->latest_result_.optimized_trajectory[k].pose_id == opt_node.pose_id) {
+            opt_node.world_from_vehicle =
+                this->latest_result_.optimized_trajectory[k].world_from_vehicle;
+            active_indices.push_back(k);
+        } else if (build_cfg.fix_historical_poses_outside_window &&
+                   pose_var.is_valid() &&
+                   this->warm_start_state_.contains(pose_var)) {
             opt_node.world_from_vehicle = this->warm_start_state_.pose(pose_var);
             active_indices.push_back(k);
         }
@@ -560,39 +568,6 @@ SlamBackendResult SlamBackend::update(
             interp_pose.yaw = geometry::wrap_angle(
                 interp_pose.yaw + utils::angle(alpha * dyaw_err_rad)
             );
-            const utils::VariableId interp_var =
-                utils::pose_variable_id(result.optimized_trajectory[j].pose_id);
-            if (interp_var.is_valid()) {
-                solved_state.set_pose(interp_var, interp_pose);
-            }
-        }
-    }
-
-    if (opt_summary.succeeded()) {
-        if (this->warm_start_state_.empty() || !build_cfg.fix_historical_poses_outside_window) {
-            this->warm_start_state_ = solved_state;
-        } else {
-            for (const slam::State::VariableEntry& entry : solved_state.entries()) {
-                if (std::holds_alternative<slam::Pose2dBlock>(entry.storage)) {
-                    this->warm_start_state_.set_pose(
-                        entry.id,
-                        std::get<slam::Pose2dBlock>(entry.storage).value()
-                    );
-                } else if (std::holds_alternative<slam::Landmark2dBlock>(entry.storage)) {
-                    this->warm_start_state_.set_landmark(
-                        entry.id,
-                        std::get<slam::Landmark2dBlock>(entry.storage).value()
-                    );
-                }
-            }
-        }
-        const bool closes_to_start_zone =
-            loop_closure.diagnostics.lap_completed ||
-            (loop_closure.is_verified() &&
-             loop_closure.earliest_matched_frame > 0 &&
-             loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap);
-        if (!build_cfg.fix_historical_poses_outside_window && closes_to_start_zone) {
-            this->full_lap_closure_optimized_ = true;
         }
     }
 
@@ -666,6 +641,34 @@ SlamBackendResult SlamBackend::update(
             .marginal_covariance = utils::cov2d(lm_cov_m2),
             .optimized_created_yaw = opt_created_yaw
         });
+    }
+
+    if (opt_summary.succeeded()) {
+        if (this->warm_start_state_.empty() || !build_cfg.fix_historical_poses_outside_window) {
+            this->warm_start_state_ = std::move(solved_state);
+        } else {
+            for (const slam::State::VariableEntry& entry : solved_state.entries()) {
+                if (std::holds_alternative<slam::Pose2dBlock>(entry.storage)) {
+                    this->warm_start_state_.set_pose(
+                        entry.id,
+                        std::get<slam::Pose2dBlock>(entry.storage).value()
+                    );
+                } else if (std::holds_alternative<slam::Landmark2dBlock>(entry.storage)) {
+                    this->warm_start_state_.set_landmark(
+                        entry.id,
+                        std::get<slam::Landmark2dBlock>(entry.storage).value()
+                    );
+                }
+            }
+        }
+        const bool closes_to_start_zone =
+            loop_closure.diagnostics.lap_completed ||
+            (loop_closure.is_verified() &&
+             loop_closure.earliest_matched_frame > 0 &&
+             loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap);
+        if (!build_cfg.fix_historical_poses_outside_window && closes_to_start_zone) {
+            this->full_lap_closure_optimized_ = true;
+        }
     }
 
     if (this->has_active_closure_baseline_) {

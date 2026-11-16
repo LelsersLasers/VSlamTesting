@@ -75,6 +75,10 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
             expand_bounds(lm.position);
         }
     }
+    for (const planning::SplineSamplePoint& sp :
+         snapshot.track_reconstruction.spline.samples) {
+        expand_bounds(sp.position);
+    }
     if (snapshot.landmarks.empty()) {
         for (const WorldProjectedCone& cone : snapshot.current_world_cones) {
             if (cone.is_registration_inlier ||
@@ -478,9 +482,10 @@ void draw_landmark_status_legend(
 ) {
     const mapping::GlobalMapDiagnostics& diag = snapshot.map_diagnostics;
     const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
+    const planning::TrackReconstructionResult& recon = snapshot.track_reconstruction;
 
-    constexpr float box_w = 186.0f;
-    constexpr float box_h = 123.0f;
+    constexpr float box_w = 192.0f;
+    constexpr float box_h = 142.0f;
     const float x0 = canvas_max.x - box_w - 10.0f;
     const float y0 = canvas_min.y + 10.0f;
 
@@ -562,6 +567,170 @@ void draw_landmark_status_legend(
         ? std::format("LAP #{} COMPLETE", lcdiag.completed_lap_count)
         : std::format("Lap 1 ({:.0f}m)", utils::siValue(lcdiag.current_lap_distance));
     draw_list->AddText(ImVec2(text_x, y_lap - 7.0f), lap_col, lap_str.c_str());
+
+    // Row 7: Reconstructed Track & Spline Status
+    const float y_sp = y0 + 128.0f;
+    const ImU32 sp_col = recon.is_closed_loop
+        ? IM_COL32(95, 255, 195, 245)
+        : (recon.has_valid_spline()
+            ? IM_COL32(155, 235, 255, 230)
+            : IM_COL32(135, 145, 165, 180));
+    draw_list->AddLine(
+        ImVec2(marker_x - 6.0f, y_sp),
+        ImVec2(marker_x + 6.0f, y_sp),
+        sp_col,
+        2.2f
+    );
+    const std::string sp_str = recon.is_closed_loop
+        ? std::format("Closed Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+        : (recon.has_valid_spline()
+            ? std::format("Partial Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+            : std::string("Spline (Waiting)"));
+    draw_list->AddText(ImVec2(text_x, y_sp - 7.0f), sp_col, sp_str.c_str());
+}
+
+// Draws reconstructed left/right track boundaries, cross-track gates, discrete centerline, and fitted cubic spline.
+void draw_reconstructed_track_and_spline(
+    ImDrawList* draw_list,
+    const MapViewport& viewport,
+    const planning::TrackReconstructionResult& recon
+) {
+    if (!recon.has_valid_spline()) {
+        return;
+    }
+
+    // 1. Subtle cross-track gate rungs connecting matched Left and Right boundary cones.
+    const ImU32 gate_col = IM_COL32(125, 155, 195, 58);
+    for (const planning::CenterlineWaypoint& wp : recon.selected_waypoints) {
+        if (wp.left_cone_position.has_value() && wp.right_cone_position.has_value()) {
+            draw_list->AddLine(
+                viewport.to_screen(*wp.left_cone_position),
+                viewport.to_screen(*wp.right_cone_position),
+                gate_col,
+                1.0f
+            );
+        }
+    }
+
+    // 2. Ordered Left (Blue) and Right (Yellow) track boundary polylines.
+    auto draw_boundary_polyline = [&](const std::vector<planning::BoundaryCone>& boundary,
+                                      ImU32 line_col) {
+        if (boundary.size() < 2) {
+            return;
+        }
+        constexpr utils::Length max_rail_segment_length = utils::length(11.0);
+        for (size_t i = 1; i < boundary.size(); ++i) {
+            if (utils::distance(boundary[i - 1].position, boundary[i].position) >
+                max_rail_segment_length) {
+                continue;
+            }
+            draw_list->AddLine(
+                viewport.to_screen(boundary[i - 1].position),
+                viewport.to_screen(boundary[i].position),
+                line_col,
+                2.0f
+            );
+        }
+        if (recon.is_closed_loop &&
+            boundary.size() >= 3 &&
+            utils::distance(boundary.back().position, boundary.front().position) <=
+                max_rail_segment_length) {
+            draw_list->AddLine(
+                viewport.to_screen(boundary.back().position),
+                viewport.to_screen(boundary.front().position),
+                line_col,
+                2.0f
+            );
+        }
+    };
+
+    draw_boundary_polyline(
+        recon.left_boundary,
+        cone_color_to_imgui(perception::ConeColor::Blue, 185)
+    );
+    draw_boundary_polyline(
+        recon.right_boundary,
+        cone_color_to_imgui(perception::ConeColor::Yellow, 185)
+    );
+
+    // 3. Discrete centerline polyline and gate midpoint nodes.
+    if (recon.centerline_points.size() >= 2) {
+        const ImU32 center_col = IM_COL32(180, 215, 240, 95);
+        for (size_t i = 1; i < recon.centerline_points.size(); ++i) {
+            draw_list->AddLine(
+                viewport.to_screen(recon.centerline_points[i - 1]),
+                viewport.to_screen(recon.centerline_points[i]),
+                center_col,
+                1.2f
+            );
+        }
+        if (recon.is_closed_loop && recon.centerline_points.size() >= 3) {
+            draw_list->AddLine(
+                viewport.to_screen(recon.centerline_points.back()),
+                viewport.to_screen(recon.centerline_points.front()),
+                center_col,
+                1.2f
+            );
+        }
+        for (const utils::Position2d& cpt : recon.centerline_points) {
+            draw_list->AddCircleFilled(
+                viewport.to_screen(cpt),
+                2.2f,
+                IM_COL32(200, 235, 255, 145),
+                8
+            );
+        }
+    }
+
+    // 4. Fitted cubic spline curve and periodic/nonperiodic directional heading chevrons.
+    const std::vector<planning::SplineSamplePoint>& samples = recon.spline.samples;
+    if (samples.size() >= 2) {
+        const ImU32 spline_col = recon.is_closed_loop
+            ? IM_COL32(85, 255, 190, 230)
+            : IM_COL32(145, 235, 255, 215);
+        const float spline_w = recon.is_closed_loop ? 2.6f : 2.1f;
+
+        for (size_t i = 1; i < samples.size(); ++i) {
+            draw_list->AddLine(
+                viewport.to_screen(samples[i - 1].position),
+                viewport.to_screen(samples[i].position),
+                spline_col,
+                spline_w
+            );
+        }
+
+        // Draw heading chevrons spaced every ~6m along the spline arc length.
+        double next_chevron_s_m = 3.0;
+        constexpr double chevron_step_m = 6.0;
+        for (const planning::SplineSamplePoint& sp : samples) {
+            const double s_m = utils::siValue(sp.arc_length);
+            if (s_m + 1.0e-3 < next_chevron_s_m) {
+                continue;
+            }
+            next_chevron_s_m = s_m + chevron_step_m;
+
+            const double psi = utils::siValue(sp.heading);
+            const Eigen::Vector2d fwd(std::cos(psi), std::sin(psi));
+            const Eigen::Vector2d left(-fwd.y(), fwd.x());
+            const Eigen::Vector2d tip_m = utils::siValue(sp.position) + 0.45 * fwd;
+            const Eigen::Vector2d wing_l_m = utils::siValue(sp.position) - 0.35 * fwd + 0.32 * left;
+            const Eigen::Vector2d wing_r_m = utils::siValue(sp.position) - 0.35 * fwd - 0.32 * left;
+
+            const ImVec2 tip_px = viewport.to_screen(utils::pos2d(tip_m));
+            draw_list->AddLine(
+                viewport.to_screen(utils::pos2d(wing_l_m)),
+                tip_px,
+                spline_col,
+                1.6f
+            );
+            draw_list->AddLine(
+                viewport.to_screen(utils::pos2d(wing_r_m)),
+                tip_px,
+                spline_col,
+                1.6f
+            );
+        }
+    }
 }
 
 // Draws before/after map and trajectory correction overlays during the transient highlight window after loop closure.
@@ -870,17 +1039,22 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
               utils::siValue(lcdiag.total_distance)
           )
         : std::format("In Progress ({:.1f}m)", utils::siValue(lcdiag.current_lap_distance));
+    const planning::TrackReconstructionDiagnostics& tdiag =
+        snapshot.track_reconstruction.diagnostics;
     ImGui::Text(
-        "Loop Closure: %s (%zu inliers, %zu cands, %zu verified) | Correction: %.2fm / %.1f deg (Map med/max %.2f/%.2fm) | Lap: %s",
+        "Loop Closure: %s (%zu inliers, %zu verified) | Correction: %.2fm / %.1f deg | Lap: %s | Track: %s (%zuL/%zuR, L=%.1fm, w=%.1fm, |k|<=%.2f/m)",
         loop_closure::loop_closure_status_to_label(snapshot.loop_closure.status),
         lcdiag.active_inter_pass_matches,
-        lcdiag.distinct_candidates_count,
         lcdiag.total_closures_verified,
         utils::siValue(corr.pose_translation_correction),
         utils::degValue(corr.pose_yaw_correction),
-        utils::siValue(corr.median_landmark_shift),
-        utils::siValue(corr.max_landmark_shift),
-        lap_label.c_str()
+        lap_label.c_str(),
+        planning::track_reconstruction_status_to_label(tdiag.status),
+        tdiag.left_boundary_cones_count,
+        tdiag.right_boundary_cones_count,
+        utils::siValue(tdiag.spline_arc_length),
+        utils::siValue(tdiag.estimated_nominal_width),
+        utils::siValue(tdiag.max_abs_curvature)
     );
 }
 
@@ -946,6 +1120,11 @@ void draw_global_map_panel(
                     slam_snapshot.raw_odometry_positions
                 );
             }
+            draw_reconstructed_track_and_spline(
+                draw_list,
+                tf.viewport,
+                slam_snapshot.track_reconstruction
+            );
             draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
             draw_loop_closure_candidates_and_correspondences(
                 draw_list,

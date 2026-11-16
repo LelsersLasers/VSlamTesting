@@ -85,16 +85,16 @@
 
 ## 6. Track reconstruction and spline generation
 
-- [ ] Separate probable left/right boundary cones using positions and color probabilities
-- [ ] Build a Delaunay triangulation of mapped cones
-- [ ] Generate candidate centerline paths from plausible cross-track edges
-- [ ] Score candidates using geometry, continuity, track width, and cone-color evidence
-- [ ] Handle missing cones, misclassified colors, and incomplete track sections
-- [ ] Order the selected centerline and identify a verified closed loop
-- [ ] Fit a nonperiodic spline for partial tracks
-- [ ] Fit a periodic cubic spline for a confirmed closed track
-- [ ] Compute arc length, heading, and curvature along the spline
-- [ ] Display track boundaries, centerline, and fitted spline in the map UI
+- [x] Separate probable left/right boundary cones using positions and color probabilities
+- [x] Build a Delaunay triangulation of mapped cones
+- [x] Generate candidate centerline paths from plausible cross-track edges
+- [x] Score candidates using geometry, continuity, track width, and cone-color evidence
+- [x] Handle missing cones, misclassified colors, and incomplete track sections
+- [x] Order the selected centerline and identify a verified closed loop
+- [x] Fit a nonperiodic spline for partial tracks
+- [x] Fit a periodic cubic spline for a confirmed closed track
+- [x] Compute arc length, heading, and curvature along the spline
+- [x] Display track boundaries, centerline, and fitted spline in the map UI
 
 **Done when:** the completed lap produces a continuous, smooth, closed reference path.
 
@@ -131,7 +131,7 @@ public:
 };
 ```
 
-- [ ] Separate video/perception, tracking/association, SLAM optimization, map publication, and planning into modules
+- [x] Separate video/perception, tracking/association, SLAM optimization, map publication, and planning into modules
 - [x] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
 - [ ] Support `PosePriorFactor`, `ConeObservationFactor`, and eventually `ReprojectionFactor`
 - [x] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
@@ -162,5 +162,5 @@ public:
 - [ ] Show original, ROI-masked, and annotated frames plus local/global cone maps
 - [ ] Show uncertainty, speed-colored trajectory, and estimated yaw rate
 - [x] Correct drift through verified loop closure
-- [ ] Reconstruct the track and fit a closed periodic centerline spline
+- [x] Reconstruct the track and fit a closed periodic centerline spline
 - [ ] Sustain real-time playback on the target development machine, with measurable latency and explicit degraded behavior

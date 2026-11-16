@@ -1,0 +1,235 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <Eigen/Core>
+
+#include "loop_closure/loop_closer.hpp"
+#include "mapping/global_cone_map.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "planning/cubic_spline.hpp"
+#include "planning/delaunay.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace planning {
+
+// Probable track boundary side classification for a mapped cone.
+enum class BoundarySide : uint8_t {
+    Left = 0,
+    Right = 1,
+    Unknown = 2
+};
+
+// High-level status of the track reconstruction and spline fitting pass.
+enum class TrackReconstructionStatus : uint8_t {
+    InsufficientCones = 0,
+    PartialTrack = 1,
+    ClosedLoopTrack = 2
+};
+
+// Maps a BoundarySide enum value to a short human-readable string label.
+[[nodiscard]] const char* boundary_side_to_label(BoundarySide side) noexcept;
+
+// Maps a TrackReconstructionStatus enum value to a short human-readable string label.
+[[nodiscard]] const char* track_reconstruction_status_to_label(
+    TrackReconstructionStatus status
+) noexcept;
+
+// Tunable parameters for boundary cone separation, Delaunay cross-track gate extraction,
+// candidate centerline path scoring, missing-cone handling, and cubic spline fitting.
+struct TrackReconstructorConfig {
+    // Boundary probability fusion parameters.
+    double color_dirichlet_prior{0.25};
+    double default_color_confidence{0.88};
+    utils::Length trajectory_lateral_scale{utils::length(0.85)};
+    utils::Length max_trajectory_association_dist{utils::length(8.0)};
+    double color_logit_weight{1.15};
+    double position_logit_weight{1.10};
+    double neighborhood_logit_weight{1.35};
+    double confident_side_probability_threshold{0.55};
+
+    // Plausible cross-track gate geometry and width bounds.
+    utils::Length min_track_width{utils::length(1.80)};
+    utils::Length nominal_track_width{utils::length(3.50)};
+    utils::Length max_track_width{utils::length(6.80)};
+    utils::Length track_width_sigma{utils::length(1.10)};
+
+    // Candidate centerline graph search and transition gates.
+    utils::Length min_gate_step_length{utils::length(0.35)};
+    utils::Length nominal_gate_step_length{utils::length(2.80)};
+    utils::Length max_gate_step_length{utils::length(9.00)};
+    utils::Angle max_step_heading_change{utils::degAngle(68.0)};
+    utils::Angle max_gate_normal_misalignment{utils::degAngle(68.0)};
+    size_t beam_width{12};
+    size_t max_candidate_paths{8};
+
+    // Candidate scoring weights (geometry, continuity, track width, color evidence).
+    double geometry_score_weight{0.32};
+    double continuity_score_weight{0.26};
+    double track_width_score_weight{0.22};
+    double color_score_weight{0.20};
+
+    // Closed-loop verification criteria.
+    size_t min_closed_loop_gates{6};
+    utils::Length min_closed_loop_arc_length{utils::length(18.0)};
+    utils::Length min_closed_loop_excursion{utils::length(5.5)};
+    utils::Length max_loop_closure_gate_gap{utils::length(7.5)};
+    utils::Angle max_loop_closure_heading_diff{utils::degAngle(50.0)};
+
+    // Centerline knot spacing, midpoint relaxation, and spline sampling.
+    utils::Length min_knot_spacing{utils::length(0.85)};
+    double midpoint_smoothing_alpha{0.38};
+    uint32_t midpoint_smoothing_passes{2};
+    utils::Length spline_sample_step{DEFAULT_SPLINE_SAMPLE_STEP};
+};
+
+// Mapped cone annotated with left/right boundary probabilities and final assigned boundary rail.
+struct BoundaryCone {
+    utils::LandmarkId landmark_id{};
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    perception::ConeColor raw_color{perception::ConeColor::Unknown};
+    BoundarySide assigned_side{BoundarySide::Unknown};
+    double left_probability{0.5};
+    double right_probability{0.5};
+    bool color_reclassified{false};
+    uint64_t created_frame{0};
+    uint64_t last_observed_frame{0};
+};
+
+// Plausible cross-track Delaunay edge connecting two mapped cones across the track corridor.
+struct CrossTrackEdge {
+    size_t edge_index{0};
+    size_t cone_u{0};
+    size_t cone_v{0};
+    utils::LandmarkId landmark_u{};
+    utils::LandmarkId landmark_v{};
+    utils::Position2d pos_u{utils::pos2d(0.0, 0.0)};
+    utils::Position2d pos_v{utils::pos2d(0.0, 0.0)};
+    utils::Position2d midpoint{utils::pos2d(0.0, 0.0)};
+    utils::Length width{DEFAULT_NOMINAL_TRACK_WIDTH};
+    // Unit forward normal when cone_u is on the Left boundary and cone_v is on the Right boundary.
+    Eigen::Vector2d forward_normal_u_left{Eigen::Vector2d::UnitX()};
+    double width_score{0.0};
+    double color_score_u_left{0.0};
+    double color_score_v_left{0.0};
+};
+
+// Score breakdown for a candidate centerline path across the 4 evaluation criteria.
+struct CenterlineScoreBreakdown {
+    double geometry_score{0.0};
+    double continuity_score{0.0};
+    double track_width_score{0.0};
+    double color_score{0.0};
+    double total_score{0.0};
+};
+
+// Single ordered centerline waypoint along a candidate path, optionally backed by a cross-track gate
+// or synthesized as a virtual midpoint across a missing-cone / single-rail section.
+struct CenterlineWaypoint {
+    utils::Position2d position{utils::pos2d(0.0, 0.0)};
+    utils::Length track_width{DEFAULT_NOMINAL_TRACK_WIDTH};
+    std::optional<utils::LandmarkId> left_landmark_id{};
+    std::optional<utils::LandmarkId> right_landmark_id{};
+    std::optional<utils::Position2d> left_cone_position{};
+    std::optional<utils::Position2d> right_cone_position{};
+    bool is_virtual_bridge{false};
+};
+
+// Candidate centerline path generated from cross-track edges with its multi-objective score breakdown.
+struct CenterlineCandidate {
+    std::vector<size_t> cross_track_edge_indices{};
+    std::vector<CenterlineWaypoint> waypoints{};
+    CenterlineScoreBreakdown score{};
+    utils::Length arc_length{utils::length(0.0)};
+    bool is_closed_loop{false};
+};
+
+// Telemetry and quality summary of a track reconstruction pass.
+struct TrackReconstructionDiagnostics {
+    TrackReconstructionStatus status{TrackReconstructionStatus::InsufficientCones};
+    size_t input_landmarks_count{0};
+    size_t left_boundary_cones_count{0};
+    size_t right_boundary_cones_count{0};
+    size_t reclassified_cones_count{0};
+    size_t delaunay_triangles_count{0};
+    size_t delaunay_edges_count{0};
+    size_t plausible_cross_track_edges_count{0};
+    size_t candidate_paths_count{0};
+    size_t selected_waypoints_count{0};
+    size_t bridged_missing_cone_gaps{0};
+    bool is_closed_loop{false};
+    utils::Length estimated_nominal_width{DEFAULT_NOMINAL_TRACK_WIDTH};
+    utils::Length spline_arc_length{utils::length(0.0)};
+    utils::Curvature max_abs_curvature{utils::curvature(0.0)};
+    utils::Curvature rms_curvature{utils::curvature(0.0)};
+    double best_candidate_score{0.0};
+    double compute_ms{0.0};
+};
+
+// Complete output of track reconstruction and cubic spline generation.
+struct TrackReconstructionResult {
+    TrackReconstructionStatus status{TrackReconstructionStatus::InsufficientCones};
+    bool is_closed_loop{false};
+
+    std::vector<BoundaryCone> boundary_cones{};
+    std::vector<BoundaryCone> left_boundary{};
+    std::vector<BoundaryCone> right_boundary{};
+
+    DelaunayMesh delaunay_mesh{};
+    std::vector<CrossTrackEdge> cross_track_edges{};
+    std::vector<CenterlineCandidate> candidates{};
+
+    std::vector<CenterlineWaypoint> selected_waypoints{};
+    std::vector<utils::Position2d> centerline_points{};
+    CubicSpline2d spline{};
+
+    TrackReconstructionDiagnostics diagnostics{};
+
+    [[nodiscard]] constexpr bool has_valid_spline() const noexcept {
+        return this->spline.valid();
+    }
+};
+
+// Computes initial probable left/right boundary assignments and probabilities for mapped cones
+// by fusing Dirichlet-smoothed color probabilities, trajectory/observation lateral offsets, and local rail geometry.
+[[nodiscard]] std::vector<BoundaryCone> separate_boundary_cones(
+    std::span<const mapping::GlobalLandmark> landmarks,
+    std::span<const odometry::TrajectoryNode> trajectory = {},
+    const TrackReconstructorConfig& config = {}
+);
+
+// Stateful/stateless track reconstructor building a Delaunay triangulation of mapped cones,
+// generating and scoring candidate centerline paths, handling missing/misclassified cones,
+// ordering boundaries, and fitting a nonperiodic or periodic cubic spline.
+class TrackReconstructor {
+public:
+    explicit TrackReconstructor(const TrackReconstructorConfig& config = {});
+
+    void reset() noexcept;
+
+    [[nodiscard]] TrackReconstructionResult reconstruct(
+        std::span<const mapping::GlobalLandmark> landmarks,
+        std::span<const odometry::TrajectoryNode> trajectory = {},
+        const loop_closure::LoopClosureResult& loop_closure = {}
+    );
+
+    [[nodiscard]] const TrackReconstructorConfig& config() const noexcept {
+        return this->config_;
+    }
+
+    [[nodiscard]] const TrackReconstructionResult& latest_result() const noexcept {
+        return this->latest_result_;
+    }
+
+private:
+    TrackReconstructorConfig config_{};
+    TrackReconstructionResult latest_result_{};
+};
+
+} // namespace planning

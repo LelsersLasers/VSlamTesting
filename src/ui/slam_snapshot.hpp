@@ -13,6 +13,7 @@
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
+#include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -75,6 +76,7 @@ struct SlamSnapshot {
     estimator::SlamOptimizationDiagnostics slam_diagnostics{};
     loop_closure::LoopClosureResult loop_closure{};
     estimator::LoopClosureCorrectionSnapshot closure_correction{};
+    planning::TrackReconstructionResult track_reconstruction{};
 };
 
 // Converts full TrajectoryNode records into lightweight UiTrajectoryNode entries for dashboard rendering.
@@ -104,7 +106,8 @@ struct SlamSnapshot {
     const std::vector<tracking::ConeTrack>& tracks,
     const mapping::GlobalMapResult& map_res = {},
     const estimator::SlamBackendResult& slam_res = {},
-    const std::vector<odometry::TrajectoryNode>& raw_trajectory = {}
+    const std::vector<odometry::TrajectoryNode>& raw_trajectory = {},
+    planning::TrackReconstructionResult track_reconstruction = {}
 ) {
     odometry::OdometryResult published_odom = odom_res;
     if (!slam_res.optimized_trajectory.empty()) {
@@ -256,7 +259,8 @@ struct SlamSnapshot {
         .map_diagnostics = map_res.diagnostics,
         .slam_diagnostics = slam_res.diagnostics,
         .loop_closure = map_res.loop_closure,
-        .closure_correction = slam_res.closure_correction
+        .closure_correction = slam_res.closure_correction,
+        .track_reconstruction = std::move(track_reconstruction)
     };
 }
 

@@ -1,0 +1,675 @@
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <numbers>
+#include <print>
+#include <string>
+#include <vector>
+
+#include <Eigen/Core>
+#include <opencv2/videoio.hpp>
+#include <yaml-cpp/yaml.h>
+
+#include "estimator/slam_backend.hpp"
+#include "geometry/frames.hpp"
+#include "mapping/global_cone_map.hpp"
+#include "mapping/local_cone_mapper.hpp"
+#include "odometry/monocular_odometry.hpp"
+#include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
+#include "planning/cubic_spline.hpp"
+#include "planning/delaunay.hpp"
+#include "planning/track_reconstructor.hpp"
+#include "tracking/cone_tracker.hpp"
+#include "ui/slam_snapshot.hpp"
+#include "utils/ids.hpp"
+#include "utils/quantities.hpp"
+
+namespace {
+
+int32_t g_failures = 0;
+
+void check(bool condition, const char* expr, int32_t line) {
+    if (!condition) {
+        std::println(stderr, "[FAIL] Line {}: {}", line, expr);
+        ++g_failures;
+    }
+}
+
+#define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
+#define EXPECT_NEAR(a, b, tol) check(std::abs((a) - (b)) <= (tol), #a " ~= " #b, __LINE__)
+
+mapping::GlobalLandmark make_landmark(
+    uint64_t id,
+    double x_m,
+    double y_m,
+    perception::ConeColor color,
+    perception::ColorEvidence evidence = {0.0, 0.0, 0.0, 0.0}
+) {
+    if (evidence[0] == 0.0 && evidence[1] == 0.0 &&
+        evidence[2] == 0.0 && evidence[3] == 0.0) {
+        switch (color) {
+            case perception::ConeColor::Blue:
+                evidence = {3.0, 0.0, 0.0, 0.0};
+                break;
+            case perception::ConeColor::Yellow:
+                evidence = {0.0, 3.0, 0.0, 0.0};
+                break;
+            case perception::ConeColor::Orange:
+                evidence = {0.0, 0.0, 3.0, 0.0};
+                break;
+            case perception::ConeColor::BigOrange:
+                evidence = {0.0, 0.0, 0.0, 3.0};
+                break;
+            case perception::ConeColor::Unknown:
+                break;
+        }
+    }
+
+    mapping::GlobalLandmark lm;
+    lm.id = utils::LandmarkId{id};
+    lm.status = mapping::LandmarkStatus::Confirmed;
+    lm.position = utils::pos2d(x_m, y_m);
+    lm.marginal_covariance = utils::cov2d(0.02 * Eigen::Matrix2d::Identity());
+    lm.latest_observation_covariance = utils::cov2d(0.02 * Eigen::Matrix2d::Identity());
+    lm.color = color;
+    lm.color_evidence = evidence;
+    lm.created_frame = 1;
+    lm.last_observed_frame = 5;
+    lm.observation_count = 4;
+    return lm;
+}
+
+// 1. Verifies left/right boundary cone separation using positions and color probabilities,
+// including BigOrange/Unknown gate cones separated by position and misclassified cone color recovery.
+void test_boundary_cone_separation_from_positions_and_color_probabilities() {
+    // Build a 6-pair straight corridor along +X (Left rail at y = +1.75m, Right rail at y = -1.75m):
+    // - Pair 0 (x = 3.0m): BigOrange start gate cones on both left and right
+    // - Pair 2 (x = 9.0m): Left cone misclassified as Yellow, Right cone Unknown
+    std::vector<mapping::GlobalLandmark> landmarks = {
+        make_landmark(1,  3.0,  1.75, perception::ConeColor::BigOrange),
+        make_landmark(2,  3.0, -1.75, perception::ConeColor::BigOrange),
+        make_landmark(3,  6.0,  1.75, perception::ConeColor::Blue),
+        make_landmark(4,  6.0, -1.75, perception::ConeColor::Yellow),
+        make_landmark(5,  9.0,  1.75, perception::ConeColor::Yellow, {0.1, 1.5, 0.0, 0.0}),
+        make_landmark(6,  9.0, -1.75, perception::ConeColor::Unknown),
+        make_landmark(7, 12.0,  1.75, perception::ConeColor::Blue),
+        make_landmark(8, 12.0, -1.75, perception::ConeColor::Yellow),
+        make_landmark(9, 15.0,  1.75, perception::ConeColor::Blue),
+        make_landmark(10,15.0, -1.75, perception::ConeColor::Yellow)
+    };
+
+    const std::vector<planning::BoundaryCone> separated =
+        planning::separate_boundary_cones(landmarks);
+    EXPECT_TRUE(separated.size() == landmarks.size());
+
+    for (const planning::BoundaryCone& bc : separated) {
+        const double y_m = utils::siValue(utils::y(bc.position));
+        if (y_m > 0.0) {
+            EXPECT_TRUE(bc.assigned_side == planning::BoundarySide::Left);
+            EXPECT_TRUE(bc.left_probability > 0.55);
+        } else {
+            EXPECT_TRUE(bc.assigned_side == planning::BoundarySide::Right);
+            EXPECT_TRUE(bc.right_probability > 0.55);
+        }
+        EXPECT_NEAR(bc.left_probability + bc.right_probability, 1.0, 1.0e-9);
+    }
+
+    // Landmark #5 (Yellow raw color on Left rail at y = +1.75m) must be flagged as color_reclassified.
+    EXPECT_TRUE(separated[4].assigned_side == planning::BoundarySide::Left);
+    EXPECT_TRUE(separated[4].color_reclassified);
+}
+
+// 2. Verifies Bowyer-Watson 2D Delaunay triangulation empty-circumcircle invariant and edge extraction.
+void test_delaunay_triangulation_empty_circumcircle_and_edge_extraction() {
+    std::vector<utils::Position2d> pts;
+    for (int32_t i = 0; i < 10; ++i) {
+        const double s = static_cast<double>(i) * 3.0;
+        const double y_curve = 0.04 * s * s;
+        pts.push_back(utils::pos2d(s, y_curve + 1.8));
+        pts.push_back(utils::pos2d(s + 0.4, y_curve - 1.8));
+    }
+
+    const planning::DelaunayMesh mesh = planning::compute_delaunay_triangulation(pts);
+    EXPECT_TRUE(mesh.triangles.size() >= 16);
+    EXPECT_TRUE(mesh.edges.size() >= 25);
+
+    // Every triangle must be oriented CCW and satisfy the Delaunay empty-circumcircle property.
+    for (const planning::DelaunayTriangle& tri : mesh.triangles) {
+        const Eigen::Vector2d a = utils::siValue(pts[tri.vertices[0]]);
+        const Eigen::Vector2d b = utils::siValue(pts[tri.vertices[1]]);
+        const Eigen::Vector2d c = utils::siValue(pts[tri.vertices[2]]);
+        const double area2 = (b.x() - a.x()) * (c.y() - a.y()) -
+                             (b.y() - a.y()) * (c.x() - a.x());
+        EXPECT_TRUE(area2 > 0.0);
+
+        for (size_t k = 0; k < pts.size(); ++k) {
+            if (tri.contains_vertex(k)) {
+                continue;
+            }
+            EXPECT_TRUE(!planning::point_strictly_inside_circumcircle(pts[k], tri, 1.0e-7));
+        }
+    }
+
+    // Verify 2-point and collinear fallback edge handling.
+    const std::vector<utils::Position2d> collinear_pts = {
+        utils::pos2d(0.0, 0.0),
+        utils::pos2d(3.0, 0.0),
+        utils::pos2d(6.0, 0.0)
+    };
+    const planning::DelaunayMesh collinear_mesh =
+        planning::compute_delaunay_triangulation(collinear_pts);
+    EXPECT_TRUE(collinear_mesh.triangles.empty());
+    EXPECT_TRUE(collinear_mesh.edges.size() == 2);
+}
+
+// 3. Verifies nonperiodic and periodic $C^2$ cubic spline fitting, arc length, heading, and curvature.
+void test_nonperiodic_and_periodic_cubic_splines_arc_length_heading_curvature() {
+    // Case A: Nonperiodic spline along a quarter-circle of radius R = 12m.
+    {
+        constexpr double radius_m = 12.0;
+        constexpr size_t num_knots = 13;
+        std::vector<utils::Position2d> arc_knots;
+        for (size_t i = 0; i < num_knots; ++i) {
+            const double theta = (0.5 * std::numbers::pi * static_cast<double>(i)) /
+                                 static_cast<double>(num_knots - 1);
+            arc_knots.push_back(utils::pos2d(
+                radius_m * std::sin(theta),
+                radius_m * (1.0 - std::cos(theta))
+            ));
+        }
+
+        const planning::CubicSpline2d spline =
+            planning::fit_nonperiodic_cubic_spline(arc_knots);
+        EXPECT_TRUE(spline.valid());
+        EXPECT_TRUE(!spline.periodic);
+
+        const double expected_arc_m = 0.5 * std::numbers::pi * radius_m;
+        EXPECT_NEAR(utils::siValue(spline.total_arc_length), expected_arc_m, 0.02);
+
+        // Check midpoint (s = L / 2 -> theta = pi / 4, heading = pi / 4, curvature = +1 / R).
+        const planning::SplineSamplePoint mid =
+            spline.evaluate_at_arc_length(0.5 * spline.total_arc_length);
+        EXPECT_NEAR(utils::siValue(mid.heading), 0.25 * std::numbers::pi, 0.01);
+        EXPECT_NEAR(utils::siValue(mid.curvature), 1.0 / radius_m, 0.005);
+    }
+
+    // Case B: Periodic cubic spline around a full circle of radius R = 10m.
+    {
+        constexpr double radius_m = 10.0;
+        constexpr size_t num_knots = 16;
+        std::vector<utils::Position2d> circle_knots;
+        for (size_t i = 0; i < num_knots; ++i) {
+            const double theta = (2.0 * std::numbers::pi * static_cast<double>(i)) /
+                                 static_cast<double>(num_knots);
+            circle_knots.push_back(utils::pos2d(
+                radius_m * std::sin(theta),
+                radius_m * (1.0 - std::cos(theta))
+            ));
+        }
+
+        const planning::CubicSpline2d spline =
+            planning::fit_periodic_cubic_spline(circle_knots);
+        EXPECT_TRUE(spline.valid());
+        EXPECT_TRUE(spline.periodic);
+
+        const double expected_circumference_m = 2.0 * std::numbers::pi * radius_m;
+        EXPECT_NEAR(utils::siValue(spline.total_arc_length), expected_circumference_m, 0.05);
+
+        // Verify exact $C^0, C^1, C^2$ continuity at the closure seam $s = 0 \equiv L$.
+        const planning::SplineSamplePoint s0 = spline.samples.front();
+        const planning::SplineSamplePoint sL = spline.samples.back();
+        EXPECT_TRUE(utils::siValue(utils::distance(s0.position, sL.position)) < 1.0e-6);
+        EXPECT_NEAR(
+            utils::siValue(geometry::wrap_angle(s0.heading - sL.heading)),
+            0.0,
+            1.0e-6
+        );
+        EXPECT_NEAR(utils::siValue(s0.curvature), utils::siValue(sL.curvature), 1.0e-6);
+        EXPECT_NEAR(utils::siValue(s0.curvature), 1.0 / radius_m, 0.005);
+
+        // Verify periodic wrap-around evaluation at $s + L$.
+        const planning::SplineSamplePoint q1 =
+            spline.evaluate_at_arc_length(utils::length(7.3));
+        const planning::SplineSamplePoint q2 =
+            spline.evaluate_at_arc_length(utils::length(7.3) + spline.total_arc_length);
+        EXPECT_TRUE(utils::siValue(utils::distance(q1.position, q2.position)) < 1.0e-6);
+        EXPECT_NEAR(utils::siValue(q1.curvature), utils::siValue(q2.curvature), 1.0e-6);
+    }
+}
+
+// 4. Verifies partial track reconstruction with missing cones on one boundary and misclassified cone colors.
+void test_partial_track_missing_cones_and_misclassified_colors() {
+    // 10 stations along a gentle S-bend; drop 2 right-boundary cones at stations 4 and 5,
+    // and misclassify 1 left cone (station 3) as Yellow and 1 right cone (station 7) as Blue.
+    std::vector<mapping::GlobalLandmark> landmarks;
+    uint64_t next_id = 1;
+    constexpr double half_width_m = 1.75;
+
+    for (int32_t k = 0; k < 10; ++k) {
+        const double x_c = 3.0 + 3.0 * static_cast<double>(k);
+        const double y_c = 2.0 * std::sin(0.12 * x_c);
+        const double dy_dx = 2.0 * 0.12 * std::cos(0.12 * x_c);
+        const Eigen::Vector2d tangent = Eigen::Vector2d(1.0, dy_dx).normalized();
+        const Eigen::Vector2d left_normal(-tangent.y(), tangent.x());
+        const Eigen::Vector2d center(x_c, y_c);
+
+        const Eigen::Vector2d p_left = center + half_width_m * left_normal;
+        const Eigen::Vector2d p_right = center - half_width_m * left_normal;
+
+        const perception::ConeColor left_col =
+            (k == 3) ? perception::ConeColor::Yellow : perception::ConeColor::Blue;
+        landmarks.push_back(make_landmark(next_id++, p_left.x(), p_left.y(), left_col));
+
+        // Drop right boundary cones at stations 4 and 5 to simulate missing detections.
+        if (k != 4 && k != 5) {
+            const perception::ConeColor right_col =
+                (k == 7) ? perception::ConeColor::Blue : perception::ConeColor::Yellow;
+            landmarks.push_back(make_landmark(next_id++, p_right.x(), p_right.y(), right_col));
+        }
+    }
+
+    planning::TrackReconstructor reconstructor;
+    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks);
+
+    EXPECT_TRUE(res.status == planning::TrackReconstructionStatus::PartialTrack);
+    EXPECT_TRUE(!res.is_closed_loop);
+    EXPECT_TRUE(res.has_valid_spline());
+    EXPECT_TRUE(!res.spline.periodic);
+    EXPECT_TRUE(!res.candidates.empty());
+    if (!res.candidates.empty()) {
+        const planning::CenterlineScoreBreakdown& sc = res.candidates.front().score;
+        EXPECT_TRUE(sc.geometry_score > 0.65);
+        EXPECT_TRUE(sc.continuity_score > 0.70);
+        EXPECT_TRUE(sc.track_width_score > 0.70);
+        EXPECT_TRUE(sc.color_score > 0.65);
+        EXPECT_TRUE(sc.total_score > 0.60);
+    }
+
+    EXPECT_TRUE(res.left_boundary.size() >= 8);
+    EXPECT_TRUE(res.right_boundary.size() >= 6);
+    EXPECT_TRUE(res.diagnostics.reclassified_cones_count >= 2);
+    EXPECT_TRUE(res.diagnostics.bridged_missing_cone_gaps >= 1);
+    EXPECT_TRUE(res.spline.total_arc_length > utils::length(22.0));
+
+    // Verify that every spline sample lies near the analytical S-bend centerline $y = 2 \sin(0.12 x)$.
+    for (const planning::SplineSamplePoint& sp : res.spline.samples) {
+        const double x = utils::siValue(utils::x(sp.position));
+        const double y = utils::siValue(utils::y(sp.position));
+        const double expected_y = 2.0 * std::sin(0.12 * x);
+        EXPECT_TRUE(std::abs(y - expected_y) < 0.55);
+    }
+}
+
+// 5. Verifies closed-loop track reconstruction and periodic cubic spline fitting on a complete oval circuit.
+void test_closed_loop_track_reconstruction_and_periodic_spline() {
+    constexpr size_t num_gates = 24;
+    constexpr double rx_m = 16.0;
+    constexpr double ry_m = 11.0;
+    constexpr double half_width_m = 1.75;
+
+    std::vector<mapping::GlobalLandmark> landmarks;
+    uint64_t next_id = 1;
+    for (size_t k = 0; k < num_gates; ++k) {
+        const double theta = (2.0 * std::numbers::pi * static_cast<double>(k)) /
+                             static_cast<double>(num_gates);
+        const Eigen::Vector2d center(
+            rx_m * std::sin(theta),
+            ry_m * (1.0 - std::cos(theta))
+        );
+        const Eigen::Vector2d tangent = Eigen::Vector2d(
+            rx_m * std::cos(theta),
+            ry_m * std::sin(theta)
+        ).normalized();
+        const Eigen::Vector2d left_normal(-tangent.y(), tangent.x());
+
+        const Eigen::Vector2d p_left = center + half_width_m * left_normal;
+        const Eigen::Vector2d p_right = center - half_width_m * left_normal;
+
+        const perception::ConeColor left_col = (k == 0)
+            ? perception::ConeColor::BigOrange
+            : perception::ConeColor::Blue;
+        const perception::ConeColor right_col = (k == 0)
+            ? perception::ConeColor::BigOrange
+            : perception::ConeColor::Yellow;
+
+        landmarks.push_back(make_landmark(next_id++, p_left.x(), p_left.y(), left_col));
+        landmarks.push_back(make_landmark(next_id++, p_right.x(), p_right.y(), right_col));
+    }
+
+    planning::TrackReconstructor reconstructor;
+    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks);
+
+    EXPECT_TRUE(res.status == planning::TrackReconstructionStatus::ClosedLoopTrack);
+    EXPECT_TRUE(res.is_closed_loop);
+    EXPECT_TRUE(res.has_valid_spline());
+    EXPECT_TRUE(res.spline.periodic);
+    EXPECT_TRUE(res.left_boundary.size() == num_gates);
+    EXPECT_TRUE(res.right_boundary.size() == num_gates);
+    EXPECT_TRUE(res.spline.total_arc_length > utils::length(75.0));
+    EXPECT_TRUE(res.spline.total_arc_length < utils::length(95.0));
+    EXPECT_TRUE(res.spline.max_abs_curvature < utils::curvature(0.25));
+
+    // Seam continuity check at $s = 0$ and $s = L$.
+    const planning::SplineSamplePoint s0 = res.spline.samples.front();
+    const planning::SplineSamplePoint sL = res.spline.samples.back();
+    EXPECT_TRUE(utils::siValue(utils::distance(s0.position, sL.position)) < 1.0e-5);
+    EXPECT_NEAR(
+        utils::siValue(geometry::wrap_angle(s0.heading - sL.heading)),
+        0.0,
+        1.0e-5
+    );
+    EXPECT_NEAR(utils::siValue(s0.curvature), utils::siValue(sL.curvature), 1.0e-5);
+}
+
+// 6. End-to-end real video full-lap track reconstruction and periodic spline verification on bcn_trackdrive.
+void test_real_video_full_lap_track_reconstruction() {
+    const std::string video_path =
+        std::filesystem::exists("input/bcn_trackdrive/video.mp4")
+            ? "input/bcn_trackdrive/video.mp4"
+            : "../input/bcn_trackdrive/video.mp4";
+    const std::string config_path =
+        std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
+            ? "input/bcn_trackdrive/camera_config.yaml"
+            : "../input/bcn_trackdrive/camera_config.yaml";
+    const std::string model_path =
+        std::filesystem::exists("models/yolov9t_fsoco.onnx")
+            ? "models/yolov9t_fsoco.onnx"
+            : "../models/yolov9t_fsoco.onnx";
+
+    if (!std::filesystem::exists(video_path) ||
+        !std::filesystem::exists(config_path) ||
+        !std::filesystem::exists(model_path)) {
+        std::println("Skipping real video track reconstruction test (assets not found).");
+        return;
+    }
+
+    const YAML::Node config_root = YAML::LoadFile(config_path);
+    const perception::RoiMask roi_mask(perception::load_roi_config(config_root));
+    const mapping::CameraCalibration cal = mapping::load_camera_calibration(config_root);
+    const mapping::LocalConeMapper local_mapper(cal);
+    perception::YoloConeDetector detector(
+        perception::YoloConeDetectorConfig{.model_path = model_path}
+    );
+
+    tracking::ConeTracker tracker(cal);
+    odometry::MonocularOdometry odom(cal);
+    mapping::GlobalConeMap global_map(cal);
+    estimator::SlamBackend backend;
+    planning::TrackReconstructor reconstructor;
+
+    cv::VideoCapture cap(video_path);
+    EXPECT_TRUE(cap.isOpened());
+    const double fps = std::max(1.0, cap.get(cv::CAP_PROP_FPS));
+    const utils::Duration dt = utils::duration(1.0 / fps);
+
+    constexpr int32_t max_frames = 700;
+    cv::Mat frame;
+    planning::TrackReconstructionResult mid_lap_recon{};
+    planning::TrackReconstructionResult post_lap_recon{};
+    double max_recon_ms = 0.0;
+
+    for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const auto dets = detector.detect(masked);
+        const auto obs = local_mapper.project(dets);
+        const auto tr = tracker.update(obs, dt);
+
+        const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
+        mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
+        estimator::SlamBackendResult slam_res = backend.update(
+            odom.trajectory(),
+            map_res.landmarks,
+            map_res.loop_closure
+        );
+        if (slam_res.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(
+                slam_res.optimized_landmarks,
+                slam_res.optimized_trajectory
+            );
+            map_res.landmarks = global_map.landmarks();
+        }
+
+        const auto& active_traj = !slam_res.optimized_trajectory.empty()
+            ? slam_res.optimized_trajectory
+            : odom.trajectory();
+
+        if (f == 200) {
+            mid_lap_recon = reconstructor.reconstruct(
+                map_res.landmarks,
+                active_traj,
+                map_res.loop_closure
+            );
+            max_recon_ms = std::max(max_recon_ms, mid_lap_recon.diagnostics.compute_ms);
+        }
+
+        if (map_res.loop_closure.diagnostics.lap_completed &&
+            !post_lap_recon.is_closed_loop) {
+            post_lap_recon = reconstructor.reconstruct(
+                map_res.landmarks,
+                active_traj,
+                map_res.loop_closure
+            );
+            max_recon_ms = std::max(max_recon_ms, post_lap_recon.diagnostics.compute_ms);
+            break;
+        }
+    }
+
+    std::println(
+        "[Video Track Reconstruction] Mid-lap (f=200): status={}, closed={}, L={:.1f}m, left/right={}/{} | Post-lap: status={}, closed={}, periodic={}, L={:.1f}m, left/right={}/{}, w_nom={:.2f}m, |k|_max={:.3f}/m, compute={:.2f}ms",
+        planning::track_reconstruction_status_to_label(mid_lap_recon.status),
+        mid_lap_recon.is_closed_loop,
+        utils::siValue(mid_lap_recon.spline.total_arc_length),
+        mid_lap_recon.left_boundary.size(),
+        mid_lap_recon.right_boundary.size(),
+        planning::track_reconstruction_status_to_label(post_lap_recon.status),
+        post_lap_recon.is_closed_loop,
+        post_lap_recon.spline.periodic,
+        utils::siValue(post_lap_recon.spline.total_arc_length),
+        post_lap_recon.left_boundary.size(),
+        post_lap_recon.right_boundary.size(),
+        utils::siValue(post_lap_recon.diagnostics.estimated_nominal_width),
+        utils::siValue(post_lap_recon.spline.max_abs_curvature),
+        max_recon_ms
+    );
+
+    // Verify partial track before lap completion uses a nonperiodic spline.
+    EXPECT_TRUE(mid_lap_recon.status == planning::TrackReconstructionStatus::PartialTrack);
+    EXPECT_TRUE(!mid_lap_recon.is_closed_loop);
+    EXPECT_TRUE(mid_lap_recon.has_valid_spline());
+    EXPECT_TRUE(!mid_lap_recon.spline.periodic);
+    EXPECT_TRUE(mid_lap_recon.spline.total_arc_length > utils::length(35.0));
+
+    // Verify completed lap produces a continuous, smooth, closed periodic spline.
+    EXPECT_TRUE(post_lap_recon.status == planning::TrackReconstructionStatus::ClosedLoopTrack);
+    EXPECT_TRUE(post_lap_recon.is_closed_loop);
+    EXPECT_TRUE(post_lap_recon.has_valid_spline());
+    EXPECT_TRUE(post_lap_recon.spline.periodic);
+    EXPECT_TRUE(post_lap_recon.left_boundary.size() >= 30);
+    EXPECT_TRUE(post_lap_recon.right_boundary.size() >= 30);
+    EXPECT_TRUE(post_lap_recon.spline.total_arc_length > utils::length(120.0));
+    EXPECT_TRUE(post_lap_recon.spline.total_arc_length < utils::length(220.0));
+    EXPECT_TRUE(max_recon_ms < 5.0);
+
+    // Check periodic seam continuity on the real video closed spline.
+    const planning::SplineSamplePoint& s0 = post_lap_recon.spline.samples.front();
+    const planning::SplineSamplePoint& sL = post_lap_recon.spline.samples.back();
+    EXPECT_TRUE(utils::siValue(utils::distance(s0.position, sL.position)) < 1.0e-5);
+    EXPECT_NEAR(
+        utils::siValue(geometry::wrap_angle(s0.heading - sL.heading)),
+        0.0,
+        1.0e-5
+    );
+}
+
+// -----------------------------------------------------------------------------
+// 7. Real-video progression & loop-closure test on Chalmers FSG24 (frames 1..1050)
+// -----------------------------------------------------------------------------
+void test_chalmers_video_hairpin_progression() {
+    const std::string video_path =
+        std::filesystem::exists("input/chalmers_fsg24_trackdrive/video.mp4")
+            ? "input/chalmers_fsg24_trackdrive/video.mp4"
+            : "../input/chalmers_fsg24_trackdrive/video.mp4";
+    const std::string config_path =
+        std::filesystem::exists("input/chalmers_fsg24_trackdrive/camera_config.yaml")
+            ? "input/chalmers_fsg24_trackdrive/camera_config.yaml"
+            : "../input/chalmers_fsg24_trackdrive/camera_config.yaml";
+    const std::string model_path =
+        std::filesystem::exists("models/yolov9t_fsoco.onnx")
+            ? "models/yolov9t_fsoco.onnx"
+            : "../models/yolov9t_fsoco.onnx";
+
+    if (!std::filesystem::exists(video_path) ||
+        !std::filesystem::exists(config_path) ||
+        !std::filesystem::exists(model_path)) {
+        return;
+    }
+
+    const YAML::Node root = YAML::LoadFile(config_path);
+    const perception::RoiConfig roi_cfg = perception::load_roi_config(root);
+    const perception::RoiMask roi_mask(roi_cfg);
+    const mapping::CameraCalibration cal = mapping::load_camera_calibration(root);
+    const mapping::LocalConeMapper local_mapper(cal);
+    perception::YoloConeDetector detector(
+        perception::YoloConeDetectorConfig{.model_path = model_path}
+    );
+    tracking::ConeTracker tracker(cal);
+    odometry::MonocularOdometry odom(cal);
+    mapping::GlobalConeMap global_map(cal);
+    estimator::SlamBackend backend;
+    planning::TrackReconstructor reconstructor;
+
+    cv::VideoCapture cap(video_path);
+    EXPECT_TRUE(cap.isOpened());
+    if (!cap.isOpened()) {
+        return;
+    }
+
+    double fps = cap.get(cv::CAP_PROP_FPS);
+    if (fps <= 0.0) {
+        fps = 30.0;
+    }
+    const utils::Duration dt = utils::duration(1.0 / fps);
+
+    double len_f150 = 0.0;
+    double len_f184 = 0.0;
+    double len_f230 = 0.0;
+    double len_f1050 = 0.0;
+    double max_step_f1050 = 0.0;
+    bool closed_f1050 = false;
+    bool periodic_f1050 = false;
+    size_t wrong_color_left_count = 0;
+    size_t wrong_color_right_count = 0;
+
+    cv::Mat frame;
+    for (int f = 1; f <= 1050 && cap.read(frame); ++f) {
+        const cv::Mat masked = roi_mask.apply(frame);
+        const auto cones = detector.detect(masked);
+        const auto local_obs = local_mapper.project(cones);
+        const auto tr = tracker.update(local_obs, dt);
+
+        const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
+        mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
+        estimator::SlamBackendResult slam_res = backend.update(
+            odom.trajectory(),
+            map_res.landmarks,
+            map_res.loop_closure
+        );
+        if (slam_res.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(
+                slam_res.optimized_landmarks,
+                slam_res.optimized_trajectory
+            );
+            map_res.landmarks = global_map.landmarks();
+        }
+
+        if (f == 150 || f == 184 || f == 230 || f == 500 || f == 550 || f == 1050) {
+            const auto& active_traj = !slam_res.optimized_trajectory.empty()
+                ? slam_res.optimized_trajectory
+                : odom.trajectory();
+            const planning::TrackReconstructionResult recon = reconstructor.reconstruct(
+                map_res.landmarks,
+                active_traj,
+                map_res.loop_closure
+            );
+            const double len_m = utils::siValue(recon.spline.total_arc_length);
+            if (f == 150) {
+                len_f150 = len_m;
+            } else if (f == 184) {
+                len_f184 = len_m;
+            } else if (f == 230) {
+                len_f230 = len_m;
+            } else if (f == 500 || f == 550) {
+                for (const auto& bc : recon.left_boundary) {
+                    if (!bc.color_reclassified &&
+                        bc.raw_color == perception::ConeColor::Yellow) {
+                        ++wrong_color_left_count;
+                    }
+                }
+                for (const auto& bc : recon.right_boundary) {
+                    if (!bc.color_reclassified &&
+                        bc.raw_color == perception::ConeColor::Blue) {
+                        ++wrong_color_right_count;
+                    }
+                }
+            } else if (f == 1050) {
+                len_f1050 = len_m;
+                closed_f1050 = recon.is_closed_loop;
+                periodic_f1050 = recon.spline.periodic;
+                for (size_t k = 1; k < active_traj.size(); ++k) {
+                    const double d = utils::siValue(utils::distance(
+                        active_traj[k - 1].world_from_vehicle.translation,
+                        active_traj[k].world_from_vehicle.translation
+                    ));
+                    max_step_f1050 = std::max(max_step_f1050, d);
+                }
+            }
+        }
+    }
+
+    std::println(
+        "[Chalmers Progression & Closure] L(f=150)={:.1f}m -> L(f=184)={:.1f}m -> L(f=230)={:.1f}m | Post-lap (f=1050): closed={}, periodic={}, L={:.1f}m, max_pose_step={:.2f}m",
+        len_f150,
+        len_f184,
+        len_f230,
+        closed_f1050,
+        periodic_f1050,
+        len_f1050,
+        max_step_f1050
+    );
+
+    EXPECT_TRUE(len_f150 > 35.0);
+    EXPECT_TRUE(len_f184 > len_f150 + 5.0);
+    EXPECT_TRUE(len_f230 > len_f184 + 8.0);
+    EXPECT_TRUE(len_f230 > 60.0);
+    EXPECT_TRUE(wrong_color_left_count == 0);
+    EXPECT_TRUE(wrong_color_right_count == 0);
+    EXPECT_TRUE(closed_f1050);
+    EXPECT_TRUE(periodic_f1050);
+    EXPECT_TRUE(len_f1050 > 330.0 && len_f1050 < 375.0);
+    EXPECT_TRUE(max_step_f1050 < 1.25);
+}
+
+} // namespace
+
+int main() {
+    test_boundary_cone_separation_from_positions_and_color_probabilities();
+    test_delaunay_triangulation_empty_circumcircle_and_edge_extraction();
+    test_nonperiodic_and_periodic_cubic_splines_arc_length_heading_curvature();
+    test_partial_track_missing_cones_and_misclassified_colors();
+    test_closed_loop_track_reconstruction_and_periodic_spline();
+    test_real_video_full_lap_track_reconstruction();
+    test_chalmers_video_hairpin_progression();
+
+    if (g_failures > 0) {
+        std::println(stderr, "{} test check(s) failed.", g_failures);
+        return 1;
+    }
+    std::println("All track reconstruction and spline generation unit and video tests passed.");
+    return 0;
+}

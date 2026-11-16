@@ -21,6 +21,7 @@
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "ui/tracking_overlay.hpp"
@@ -47,6 +48,7 @@ int main(int argc, char** argv) {
     odometry::MonocularOdometry monocular_odometry(camera_cal);
     mapping::GlobalConeMap global_cone_map(camera_cal);
     estimator::SlamBackend slam_backend;
+    planning::TrackReconstructor track_reconstructor;
 
     // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
@@ -112,6 +114,7 @@ int main(int argc, char** argv) {
                     monocular_odometry.reset();
                     global_cone_map.reset();
                     slam_backend.reset();
+                    track_reconstructor.reset();
                 }
                 should_process = true;
             } else {
@@ -126,6 +129,7 @@ int main(int argc, char** argv) {
             monocular_odometry.reset();
             global_cone_map.reset();
             slam_backend.reset();
+            track_reconstructor.reset();
             should_process = true;
         }
 
@@ -174,6 +178,15 @@ int main(int argc, char** argv) {
                 map_res.landmarks = global_cone_map.landmarks();
                 slam_res.optimized_landmarks.clear();
             }
+            const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
+                ? slam_res.optimized_trajectory
+                : monocular_odometry.trajectory();
+            planning::TrackReconstructionResult track_recon_res =
+                track_reconstructor.reconstruct(
+                    map_res.landmarks,
+                    active_trajectory,
+                    map_res.loop_closure
+                );
             const auto slam_end = std::chrono::steady_clock::now();
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
@@ -185,7 +198,8 @@ int main(int argc, char** argv) {
                 tracking_res.tracks,
                 map_res,
                 slam_res,
-                monocular_odometry.trajectory()
+                monocular_odometry.trajectory(),
+                std::move(track_recon_res)
             );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.

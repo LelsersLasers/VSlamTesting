@@ -20,6 +20,7 @@ using Speed        = mp_units::quantity<Length::unit / Duration::unit, double>;
 using Acceleration = mp_units::quantity<Speed::unit / Duration::unit, double>;
 using AngularSpeed = mp_units::quantity<Angle::unit / Duration::unit, double>;
 using Area         = mp_units::quantity<Length::unit * Length::unit, double>;
+using Curvature    = mp_units::quantity<mp_units::one / Length::unit, double>;
 
 // Eigen vector and matrix SI physical quantity aliases.
 using Position2d     = mp_units::quantity<Length::unit, Eigen::Vector2d>;
@@ -46,6 +47,7 @@ inline constexpr auto speed          = fromSI<Speed>;
 inline constexpr auto acceleration   = fromSI<Acceleration>;
 inline constexpr auto angularSpeed   = fromSI<AngularSpeed>;
 inline constexpr auto area           = fromSI<Area>;
+inline constexpr auto curvature      = fromSI<Curvature>;
 inline constexpr auto pos2d          = fromSI<Position2d>;
 inline constexpr auto displacement2d = fromSI<Displacement2d>;
 inline constexpr auto vel2d          = fromSI<Velocity2d>;

@@ -78,6 +78,18 @@ target_link_libraries(vslam_core PUBLIC
     onnxruntime::onnxruntime
 )
 
+# 4. Track reconstruction, Delaunay triangulation, and spline path planning.
+add_library(vslam_planning STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/cubic_spline.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/delaunay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/track_reconstructor.cpp"
+)
+target_include_directories(vslam_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_planning PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_planning PUBLIC
+    vslam_core
+)
+
 add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
@@ -91,7 +103,7 @@ add_executable(${PROJECT_NAME}
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(${PROJECT_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    vslam_core
+    vslam_planning
     imgui::imgui
     glfw
     OpenGL::GL
@@ -171,9 +183,21 @@ add_executable(loop_closure_test
 )
 target_include_directories(loop_closure_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(loop_closure_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(loop_closure_test PRIVATE vslam_core)
+target_link_libraries(loop_closure_test PRIVATE vslam_planning)
 add_test(
     NAME loop_closure_test
     COMMAND loop_closure_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+add_executable(track_reconstruction_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/track_reconstruction_test.cpp"
+)
+target_include_directories(track_reconstruction_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(track_reconstruction_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(track_reconstruction_test PRIVATE vslam_planning)
+add_test(
+    NAME track_reconstruction_test
+    COMMAND track_reconstruction_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )

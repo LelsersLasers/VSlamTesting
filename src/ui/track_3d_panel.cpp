@@ -174,6 +174,7 @@ struct Track3dDisplayOptions {
     bool show_global_cones{true};
     bool show_local_cones{true};
     bool show_ellipses{true};
+    bool show_track{true};
     bool show_labels{false};
 };
 
@@ -646,6 +647,191 @@ void draw_3d_trajectories(
     }
 }
 
+// Draws the reconstructed track cross-track gates, Left (Blue) and Right (Yellow) boundaries,
+// discrete centerline, and fitted cubic spline on the 3D ground plane beneath the 3D cone meshes.
+void draw_3d_reconstructed_track(
+    ImDrawList* draw_list,
+    const ChaseViewport& viewport,
+    const SlamSnapshot& slam_snapshot,
+    const Track3dDisplayOptions& options
+) {
+    const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
+    if (!options.show_track || !recon.has_valid_spline()) {
+        return;
+    }
+
+    auto draw_world_ground_segment = [&](const utils::Position2d& w0,
+                                         const utils::Position2d& w1,
+                                         utils::Length z_offset,
+                                         perception::RgbColor rgb,
+                                         uint8_t base_alpha,
+                                         float width_px) {
+        const utils::Position3d c0 = viewport.world_to_camera(w0, z_offset);
+        const utils::Position3d c1 = viewport.world_to_camera(w1, z_offset);
+        const auto seg = viewport.clip_and_project_camera_segment(c0, c1);
+        if (!seg.has_value()) {
+            return;
+        }
+        const double mean_z = 0.5 * (
+            std::max(0.0, utils::siValue(utils::z(c0))) +
+            std::max(0.0, utils::siValue(utils::z(c1)))
+        );
+        const double fade = std::clamp(
+            1.0 - 0.65 * (mean_z / viewport.far_z_m()),
+            0.25,
+            1.0
+        );
+        const auto alpha = static_cast<uint8_t>(
+            std::lround(static_cast<double>(base_alpha) * fade)
+        );
+        draw_list->AddLine(
+            seg->first,
+            seg->second,
+            IM_COL32(rgb.r, rgb.g, rgb.b, alpha),
+            width_px
+        );
+    };
+
+    // 1. Subtle cross-track gate rungs on $Z_w = 0.005\text{ m}$.
+    for (const planning::CenterlineWaypoint& wp : recon.selected_waypoints) {
+        if (wp.left_cone_position.has_value() && wp.right_cone_position.has_value()) {
+            draw_world_ground_segment(
+                *wp.left_cone_position,
+                *wp.right_cone_position,
+                utils::length(0.005),
+                perception::RgbColor{125, 160, 200},
+                85,
+                1.1f
+            );
+        }
+    }
+
+    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary polylines on $Z_w = 0.015\text{ m}$.
+    auto draw_3d_boundary_rail = [&](const std::vector<planning::BoundaryCone>& boundary,
+                                     perception::RgbColor rgb) {
+        if (boundary.size() < 2) {
+            return;
+        }
+        constexpr utils::Length max_rail_segment_length = utils::length(11.0);
+        for (size_t i = 1; i < boundary.size(); ++i) {
+            if (utils::distance(boundary[i - 1].position, boundary[i].position) >
+                max_rail_segment_length) {
+                continue;
+            }
+            draw_world_ground_segment(
+                boundary[i - 1].position,
+                boundary[i].position,
+                utils::length(0.015),
+                rgb,
+                225,
+                2.4f
+            );
+        }
+        if (recon.is_closed_loop &&
+            boundary.size() >= 3 &&
+            utils::distance(boundary.back().position, boundary.front().position) <=
+                max_rail_segment_length) {
+            draw_world_ground_segment(
+                boundary.back().position,
+                boundary.front().position,
+                utils::length(0.015),
+                rgb,
+                225,
+                2.4f
+            );
+        }
+    };
+
+    draw_3d_boundary_rail(
+        recon.left_boundary,
+        perception::cone_color_to_rgb(perception::ConeColor::Blue)
+    );
+    draw_3d_boundary_rail(
+        recon.right_boundary,
+        perception::cone_color_to_rgb(perception::ConeColor::Yellow)
+    );
+
+    // 3. Discrete centerline polyline on $Z_w = 0.018\text{ m}$.
+    if (recon.centerline_points.size() >= 2) {
+        constexpr perception::RgbColor center_rgb{185, 220, 245};
+        for (size_t i = 1; i < recon.centerline_points.size(); ++i) {
+            draw_world_ground_segment(
+                recon.centerline_points[i - 1],
+                recon.centerline_points[i],
+                utils::length(0.018),
+                center_rgb,
+                115,
+                1.3f
+            );
+        }
+        if (recon.is_closed_loop && recon.centerline_points.size() >= 3) {
+            draw_world_ground_segment(
+                recon.centerline_points.back(),
+                recon.centerline_points.front(),
+                utils::length(0.018),
+                center_rgb,
+                115,
+                1.3f
+            );
+        }
+    }
+
+    // 4. Smooth fitted cubic spline and directional heading chevrons on $Z_w = 0.022\text{ m}$.
+    const std::vector<planning::SplineSamplePoint>& samples = recon.spline.samples;
+    if (samples.size() >= 2) {
+        const perception::RgbColor spline_rgb = recon.is_closed_loop
+            ? perception::RgbColor{80, 255, 190}
+            : perception::RgbColor{140, 235, 255};
+        const float spline_w = recon.is_closed_loop ? 2.8f : 2.3f;
+
+        for (size_t i = 1; i < samples.size(); ++i) {
+            draw_world_ground_segment(
+                samples[i - 1].position,
+                samples[i].position,
+                utils::length(0.022),
+                spline_rgb,
+                240,
+                spline_w
+            );
+        }
+
+        double next_chevron_s_m = 2.5;
+        constexpr double chevron_step_m = 4.5;
+        for (const planning::SplineSamplePoint& sp : samples) {
+            const double s_m = utils::siValue(sp.arc_length);
+            if (s_m + 1.0e-3 < next_chevron_s_m) {
+                continue;
+            }
+            next_chevron_s_m = s_m + chevron_step_m;
+
+            const double psi = utils::siValue(sp.heading);
+            const Eigen::Vector2d fwd(std::cos(psi), std::sin(psi));
+            const Eigen::Vector2d left(-fwd.y(), fwd.x());
+            const Eigen::Vector2d center_m = utils::siValue(sp.position);
+            const utils::Position2d tip = utils::pos2d(center_m + 0.48 * fwd);
+            const utils::Position2d wing_l = utils::pos2d(center_m - 0.35 * fwd + 0.34 * left);
+            const utils::Position2d wing_r = utils::pos2d(center_m - 0.35 * fwd - 0.34 * left);
+
+            draw_world_ground_segment(
+                wing_l,
+                tip,
+                utils::length(0.024),
+                spline_rgb,
+                245,
+                2.0f
+            );
+            draw_world_ground_segment(
+                wing_r,
+                tip,
+                utils::length(0.024),
+                spline_rgb,
+                245,
+                2.0f
+            );
+        }
+    }
+}
+
 // 8-vertex 3D tapered hexahedron (box/frustum/wedge) in the vehicle frame $\mathcal{F}_v$.
 // Bottom vertices 0..3: $(+x, -y), (+x, +y), (-x, +y), (-x, -y)$ at $z_{\text{bottom}}$.
 // Top vertices    4..7: $(+x, -y), (+x, +y), (-x, +y), (-x, -y)$ at $z_{\text{top}}$.
@@ -981,8 +1167,8 @@ void draw_3d_legend_overlay(
         }
     }
 
-    constexpr float box_w = 188.0f;
-    constexpr float box_h = 86.0f;
+    constexpr float box_w = 192.0f;
+    constexpr float box_h = 105.0f;
     const float x0 = canvas_max.x - box_w - 10.0f;
     const float y0 = canvas_min.y + 10.0f;
 
@@ -1066,6 +1252,31 @@ void draw_3d_legend_overlay(
         IM_COL32(195, 210, 230, 225),
         "2-Sigma Ellipses"
     );
+
+    // Row 5: Reconstructed Track Boundaries & Cubic Spline
+    const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
+    const float y5 = y0 + 90.0f;
+    const ImU32 sp_col = recon.is_closed_loop
+        ? IM_COL32(85, 255, 190, 245)
+        : (recon.has_valid_spline()
+            ? IM_COL32(145, 235, 255, 235)
+            : IM_COL32(135, 145, 165, 185));
+    draw_list->AddLine(
+        ImVec2(marker_x - 6.0f, y5),
+        ImVec2(marker_x + 6.0f, y5),
+        sp_col,
+        2.2f
+    );
+    const std::string sp_str = recon.is_closed_loop
+        ? std::format("Closed Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+        : (recon.has_valid_spline()
+            ? std::format("Partial Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+            : std::string("Spline (Waiting)"));
+    draw_list->AddText(
+        ImVec2(text_x, y5 - 7.0f),
+        sp_col,
+        sp_str.c_str()
+    );
 }
 
 } // namespace
@@ -1087,6 +1298,8 @@ void draw_track_3d_panel(
         ImGui::Checkbox("Local", &options.show_local_cones);
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::Checkbox("Ellipses", &options.show_ellipses);
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::Checkbox("Track", &options.show_track);
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::Checkbox("IDs", &options.show_labels);
         ImGui::Separator();
@@ -1118,6 +1331,12 @@ void draw_track_3d_panel(
                 draw_list,
                 viewport,
                 local_tracks,
+                slam_snapshot,
+                options
+            );
+            draw_3d_reconstructed_track(
+                draw_list,
+                viewport,
                 slam_snapshot,
                 options
             );
