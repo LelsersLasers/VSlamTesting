@@ -291,6 +291,43 @@ Eigen::Matrix2d decouple_vehicle_ray_covariance(
     return decoupled;
 }
 
+Eigen::Matrix2d condition_ray_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    const utils::Position2d& vehicle_position,
+    double radial_variance_scale,
+    utils::Length radial_sigma_floor,
+    utils::Length bearing_sigma_floor,
+    double uncorrelated_radial_bearing_weight
+) noexcept {
+    const Eigen::Vector2d p_m = utils::siValue(vehicle_position);
+    const double r_m = p_m.norm();
+    const Eigen::Vector2d u_ray =
+        (r_m > 1.0e-6) ? Eigen::Vector2d(p_m / r_m) : Eigen::Vector2d(1.0, 0.0);
+    const Eigen::Vector2d n_bear(-u_ray.y(), u_ray.x());
+
+    const Eigen::Matrix2d sym = 0.5 * (raw_cov_m2 + raw_cov_m2.transpose());
+    const double raw_var_r = std::max(1.0e-6, (u_ray.transpose() * sym * u_ray)(0, 0));
+    const double raw_var_b = std::max(1.0e-6, (n_bear.transpose() * sym * n_bear)(0, 0));
+
+    const double floor_r_m = std::max(0.0, utils::siValue(radial_sigma_floor));
+    const double floor_b_m = std::max(0.0, utils::siValue(bearing_sigma_floor));
+    const double scale_r = std::max(1.0e-3, radial_variance_scale);
+    const double rad_weight = std::max(0.0, uncorrelated_radial_bearing_weight);
+    const double radial_var_y = std::max(0.0, raw_var_r * u_ray.y() * u_ray.y());
+
+    const double var_r = std::max(
+        1.0e-6,
+        scale_r * raw_var_r + floor_r_m * floor_r_m
+    );
+    const double var_b = std::max(
+        1.0e-6,
+        raw_var_b + rad_weight * radial_var_y + floor_b_m * floor_b_m
+    );
+
+    return (var_r * (u_ray * u_ray.transpose()) +
+            var_b * (n_bear * n_bear.transpose())).eval();
+}
+
 double planar_arc_lateral_defect(
     double dx_m,
     double dy_m,

@@ -142,6 +142,19 @@ struct Pose2d {
     double uncorrelated_radial_lateral_weight
 ) noexcept;
 
+// Conditions a vehicle-frame $2 \times 2$ observation covariance in the orthonormal viewing-ray basis
+// $\hat{\mathbf{u}} = \mathbf{p}_v / \|\mathbf{p}_v\|$, $\hat{\mathbf{n}} = (-u_y, u_x)^\top$ so radial depth
+// inflation never penalizes off-axis bearing residuals:
+// $$ \Sigma_{\text{ray}} = \sigma_{r,\text{cond}}^2\,\hat{\mathbf{u}}\hat{\mathbf{u}}^\top + \sigma_{b,\text{cond}}^2\,\hat{\mathbf{n}}\hat{\mathbf{n}}^\top $$
+[[nodiscard]] Eigen::Matrix2d condition_ray_covariance_2d(
+    const Eigen::Matrix2d& raw_cov_m2,
+    const utils::Position2d& vehicle_position,
+    double radial_variance_scale,
+    utils::Length radial_sigma_floor,
+    utils::Length bearing_sigma_floor,
+    double uncorrelated_radial_bearing_weight = 0.0
+) noexcept;
+
 // Evaluates the planar circular-arc non-holonomic lateral defect $r = \Delta y - \frac{1}{2}\,\Delta x\,\Delta\psi$
 // and optionally populates its local gradient $\frac{\partial r}{\partial (\Delta x, \Delta y, \Delta\psi)} = (-\frac{1}{2}\Delta\psi,\; 1,\; -\frac{1}{2}\Delta x)$.
 [[nodiscard]] double planar_arc_lateral_defect(

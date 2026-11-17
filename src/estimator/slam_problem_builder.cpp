@@ -664,14 +664,12 @@ void add_landmark_cone_factors(
                     1.0 + config.excess_range_weight_quad_scale * excess_r * excess_r;
                 if (anchored_by_fixed_history) {
                     const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
-                    obs_cov(0, 0) = span_inflate * iso_var;
-                    obs_cov(1, 1) = span_inflate * iso_var;
+                    obs_cov = (span_inflate * iso_var) * Eigen::Matrix2d::Identity();
                 } else if (is_multipass) {
                     const double pass_weight =
                         config.multi_pass_depth_discount_weight * span_inflate;
                     const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
-                    obs_cov(0, 0) = pass_weight * iso_var;
-                    obs_cov(1, 1) = pass_weight * iso_var;
+                    obs_cov = (pass_weight * iso_var) * Eigen::Matrix2d::Identity();
                 } else {
                     obs_cov *= (config.single_pass_depth_discount_weight * span_inflate);
                 }
