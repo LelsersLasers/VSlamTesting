@@ -181,12 +181,19 @@ int main(int argc, char** argv) {
             const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : monocular_odometry.trajectory();
-            planning::TrackReconstructionResult track_recon_res =
-                track_reconstructor.reconstruct(
-                    map_res.landmarks,
-                    active_trajectory,
-                    map_res.loop_closure
-                );
+            const bool should_reconstruct_track =
+                slam_res.diagnostics.optimized_this_frame ||
+                map_res.diagnostics.newly_confirmed_count > 0 ||
+                map_res.diagnostics.new_landmarks_count > 0 ||
+                map_res.diagnostics.matched_count > 0 ||
+                track_reconstructor.latest_result().boundary_cones.empty();
+            planning::TrackReconstructionResult track_recon_res = should_reconstruct_track
+                ? track_reconstructor.reconstruct(
+                      map_res.landmarks,
+                      active_trajectory,
+                      map_res.loop_closure
+                  )
+                : track_reconstructor.latest_result();
             const auto slam_end = std::chrono::steady_clock::now();
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
