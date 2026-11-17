@@ -37,7 +37,7 @@ struct ComputedCameraMetrics {
     double slope_dh_dv{0.0};
     double horizon_y_px{0.0};
     double rmse_height_px{0.0};
-    utils::Length z_cos_pitch{utils::length(0.0)};
+    utils::Length z_first_order{utils::length(0.0)};
     size_t num_inliers{0};
     std::vector<ConeSample> inlier_samples{};
 };
@@ -145,7 +145,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
 }
 
 // Fits the perspective scale relation without assuming focal length:
-// $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad \frac{H_{\text{cone}}}{k} = Z_{\text{cam}} \cos\theta + r_{\text{cone}} \sin\theta $$
+// $$ h(v_b) = k (v_b - v_{\text{horizon}}) = k v_b + c, \quad Z_{\text{cam}} = \frac{H_{\text{cone}}}{k} $$
 [[nodiscard]] static std::expected<ComputedCameraMetrics, std::string> compute_camera_metrics(
     int32_t width_px,
     int32_t height_px,
@@ -192,7 +192,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
     }
 
     // Horizon row is where cone pixel height vanishes:
-    // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}}\cos\theta + r_{\text{cone}}\sin\theta = \frac{H_{\text{cone}}}{k} $$
+    // $$ v_{\text{horizon}} = -\frac{c}{k}, \quad Z_{\text{cam}} = \frac{H_{\text{cone}}}{k} $$
     return ComputedCameraMetrics{
         .width_px = width_px,
         .height_px = height_px,
@@ -202,14 +202,14 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         .slope_dh_dv = latest_pass->slope_k,
         .horizon_y_px = -latest_pass->intercept_c / latest_pass->slope_k,
         .rmse_height_px = latest_pass->rmse_height_px,
-        .z_cos_pitch = perception::SMALL_CONE_HEIGHT / latest_pass->slope_k,
+        .z_first_order = perception::SMALL_CONE_HEIGHT / latest_pass->slope_k,
         .num_inliers = latest_pass->num_inliers,
         .inlier_samples = std::move(inlier_samples)
     };
 }
 
-// Evaluates focal length, vertical FOV, pitch angle, and cone-radius-corrected camera height for a given HFOV:
-// $$ f_x = f_y = \frac{c_x}{\tan(\text{HFOV}/2)}, \quad \text{VFOV} = 2\arctan\left(\frac{c_y}{f_y}\right), \quad \theta = \arctan\left(\frac{c_y - v_{\text{horizon}}}{f_y}\right), \quad Z_{\text{cam}} = \frac{\frac{H_{\text{cone}}}{k} - r_{\text{cone}}\sin\theta}{\cos\theta} $$
+// Evaluates focal length, vertical FOV, pitch angle, and foreshortening-refined camera height for a given HFOV:
+// $$ f_x = f_y = \frac{c_x}{\tan(\text{HFOV}/2)}, \quad \text{VFOV} = 2\arctan\left(\frac{c_y}{f_y}\right), \quad \theta = \arctan\left(\frac{c_y - v_{\text{horizon}}}{f_y}\right), \quad Z_{\text{cam}} = \frac{H_{\text{cone}}}{k} $$
 static HfovDerivedMetrics derive_metrics_for_hfov(
     const ComputedCameraMetrics& base,
     utils::Angle hfov
@@ -226,19 +226,18 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
     const double r_cone_m = utils::siValue(perception::SMALL_CONE_BASE_RADIUS);
 
     double pitch_rad = std::atan((base.cy_px - base.horizon_y_px) / d.fy_px);
-    double z_cam_m =
-        (utils::siValue(base.z_cos_pitch) - r_cone_m * std::sin(pitch_rad)) /
-        std::cos(pitch_rad);
+    double z_cam_m = utils::siValue(base.z_first_order);
 
     // Refine horizon_y and slope k for second-order perspective foreshortening between the
     // cone's front base perimeter $(X_{\text{base}}, 0)$ and apex $(X_{\text{base}} + r_{\text{cone}}, H_{\text{cone}})$,
     // which differ in optical depth by $\Delta Z_c = r_{\text{cone}}\cos\theta - H_{\text{cone}}\sin\theta$:
-    // $$ v_{\text{corr}, i} = v_i - \frac{\cos\theta}{Z_{\text{cam}}\,f_y}\bigl(r_{\text{cone}}\cos\theta - H_{\text{cone}}\sin\theta\bigr)(v_i - v_{\text{horizon}})^2 $$
-    if (base.inlier_samples.size() >= MIN_CALIBRATION_INLIERS && z_cam_m > 0.1) {
+    // $$ v_{\text{corr}, i} = v_i + \frac{Z_{\text{cam}} - H_{\text{cone}}}{H_{\text{cone}}}\frac{\cos\theta\,\Delta Z_c}{Z_{\text{cam}}\,f_y}(v_i - v_{\text{horizon}})^2 $$
+    if (base.inlier_samples.size() >= MIN_CALIBRATION_INLIERS && z_cam_m > h_cone_m + 0.05) {
         const double delta_z_c =
             r_cone_m * std::cos(pitch_rad) - h_cone_m * std::sin(pitch_rad);
         const double foreshortening_coeff =
-            (std::cos(pitch_rad) * delta_z_c) / (z_cam_m * d.fy_px);
+            ((z_cam_m - h_cone_m) / h_cone_m) *
+            ((std::cos(pitch_rad) * delta_z_c) / (z_cam_m * d.fy_px));
 
         Eigen::MatrixXd mat_a(
             static_cast<Eigen::Index>(base.inlier_samples.size()), 2
@@ -249,7 +248,7 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
         for (size_t i = 0; i < base.inlier_samples.size(); ++i) {
             const double dv = base.inlier_samples[i].v_px - base.horizon_y_px;
             const double v_corr =
-                base.inlier_samples[i].v_px - foreshortening_coeff * dv * dv;
+                base.inlier_samples[i].v_px + foreshortening_coeff * dv * dv;
             mat_a(static_cast<Eigen::Index>(i), 0) = v_corr;
             mat_a(static_cast<Eigen::Index>(i), 1) = 1.0;
             vec_b(static_cast<Eigen::Index>(i)) = base.inlier_samples[i].height_px;
@@ -260,9 +259,7 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
         const double refined_horizon_y = -sol(1) / refined_k;
 
         pitch_rad = std::atan((base.cy_px - refined_horizon_y) / d.fy_px);
-        z_cam_m =
-            ((h_cone_m / refined_k) - r_cone_m * std::sin(pitch_rad)) /
-            std::cos(pitch_rad);
+        z_cam_m = h_cone_m / refined_k;
     }
 
     d.pitch = utils::angle(pitch_rad);
@@ -372,9 +369,9 @@ int main(int argc, char** argv) {
         static_cast<int32_t>(std::lround(m.horizon_y_px))
     );
     std::println("  dh / dv      : {:.5f} px/px", m.slope_dh_dv);
-    std::println("  z*cos(pitch) : {:.3f} m", utils::siValue(m.z_cos_pitch));
+    std::println("  z_cam (1st)  : {:.3f} m", utils::siValue(m.z_first_order));
 
-    // Decompose horizon_y and z*cos(pitch) into pitch_deg and z_m as a function of HFOV.
+    // Decompose horizon_y and first-order camera height into pitch_deg and z_m as a function of HFOV.
     const std::vector<utils::Angle> hfov_list = has_user_hfov
         ? std::vector<utils::Angle>{user_hfov}
         : std::vector<utils::Angle>{
