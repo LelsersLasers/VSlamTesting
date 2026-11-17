@@ -53,17 +53,22 @@ struct TrackReconstructorConfig {
     double position_logit_weight{1.10};
     double neighborhood_logit_weight{1.35};
     double confident_side_probability_threshold{0.55};
+    utils::Length max_reliable_longitudinal_range{utils::length(4.50)};
+    uint64_t pass1_entry_window_frames{90};
 
     // Plausible cross-track gate geometry and width bounds.
     utils::Length min_track_width{utils::length(1.80)};
     utils::Length nominal_track_width{utils::length(3.50)};
     utils::Length max_track_width{utils::length(6.80)};
     utils::Length track_width_sigma{utils::length(1.10)};
+    uint64_t max_cross_leg_frame_gap{120};
+    uint64_t max_segment_projection_frame_gap{140};
 
     // Candidate centerline graph search and transition gates.
     utils::Length min_gate_step_length{utils::length(0.35)};
     utils::Length nominal_gate_step_length{utils::length(2.80)};
     utils::Length max_gate_step_length{utils::length(9.00)};
+    utils::Length max_corridor_gate_distance{utils::length(4.80)};
     utils::Angle max_step_heading_change{utils::degAngle(68.0)};
     utils::Angle max_gate_normal_misalignment{utils::degAngle(68.0)};
     size_t beam_width{12};
