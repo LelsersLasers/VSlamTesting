@@ -836,7 +836,8 @@ geometry::Pose2d refine_weighted_se2(
         }
     }
 
-    // Apply the final pitch-decoupled longitudinal displacement at the refined yaw angle.
+    // Apply the final pitch-decoupled longitudinal displacement at the refined yaw angle,
+    // followed by a brief pitch-compensated Gauss-Newton polish so (dx, dy, dyaw) remain jointly stationary.
     if (config.pitch_coupling_sigma_per_m > 0.0 && active_indices.size() >= 3) {
         const PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
             correspondences,
@@ -850,6 +851,59 @@ geometry::Pose2d refine_weighted_se2(
         const double dy_corrected =
             dy_lm + 0.5 * (pitch_lon.delta_x_m - dx_lm) * yaw_rad;
         current_pose.translation = utils::pos2d(pitch_lon.delta_x_m, dy_corrected);
+
+        auto compute_pitch_cost = [&](const geometry::Pose2d& pose) -> double {
+            double cost = 0.0;
+            const double delta = config.huber_threshold;
+            for (size_t idx : active_indices) {
+                const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
+                    correspondences[idx],
+                    pose,
+                    pitch_lon.pitch_beta_per_m,
+                    config
+                );
+                const double d = eval.mahalanobis_distance;
+                cost += (d <= delta) ? (0.5 * d * d) : (delta * (d - 0.5 * delta));
+            }
+            const NonHolonomicConstraintEval nh =
+                evaluate_nonholonomic_constraint(pose, config);
+            cost += 0.5 * nh.information_inv_m2 * nh.residual_m * nh.residual_m;
+            return cost;
+        };
+
+        double pitch_cost = compute_pitch_cost(current_pose);
+        Eigen::Matrix3d h_mat = Eigen::Matrix3d::Zero();
+        Eigen::Vector3d g_vec = Eigen::Vector3d::Zero();
+        for (size_t idx : active_indices) {
+            const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
+                correspondences[idx],
+                current_pose,
+                pitch_lon.pitch_beta_per_m,
+                config
+            );
+            const double gamma =
+                huber_weight(eval.mahalanobis_distance, config.huber_threshold);
+            const Eigen::Matrix<double, 3, 2> jt_sinv =
+                gamma * eval.jacobian.transpose() * eval.information_inv_m2;
+            h_mat += jt_sinv * eval.jacobian;
+            g_vec += jt_sinv * eval.residual_m;
+        }
+        const NonHolonomicConstraintEval nh =
+            evaluate_nonholonomic_constraint(current_pose, config);
+        h_mat += nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
+        g_vec += nh.information_inv_m2 * nh.jacobian * nh.residual_m;
+        // Anchor dx to the pitch-decoupled estimate while allowing dy and dyaw to adjust consistently.
+        h_mat(0, 0) += 1.0e6;
+        const Eigen::FullPivLU<Eigen::Matrix3d> lu(h_mat);
+        if (lu.isInvertible()) {
+            const Eigen::Vector3d step = lu.solve(-g_vec);
+            if (step.allFinite()) {
+                const geometry::Pose2d polished = current_pose.plus(step);
+                if (compute_pitch_cost(polished) < pitch_cost) {
+                    current_pose = polished;
+                }
+            }
+        }
     }
 
     return current_pose;
@@ -911,6 +965,8 @@ RegistrationResult estimate_relative_pose(
     result.inlier_track_ids.reserve(correspondences.size());
 
     Eigen::Matrix3d cone_info_matrix = Eigen::Matrix3d::Zero();
+    Eigen::Vector3d pose_pitch_cross_info = Eigen::Vector3d::Zero();
+    double pitch_self_info = 0.0;
     double sum_sq_residual_m2 = 0.0;
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
@@ -927,8 +983,19 @@ RegistrationResult estimate_relative_pose(
 
             const double gamma =
                 huber_weight(eval.mahalanobis_distance, config.huber_threshold);
-            cone_info_matrix +=
-                gamma * eval.jacobian.transpose() * eval.information_inv_m2 * eval.jacobian;
+            const Eigen::Matrix<double, 3, 2> jt_sinv =
+                gamma * eval.jacobian.transpose() * eval.information_inv_m2;
+            cone_info_matrix += jt_sinv * eval.jacobian;
+
+            const Eigen::Vector2d p_m =
+                utils::siValue(correspondences[i].curr_observation.position);
+            const Eigen::Vector2d q_m =
+                utils::siValue(correspondences[i].prev_observation.position);
+            const double xm = std::max(1.5, 0.5 * (p_m.x() + q_m.x()));
+            const Eigen::Vector2d j_beta(xm * xm, 0.0);
+            pose_pitch_cross_info += jt_sinv * j_beta;
+            pitch_self_info +=
+                gamma * (j_beta.transpose() * eval.information_inv_m2 * j_beta)(0, 0);
         }
     }
 
@@ -970,8 +1037,19 @@ RegistrationResult estimate_relative_pose(
 
     const NonHolonomicConstraintEval nh =
         evaluate_nonholonomic_constraint(refined_pose, config);
+    Eigen::Matrix3d marginalized_cone_info = cone_info_matrix;
+    if (config.pitch_coupling_sigma_per_m > 0.0 && final_inliers.size() >= 3) {
+        const double sigma_beta = config.pitch_coupling_sigma_per_m;
+        const double prior_beta_info = 1.0 / (sigma_beta * sigma_beta);
+        const double total_beta_info = prior_beta_info + pitch_self_info;
+        if (total_beta_info > 1.0e-12) {
+            marginalized_cone_info -=
+                (pose_pitch_cross_info * pose_pitch_cross_info.transpose()) /
+                total_beta_info;
+        }
+    }
     const Eigen::Matrix3d full_info_matrix =
-        cone_info_matrix + nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
+        marginalized_cone_info + nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
 
     // Scale the non-holonomic constraint to the cone lateral information scale when evaluating geometric conditioning.
     const double balanced_nh_weight =
