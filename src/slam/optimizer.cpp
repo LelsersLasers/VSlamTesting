@@ -186,22 +186,21 @@ struct AnalyzedPatternCache {
         summary.final_cost = updated_cost;
         if (rel_change <= config.relative_cost_tol) {
             summary.status = OptimizationStatus::ConvergedRelativeCost;
-            if (final_linearization != nullptr) {
-                if (summary.final_step_norm <= 1.0e-3) {
-                    sys.cost = updated_cost;
-                    publish_final_system(std::move(sys));
-                } else {
-                    publish_final_system(assemble_linear_system(graph, state));
-                }
-            }
+            LinearizedSystem final_sys = assemble_linear_system(graph, state);
+            summary.final_cost = final_sys.cost;
+            summary.final_gradient_inf_norm =
+                final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
+            publish_final_system(std::move(final_sys));
             return summary;
         }
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
-    if (final_linearization != nullptr) {
-        publish_final_system(assemble_linear_system(graph, state));
-    }
+    LinearizedSystem final_sys = assemble_linear_system(graph, state);
+    summary.final_cost = final_sys.cost;
+    summary.final_gradient_inf_norm =
+        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
+    publish_final_system(std::move(final_sys));
     return summary;
 }
 
@@ -305,14 +304,11 @@ struct AnalyzedPatternCache {
                 const double rel_decrease = actual_decrease / std::max(1.0, sys.cost);
                 if (rel_decrease <= config.relative_cost_tol) {
                     summary.status = OptimizationStatus::ConvergedRelativeCost;
-                    if (final_linearization != nullptr) {
-                        if (summary.final_step_norm <= 1.0e-3) {
-                            sys.cost = candidate_cost;
-                            publish_final_system(std::move(sys));
-                        } else {
-                            publish_final_system(assemble_linear_system(graph, state));
-                        }
-                    }
+                    LinearizedSystem final_sys = assemble_linear_system(graph, state);
+                    summary.final_cost = final_sys.cost;
+                    summary.final_gradient_inf_norm =
+                        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
+                    publish_final_system(std::move(final_sys));
                     return summary;
                 }
                 break;
@@ -340,9 +336,11 @@ struct AnalyzedPatternCache {
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
-    if (final_linearization != nullptr) {
-        publish_final_system(assemble_linear_system(graph, state));
-    }
+    LinearizedSystem final_sys = assemble_linear_system(graph, state);
+    summary.final_cost = final_sys.cost;
+    summary.final_gradient_inf_norm =
+        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
+    publish_final_system(std::move(final_sys));
     return summary;
 }
 
