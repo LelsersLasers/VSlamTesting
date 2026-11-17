@@ -455,20 +455,7 @@ void collect_valid_landmark_observations(
     const mapping::GlobalLandmark& lm,
     const SlamBackendConfig& config
 ) noexcept {
-    if (lm.observation_history.empty()) {
-        return 0;
-    }
-    uint64_t pass1_last_frame = lm.observation_history.front().frame_index;
-    for (size_t j = 1; j < lm.observation_history.size(); ++j) {
-        const uint64_t f_j = lm.observation_history[j].frame_index;
-        if (config.reobservation_min_frame_gap > 0 &&
-            f_j > pass1_last_frame &&
-            (f_j - pass1_last_frame) >= config.reobservation_min_frame_gap) {
-            break;
-        }
-        pass1_last_frame = f_j;
-    }
-    return pass1_last_frame;
+    return lm.pass1_last_frame(config.reobservation_min_frame_gap);
 }
 
 // Checks whether a later-pass observation's heading is compatible with Pass 1 at matching range.
@@ -493,19 +480,10 @@ void collect_valid_landmark_observations(
     }
 
     const double obs_r = utils::siValue(rec.local_observation.position).norm();
-    double best_dr = std::numeric_limits<double>::infinity();
-    const mapping::LandmarkObservationRecord* best_pass1_rec = &lm.observation_history.front();
-    for (const mapping::LandmarkObservationRecord& p1_rec : lm.observation_history) {
-        if (p1_rec.frame_index > pass1_last_frame) {
-            break;
-        }
-        const double r_j =
-            utils::siValue(p1_rec.local_observation.position).norm();
-        const double dr = std::abs(r_j - obs_r);
-        if (dr < best_dr) {
-            best_dr = dr;
-            best_pass1_rec = &p1_rec;
-        }
+    const mapping::LandmarkObservationRecord* best_pass1_rec =
+        lm.find_pass1_observation_at_range(obs_r, config.reobservation_min_frame_gap);
+    if (best_pass1_rec == nullptr) {
+        return true;
     }
 
     const utils::VariableId ref_pose_var =

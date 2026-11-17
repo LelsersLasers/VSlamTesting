@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -138,6 +140,52 @@ struct GlobalLandmark {
     // Returns true when the landmark is active for data association and optimization (Tentative or Confirmed).
     [[nodiscard]] constexpr bool is_active() const noexcept {
         return this->status != LandmarkStatus::Rejected;
+    }
+
+    // Returns the final frame index of Pass 1 (before the first frame gap >= reobservation_min_frame_gap).
+    [[nodiscard]] uint64_t pass1_last_frame(
+        uint64_t reobservation_min_frame_gap
+    ) const noexcept {
+        if (this->observation_history.empty()) {
+            return 0;
+        }
+        uint64_t last_f = this->observation_history.front().frame_index;
+        for (size_t j = 1; j < this->observation_history.size(); ++j) {
+            const uint64_t f_j = this->observation_history[j].frame_index;
+            if (reobservation_min_frame_gap > 0 &&
+                f_j > last_f &&
+                (f_j - last_f) >= reobservation_min_frame_gap) {
+                break;
+            }
+            last_f = f_j;
+        }
+        return last_f;
+    }
+
+    // Returns the Pass-1 observation record whose vehicle-frame range is closest to obs_range_m,
+    // or nullptr when observation_history is empty.
+    [[nodiscard]] const LandmarkObservationRecord* find_pass1_observation_at_range(
+        double obs_range_m,
+        uint64_t reobservation_min_frame_gap
+    ) const noexcept {
+        if (this->observation_history.empty()) {
+            return nullptr;
+        }
+        const uint64_t p1_last = this->pass1_last_frame(reobservation_min_frame_gap);
+        const LandmarkObservationRecord* best_rec = &this->observation_history.front();
+        double best_dr = std::numeric_limits<double>::infinity();
+        for (const LandmarkObservationRecord& rec : this->observation_history) {
+            if (rec.frame_index > p1_last) {
+                break;
+            }
+            const double r = utils::siValue(rec.local_observation.position).norm();
+            const double dr = std::abs(r - obs_range_m);
+            if (dr < best_dr) {
+                best_dr = dr;
+                best_rec = &rec;
+            }
+        }
+        return best_rec;
     }
 };
 

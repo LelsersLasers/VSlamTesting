@@ -831,28 +831,11 @@ double find_pass1_vehicle_yaw_at_range(
     double obs_range_m,
     uint64_t reobservation_min_frame_gap
 ) noexcept {
-    if (landmark.observation_history.empty()) {
-        return 0.0;
+    if (const mapping::LandmarkObservationRecord* rec =
+            landmark.find_pass1_observation_at_range(obs_range_m, reobservation_min_frame_gap)) {
+        return utils::siValue(rec->vehicle_yaw);
     }
-    double best_dr = std::numeric_limits<double>::infinity();
-    double best_yaw =
-        utils::siValue(landmark.observation_history.front().vehicle_yaw);
-    const uint64_t pass1_limit =
-        landmark.created_frame + reobservation_min_frame_gap;
-
-    for (const mapping::LandmarkObservationRecord& rec : landmark.observation_history) {
-        if (rec.frame_index >= pass1_limit) {
-            break;
-        }
-        const double r =
-            utils::siValue(rec.local_observation.position).norm();
-        const double dr = std::abs(r - obs_range_m);
-        if (dr < best_dr) {
-            best_dr = dr;
-            best_yaw = utils::siValue(rec.vehicle_yaw);
-        }
-    }
-    return best_yaw;
+    return 0.0;
 }
 
 LoopCloser::LoopCloser(const LoopClosureConfig& config)
