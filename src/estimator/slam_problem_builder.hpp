@@ -44,7 +44,7 @@ struct SlamBackendConfig {
     size_t max_historical_obs_per_landmark{8};
     bool fix_historical_poses_outside_window{false};
     utils::Length anchored_landmark_prior_sigma{utils::length(0.05)};
-    double closed_loop_max_yaw_var_rad2{2.5e-4};
+    utils::AngularVariance closed_loop_max_yaw_var{utils::angularVariance(2.5e-4)};
 
     // Huber-gated trailing window parameters for synchronizing trajectory velocity/yaw-rate kinematics.
     utils::Speed max_kinematic_sync_dv{utils::speed(3.5)};
@@ -68,9 +68,9 @@ struct SlamBackendConfig {
     double multi_pass_depth_discount_weight{0.25};
 
     bool use_differential_backbone{true};
-    double differential_backbone_min_trans_var_m2{0.0064};
-    double differential_backbone_min_yaw_var_rad2{1.0e-6};
-    double differential_backbone_max_yaw_var_rad2{4.0e-6};
+    utils::Area differential_backbone_min_trans_var{utils::area(0.0064)};
+    utils::AngularVariance differential_backbone_min_yaw_var{utils::angularVariance(1.0e-6)};
+    utils::AngularVariance differential_backbone_max_yaw_var{utils::angularVariance(4.0e-6)};
 
     utils::Length anchor_prior_trans_sigma{utils::length(1.0e-4)};
     utils::Angle anchor_prior_yaw_sigma{utils::angle(1.0e-4)};
@@ -90,7 +90,7 @@ struct SlamBackendConfig {
     double uncorrelated_radial_lateral_weight{0.0035};
     double depth_correlation_rho{1.0};
     size_t max_correlated_depth_frames{12};
-    double max_cone_factor_variance_m2{6.25};
+    utils::Area max_cone_factor_variance{utils::area(6.25)};
 
     utils::Length min_landmark_positional_sigma{utils::length(0.04)};
     double repeated_observation_information_gain{0.65};

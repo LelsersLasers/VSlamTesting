@@ -60,12 +60,12 @@ struct GlobalMapConfig {
 
     uint32_t min_track_hits_to_initialize{2};
     uint32_t min_observations_to_confirm{3};
-    double max_confirmation_variance_m2{0.45};
+    utils::Area max_confirmation_variance{utils::area(0.45)};
     uint32_t max_tentative_in_fov_misses{3};
     uint64_t max_tentative_unseen_frames{24};
 
     utils::Length max_initialization_range{utils::length(18.0)};
-    double max_initialization_variance_m2{3.5};
+    utils::Area max_initialization_variance{utils::area(3.5)};
 
     utils::Length expected_visibility_min_x{utils::length(1.5)};
     utils::Length expected_visibility_max_range{utils::length(14.0)};
@@ -83,7 +83,7 @@ struct GlobalMapConfig {
     utils::Length drift_sigma_per_missed_frame{utils::length(0.04)};
     uint64_t max_drift_missed_frames{25};
     uint64_t reobservation_min_frame_gap{90};
-    double max_reobservation_fusion_variance_m2{1.5};
+    utils::Area max_reobservation_fusion_variance{utils::area(1.5)};
     double reobservation_continuity_mahalanobis_gate{1.5};
     utils::Angle max_reobservation_yaw_difference{utils::degAngle(22.0)};
     utils::Angle max_inter_pass_heading_diff{utils::degAngle(35.0)};

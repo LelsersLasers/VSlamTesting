@@ -112,6 +112,35 @@ struct Pose2d {
     const Eigen::Matrix3d& local_pose_cov
 ) noexcept;
 
+// Frame-tagged $3 \times 3$ $\mathrm{SE}(2)$ pose covariance wrapper providing unit-safe accessors
+// for the $2 \times 2$ translational block ($\text{m}^2$) and rotational yaw variance ($\text{rad}^2$).
+template <typename FrameTag>
+struct PoseCovariance3d {
+    Eigen::Matrix3d matrix{Eigen::Matrix3d::Zero()};
+
+    constexpr PoseCovariance3d() noexcept = default;
+    constexpr PoseCovariance3d(const Eigen::Matrix3d& m) noexcept : matrix(m) {}
+
+    [[nodiscard]] constexpr operator const Eigen::Matrix3d&() const noexcept {
+        return this->matrix;
+    }
+
+    [[nodiscard]] constexpr operator Eigen::Matrix3d&() noexcept {
+        return this->matrix;
+    }
+
+    [[nodiscard]] utils::Covariance2d translation_covariance() const noexcept {
+        return utils::cov2d(this->matrix.topLeftCorner<2, 2>());
+    }
+
+    [[nodiscard]] utils::AngularVariance yaw_variance() const noexcept {
+        return utils::angularVariance(this->matrix(2, 2));
+    }
+};
+
+using LocalPoseCovariance3d = PoseCovariance3d<struct LocalVehicleFrameTag>;
+using WorldPoseCovariance3d = PoseCovariance3d<struct WorldFrameTag>;
+
 // Inverts a $2 \times 2$ symmetric positive-definite matrix with a diagonal regularization floor $\epsilon_{\min}$.
 [[nodiscard]] Eigen::Matrix2d invert_2x2_spd(
     const Eigen::Matrix2d& mat,

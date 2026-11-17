@@ -74,15 +74,15 @@ struct AssociationMatrices {
 
     // Range-dependent lateral acceleration variance models unmeasured ego yaw acceleration $\sigma_{\ddot{\psi}} r$.
     const double range_m = std::max(1.0, pos_m.norm());
-    const double sigma_ax = config.longitudinal_accel_sigma_mps2;
+    const double sigma_ax = utils::siValue(config.longitudinal_accel_sigma);
     const double sigma_ay = std::hypot(
-        config.lateral_accel_sigma_mps2,
-        config.yaw_accel_sigma_rads2 * range_m
+        utils::siValue(config.lateral_accel_sigma),
+        utils::siValue(config.yaw_accel_sigma) * range_m
     );
 
     const double dt2 = dt_s * dt_s;
     const double dt3 = dt2 * dt_s;
-    const double floor_m2 = config.position_process_variance_floor_m2;
+    const double floor_m2 = utils::siValue(config.position_process_variance_floor);
 
     Eigen::Matrix4d q_mat = Eigen::Matrix4d::Zero();
     q_mat(0, 0) = (1.0 / 3.0) * dt3 * sigma_ax * sigma_ax + floor_m2;

@@ -529,7 +529,7 @@ void test_pitch_decoupled_registration_rejects_braking_dive_bias() {
     EXPECT_TRUE(decoupled_res.inlier_count == curr_pts.size());
 
     odometry::RegistrationConfig uncoupled_cfg;
-    uncoupled_cfg.pitch_coupling_sigma_per_m = 0.0;
+    uncoupled_cfg.pitch_coupling_sigma = utils::curvature(0.0);
     const odometry::RegistrationResult uncoupled_res =
         odometry::estimate_relative_pose(corrs, dt, uncoupled_cfg);
 

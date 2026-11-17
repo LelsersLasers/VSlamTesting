@@ -319,7 +319,7 @@ void enforce_symmetric_track_ownership_and_handoff(
             if (!std::isfinite(d_maha) || !std::isfinite(mats.cost_matrix(r_idx, c_idx))) {
                 continue;
             }
-            if (local_var_trace_m2 > config.max_reobservation_fusion_variance_m2 &&
+            if (local_var_trace_m2 > utils::siValue(config.max_reobservation_fusion_variance) &&
                 d_maha > config.reobservation_continuity_mahalanobis_gate) {
                 continue;
             }
@@ -677,7 +677,7 @@ void fuse_observation_into_landmark(
     const double local_var_trace_m2 =
         utils::siValue(obs_rec.local_observation.covariance).trace();
     if (is_reobservation_pass &&
-        local_var_trace_m2 > config.max_reobservation_fusion_variance_m2) {
+        local_var_trace_m2 > utils::siValue(config.max_reobservation_fusion_variance)) {
         if (mahalanobis_dist <= config.reobservation_continuity_mahalanobis_gate) {
             landmark.latest_track_id = obs_rec.track_id;
             landmark.last_observed_pose_id = obs_rec.pose_id;
@@ -749,7 +749,7 @@ void fuse_observation_into_landmark(
 
     if (landmark.status == LandmarkStatus::Tentative &&
         landmark.observation_count >= config.min_observations_to_confirm &&
-        marginal_cov_m2.trace() <= config.max_confirmation_variance_m2) {
+        marginal_cov_m2.trace() <= utils::siValue(config.max_confirmation_variance)) {
         landmark.status = LandmarkStatus::Confirmed;
         ++diag.newly_confirmed_count;
     }
@@ -784,7 +784,7 @@ void fuse_observation_into_landmark(
 
     const LandmarkStatus initial_status =
         (config.min_observations_to_confirm <= 1 &&
-         marginal_cov_m2.trace() <= config.max_confirmation_variance_m2)
+         marginal_cov_m2.trace() <= utils::siValue(config.max_confirmation_variance))
             ? LandmarkStatus::Confirmed
             : LandmarkStatus::Tentative;
 
@@ -893,7 +893,7 @@ void merge_duplicate_into_primary(
         if (is_inter_pass_merge) {
             const double local_var_trace_m2 =
                 utils::siValue(rec.local_observation.covariance).trace();
-            if (local_var_trace_m2 > config.max_reobservation_fusion_variance_m2) {
+            if (local_var_trace_m2 > utils::siValue(config.max_reobservation_fusion_variance)) {
                 continue;
             }
         }
@@ -932,7 +932,7 @@ void merge_duplicate_into_primary(
         utils::siValue(primary.marginal_covariance).trace();
     if (primary.status == LandmarkStatus::Tentative &&
         primary.observation_count >= config.min_observations_to_confirm &&
-        current_var_trace_m2 <= config.max_confirmation_variance_m2) {
+        current_var_trace_m2 <= utils::siValue(config.max_confirmation_variance)) {
         primary.status = LandmarkStatus::Confirmed;
         if (was_tentative) {
             ++diag.newly_confirmed_count;
@@ -1281,7 +1281,7 @@ void resolve_inter_pass_track_handoff_duplicates(
         if (!can_initialize_new_landmarks ||
             !track_ready_for_init ||
             local_range_m > max_init_range_m ||
-            local_var_trace_m2 > config.max_initialization_variance_m2) {
+            local_var_trace_m2 > utils::siValue(config.max_initialization_variance)) {
             associations.push_back(FrameLandmarkAssociation{
                 .track_id = obs.track_id,
                 .detection_id = obs.record.detection_id,
@@ -1507,7 +1507,8 @@ void GlobalConeMap::sync_optimized_landmarks(
 
         if (lm.status == LandmarkStatus::Tentative &&
             lm.observation_count >= this->config.min_observations_to_confirm &&
-            std::min(local_cov_trace_m2, opt_cov_m2.trace()) <= this->config.max_confirmation_variance_m2) {
+            std::min(local_cov_trace_m2, opt_cov_m2.trace()) <=
+                utils::siValue(this->config.max_confirmation_variance)) {
             lm.status = LandmarkStatus::Confirmed;
         }
     }

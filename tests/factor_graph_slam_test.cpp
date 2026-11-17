@@ -1025,7 +1025,7 @@ void test_first_observation_high_variance_gate() {
     lm.observation_count = 3;
 
     estimator::SlamBackendConfig cfg;
-    cfg.max_cone_factor_variance_m2 = 6.25;
+    cfg.max_cone_factor_variance = utils::area(6.25);
     cfg.huber_cone_threshold = 0.0;
     const estimator::BuiltSlamProblem prob = estimator::build_slam_problem(traj, {lm}, cfg);
     EXPECT_TRUE(prob.cone_factor_count == 2);

@@ -47,7 +47,7 @@ struct RegistrationConfig {
     size_t max_consensus_candidates{14};
 
     utils::Length max_registration_range{utils::length(28.0)};
-    double max_observation_variance_m2{6.25};
+    utils::Area max_observation_variance{utils::area(6.25)};
 
     utils::Length min_pair_baseline{utils::length(0.50)};
     utils::Length max_pair_distance_mismatch{utils::length(1.20)};
@@ -66,8 +66,8 @@ struct RegistrationConfig {
     // Pitch-decoupled longitudinal registration parameters:
     // Models apparent longitudinal ground-plane shift under dynamic chassis pitch $\Delta\theta$ as
     // $\Delta X_i = \Delta x + \beta_\theta \bar{x}_i^2$ ($\beta_\theta = -\Delta\theta / Z_{\text{cam}}$) with Gaussian prior $\sigma_\beta$.
-    double longitudinal_depth_scale_m{5.0};
-    double pitch_coupling_sigma_per_m{0.0012};
+    utils::Length longitudinal_depth_scale{utils::length(5.0)};
+    utils::Curvature pitch_coupling_sigma{utils::curvature(0.0012)};
     utils::Length min_pitch_decoupling_depth_span{utils::length(2.0)};
     utils::Length pitch_decoupling_huber_threshold{utils::length(0.08)};
 

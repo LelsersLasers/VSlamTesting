@@ -318,7 +318,7 @@ private:
                 utils::siValue(rec.local_observation.covariance).trace();
             const double r =
                 utils::siValue(rec.local_observation.position).norm();
-            if (obs_var <= config.max_cone_factor_variance_m2) {
+            if (obs_var <= utils::siValue(config.max_cone_factor_variance)) {
                 if (mask[k] != 0) {
                     ++active_pass1_count;
                 }
@@ -345,7 +345,7 @@ private:
     return mask;
 }
 
-// Collects unique in-graph pose observations passing `max_cone_factor_variance_m2` and counts
+// Collects unique in-graph pose observations passing `max_cone_factor_variance` and counts
 // valid historical observations on fixed poses outside the active pose mask.
 void collect_valid_landmark_observations(
     const mapping::GlobalLandmark& lm,
@@ -365,6 +365,7 @@ void collect_valid_landmark_observations(
     const mapping::LandmarkObservationRecord* min_var_fallback = nullptr;
     size_t min_var_pose_idx = 0;
     double min_var_trace = std::numeric_limits<double>::infinity();
+    const double max_cone_var_m2 = utils::siValue(config.max_cone_factor_variance);
 
     for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
         const std::optional<size_t> pose_idx_opt = pose_lookup.find(rec.pose_id);
@@ -380,7 +381,7 @@ void collect_valid_landmark_observations(
         const double obs_var_trace =
             utils::siValue(rec.local_observation.covariance).trace();
         if (active_pose_mask[pose_idx] == 0) {
-            if (obs_var_trace <= config.max_cone_factor_variance_m2) {
+            if (obs_var_trace <= max_cone_var_m2) {
                 ++historical_obs_count;
             }
             continue;
@@ -391,7 +392,7 @@ void collect_valid_landmark_observations(
             min_var_fallback = &rec;
             min_var_pose_idx = pose_idx;
         }
-        if (obs_var_trace <= config.max_cone_factor_variance_m2) {
+        if (obs_var_trace <= max_cone_var_m2) {
             valid_records.push_back(&rec);
             valid_pose_indices.push_back(pose_idx);
         }
@@ -759,21 +760,27 @@ void add_trajectory_motion_factors(
         curr_node.relative_covariance.isZero(1.0e-12)) {
         return build_fallback_relative_covariance(config);
     }
+    const double min_trans_var_m2 =
+        utils::siValue(config.differential_backbone_min_trans_var);
+    const double min_yaw_var_rad2 =
+        utils::siValue(config.differential_backbone_min_yaw_var);
+    const double base_max_yaw_var_rad2 =
+        utils::siValue(config.differential_backbone_max_yaw_var);
     const double max_yaw_var = config.fix_historical_poses_outside_window
-        ? std::max(config.differential_backbone_max_yaw_var_rad2, config.closed_loop_max_yaw_var_rad2)
-        : config.differential_backbone_max_yaw_var_rad2;
+        ? std::max(base_max_yaw_var_rad2, utils::siValue(config.closed_loop_max_yaw_var))
+        : base_max_yaw_var_rad2;
     Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
     rel_cov(0, 0) = std::max(
-        config.differential_backbone_min_trans_var_m2,
+        min_trans_var_m2,
         curr_node.relative_covariance(0, 0)
     );
     rel_cov(1, 1) = std::max(
-        config.differential_backbone_min_trans_var_m2,
+        min_trans_var_m2,
         curr_node.relative_covariance(1, 1)
     );
     rel_cov(2, 2) = std::clamp(
         curr_node.relative_covariance(2, 2),
-        config.differential_backbone_min_yaw_var_rad2,
+        min_yaw_var_rad2,
         max_yaw_var
     );
     return rel_cov;

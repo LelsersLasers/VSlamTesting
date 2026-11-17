@@ -33,7 +33,7 @@ namespace {
         return true;
     }
     const Eigen::Matrix2d cov_m2 = utils::siValue(obs.covariance);
-    return max_eigenvalue_2x2(cov_m2) > config.max_observation_variance_m2;
+    return max_eigenvalue_2x2(cov_m2) > utils::siValue(config.max_observation_variance);
 }
 
 // Evaluates Huber robust weight $\gamma(d_M)$ for Mahalanobis distance $d_M$:
@@ -175,7 +175,8 @@ struct PitchDecoupledLongitudinal {
 ) noexcept {
     const double cs = std::cos(delta_yaw_rad);
     const double sn = std::sin(delta_yaw_rad);
-    const double depth_scale_m = std::max(1.0, config.longitudinal_depth_scale_m);
+    const double depth_scale_m =
+        std::max(1.0, utils::siValue(config.longitudinal_depth_scale));
     const double depth_scale_sq = depth_scale_m * depth_scale_m;
     const double floor_x_m = std::max(1.0e-3, utils::siValue(config.longitudinal_sigma_floor));
 
@@ -236,7 +237,7 @@ struct PitchDecoupledLongitudinal {
     double beta_est = 0.0;
 
     const double min_span_m = utils::siValue(config.min_pitch_decoupling_depth_span);
-    const double sigma_beta = config.pitch_coupling_sigma_per_m;
+    const double sigma_beta = utils::siValue(config.pitch_coupling_sigma);
     const double huber_m =
         std::max(1.0e-3, utils::siValue(config.pitch_decoupling_huber_threshold));
 
@@ -407,7 +408,7 @@ struct ConsensusHypothesis {
                 utils::siValue(full_pose->yaw),
                 config
             );
-        if (config.pitch_coupling_sigma_per_m > 0.0 && ranked_indices.size() >= 3) {
+        if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && ranked_indices.size() >= 3) {
             const double yaw_rad = utils::siValue(full_pose->yaw);
             full_pose->translation = utils::pos2d(
                 full_pitch.delta_x_m,
@@ -838,7 +839,7 @@ geometry::Pose2d refine_weighted_se2(
 
     // Apply the final pitch-decoupled longitudinal displacement at the refined yaw angle,
     // followed by a brief pitch-compensated Gauss-Newton polish so (dx, dy, dyaw) remain jointly stationary.
-    if (config.pitch_coupling_sigma_per_m > 0.0 && active_indices.size() >= 3) {
+    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && active_indices.size() >= 3) {
         const PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
             correspondences,
             active_indices,
@@ -1038,8 +1039,8 @@ RegistrationResult estimate_relative_pose(
     const NonHolonomicConstraintEval nh =
         evaluate_nonholonomic_constraint(refined_pose, config);
     Eigen::Matrix3d marginalized_cone_info = cone_info_matrix;
-    if (config.pitch_coupling_sigma_per_m > 0.0 && final_inliers.size() >= 3) {
-        const double sigma_beta = config.pitch_coupling_sigma_per_m;
+    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && final_inliers.size() >= 3) {
+        const double sigma_beta = utils::siValue(config.pitch_coupling_sigma);
         const double prior_beta_info = 1.0 / (sigma_beta * sigma_beta);
         const double total_beta_info = prior_beta_info + pitch_self_info;
         if (total_beta_info > 1.0e-12) {
