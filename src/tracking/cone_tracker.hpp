@@ -106,6 +106,7 @@ struct ObservationAssociation {
     mapping::LocalConeObservation observation{};
     std::optional<utils::TrackId> track_id{};
     TrackState track_state{TrackState::Tentative};
+    perception::ConeColor track_color{perception::ConeColor::Unknown};
     AssociationStatus status{AssociationStatus::NewTrack};
     double mahalanobis_distance{0.0};
     std::optional<utils::Position2d> predicted_track_position{};

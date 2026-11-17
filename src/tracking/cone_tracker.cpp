@@ -465,6 +465,7 @@ TrackingResult ConeTracker::update(
             .observation = obs,
             .track_id = std::nullopt,
             .track_state = TrackState::Tentative,
+            .track_color = obs.color,
             .status = AssociationStatus::NewTrack,
             .mahalanobis_distance = 0.0,
             .predicted_track_position = std::nullopt
@@ -497,10 +498,10 @@ TrackingResult ConeTracker::update(
             ObservationAssociation& assoc = obs_associations[*obs_idx];
             assoc.track_id = updated.id;
             assoc.track_state = updated.state;
+            assoc.track_color = updated.color;
             assoc.status = AssociationStatus::Matched;
             assoc.mahalanobis_distance = best_maha;
             assoc.predicted_track_position = pred_track.predicted_position;
-            assoc.observation.color = updated.color;
 
             ++diag.matched_count;
             surviving_tracks.push_back(std::move(updated));
@@ -546,6 +547,7 @@ TrackingResult ConeTracker::update(
             assoc.status = AssociationStatus::AmbiguousRejected;
             assoc.track_id = comp_track.id;
             assoc.track_state = comp_track.state;
+            assoc.track_color = comp_track.color;
             assoc.mahalanobis_distance = classification.col_mahalanobis[j];
             assoc.predicted_track_position = comp_track.predicted_position;
             ++diag.ambiguous_count;
@@ -562,6 +564,7 @@ TrackingResult ConeTracker::update(
         );
         obs_associations[j].track_id = new_id;
         obs_associations[j].track_state = new_track.state;
+        obs_associations[j].track_color = new_track.color;
         obs_associations[j].status = AssociationStatus::NewTrack;
         surviving_tracks.push_back(std::move(new_track));
         ++diag.new_tracks_count;

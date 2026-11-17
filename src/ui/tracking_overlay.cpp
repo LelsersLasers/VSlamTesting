@@ -73,10 +73,12 @@ void draw_associated_observation(
     const bool is_confirmed =
         (assoc.track_state == tracking::TrackState::Confirmed);
     const mapping::LocalConeObservation& obs = assoc.observation;
+    const perception::ConeColor display_color =
+        assoc.track_color != perception::ConeColor::Unknown ? assoc.track_color : obs.color;
 
     const cv::Scalar box_color = is_ambiguous
         ? cv::Scalar(220, 40, 255)
-        : perception::cone_color_to_bgr(obs.color);
+        : perception::cone_color_to_bgr(display_color);
     const int32_t box_thickness = (is_ambiguous || is_confirmed) ? 2 : 1;
 
     if (obs.bbox.width > 0 && obs.bbox.height > 0) {
@@ -87,7 +89,7 @@ void draw_associated_observation(
     const cv::Point base_px = clamp_to_image(obs.base_uv, canvas.cols, canvas.rows);
     if (assoc.predicted_track_position.has_value()) {
         if (const std::optional<cv::Point2f> pred_uv =
-                local_mapper.project_ground_to_pixel(*assoc.predicted_track_position, obs.color)) {
+                local_mapper.project_ground_to_pixel(*assoc.predicted_track_position, display_color)) {
             const cv::Point pred_px = clamp_to_image(*pred_uv, canvas.cols, canvas.rows);
             const cv::Scalar innov_col = is_ambiguous
                 ? cv::Scalar(220, 40, 255)
