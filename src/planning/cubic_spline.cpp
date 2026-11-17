@@ -231,13 +231,14 @@ void finalize_spline_arc_length_and_samples(
 
         const double abs_k = std::abs(utils::siValue(pt.curvature));
         max_abs_k = std::max(max_abs_k, abs_k);
-        sum_k_sq += abs_k * abs_k;
+        const double trapz_weight = (i == 0 || i == num_intervals) ? 0.5 : 1.0;
+        sum_k_sq += trapz_weight * abs_k * abs_k;
         spline.samples.push_back(pt);
     }
 
     spline.max_abs_curvature = utils::curvature(max_abs_k);
     spline.rms_curvature = utils::curvature(
-        std::sqrt(sum_k_sq / static_cast<double>(spline.samples.size()))
+        std::sqrt(sum_k_sq / static_cast<double>(num_intervals))
     );
 }
 
