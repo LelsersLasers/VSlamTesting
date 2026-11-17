@@ -406,14 +406,20 @@ SlamBackendResult SlamBackend::update(
         odometry::TrajectoryNode appended = trajectory.back();
         const odometry::TrajectoryNode& prev_opt =
             this->latest_result_.optimized_trajectory.back();
-        appended.world_from_vehicle =
-            prev_opt.world_from_vehicle.compose(appended.relative_motion);
-        appended.pose_covariance = geometry::propagate_pose_covariance(
-            prev_opt.world_from_vehicle,
-            prev_opt.pose_covariance,
-            appended.relative_motion,
-            appended.relative_covariance
-        );
+        if (loop_closure.is_verified() &&
+            loop_closure.aligned_odometry.frame_index == appended.frame_index) {
+            appended.world_from_vehicle = loop_closure.aligned_odometry.current_pose;
+            appended.pose_covariance = loop_closure.aligned_odometry.current_pose_covariance;
+        } else {
+            appended.world_from_vehicle =
+                prev_opt.world_from_vehicle.compose(appended.relative_motion);
+            appended.pose_covariance = geometry::propagate_pose_covariance(
+                prev_opt.world_from_vehicle,
+                prev_opt.pose_covariance,
+                appended.relative_motion,
+                appended.relative_covariance
+            );
+        }
 
         const utils::VariableId appended_var = utils::pose_variable_id(appended.pose_id);
         if (appended_var.is_valid()) {
@@ -451,6 +457,19 @@ SlamBackendResult SlamBackend::update(
         !is_discrete_closure_event &&
         !this->warm_start_state_.empty()) {
         build_cfg.fix_historical_poses_outside_window = true;
+    }
+
+    if (loop_closure.is_verified() &&
+        loop_closure.aligned_odometry.frame_index == latest_frame &&
+        !this->warm_start_state_.empty()) {
+        const utils::VariableId tail_var =
+            utils::pose_variable_id(trajectory.back().pose_id);
+        if (tail_var.is_valid()) {
+            this->warm_start_state_.set_pose(
+                tail_var,
+                loop_closure.aligned_odometry.current_pose
+            );
+        }
     }
 
     BuiltSlamProblem problem = build_slam_problem(
@@ -537,36 +556,41 @@ SlamBackendResult SlamBackend::update(
         result.optimized_trajectory[k] = std::move(opt_node);
     }
 
-    // Smoothly interpolate any intermediate historical poses between strided active keyframes.
+    // Smoothly interpolate any intermediate historical poses between strided active keyframes on SE(2).
     for (size_t m = 1; m < active_indices.size(); ++m) {
         const size_t k_prev = active_indices[m - 1];
         const size_t k_curr = active_indices[m];
         if (k_curr <= k_prev + 1) {
             continue;
         }
-        geometry::Pose2d chain_pose = result.optimized_trajectory[k_prev].world_from_vehicle;
+        geometry::Pose2d open_chain = result.optimized_trajectory[k_prev].world_from_vehicle;
         for (size_t j = k_prev + 1; j <= k_curr; ++j) {
-            chain_pose = chain_pose.compose(trajectory[j].relative_motion);
-            if (j < k_curr) {
-                result.optimized_trajectory[j].world_from_vehicle = chain_pose;
-            }
+            open_chain = open_chain.compose(trajectory[j].relative_motion);
         }
         const geometry::Pose2d& target_end =
             result.optimized_trajectory[k_curr].world_from_vehicle;
-        const Eigen::Vector2d dt_err_m =
-            utils::siValue(target_end.translation) - utils::siValue(chain_pose.translation);
-        const double dyaw_err_rad =
-            utils::siValue(geometry::wrap_angle(target_end.yaw - chain_pose.yaw));
         const double inv_span = 1.0 / static_cast<double>(k_curr - k_prev);
+        const utils::Angle dyaw_per_step = utils::angle(
+            inv_span * utils::siValue(geometry::wrap_angle(target_end.yaw - open_chain.yaw))
+        );
 
+        geometry::Pose2d arc_chain = result.optimized_trajectory[k_prev].world_from_vehicle;
+        for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+            geometry::Pose2d corrected_step = trajectory[j].relative_motion;
+            corrected_step.yaw = geometry::wrap_angle(corrected_step.yaw + dyaw_per_step);
+            arc_chain = arc_chain.compose(corrected_step);
+            if (j < k_curr) {
+                result.optimized_trajectory[j].world_from_vehicle = arc_chain;
+            }
+        }
+
+        const Eigen::Vector2d dt_err_m =
+            utils::siValue(target_end.translation) - utils::siValue(arc_chain.translation);
         for (size_t j = k_prev + 1; j < k_curr; ++j) {
             const double alpha = static_cast<double>(j - k_prev) * inv_span;
             geometry::Pose2d& interp_pose = result.optimized_trajectory[j].world_from_vehicle;
             interp_pose.translation = utils::pos2d(
                 utils::siValue(interp_pose.translation) + alpha * dt_err_m
-            );
-            interp_pose.yaw = geometry::wrap_angle(
-                interp_pose.yaw + utils::angle(alpha * dyaw_err_rad)
             );
         }
     }
