@@ -169,15 +169,6 @@ std::optional<std::pair<ImVec2, ImVec2>> ChaseViewport::clip_and_project_vehicle
 
 namespace {
 
-// Interactive toggle state for the 3D track panel.
-struct Track3dDisplayOptions {
-    bool show_global_cones{true};
-    bool show_local_cones{true};
-    bool show_ellipses{true};
-    bool show_track{true};
-    bool show_labels{false};
-};
-
 // Scales an RGB triplet by a brightness multiplier $b \in [0, 1.5]$ and packs into ImU32.
 [[nodiscard]] ImU32 scale_rgb(
     perception::RgbColor rgb,
@@ -1286,10 +1277,9 @@ void draw_track_3d_panel(
     const char* title,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    ImVec2 panel_size
+    ImVec2 panel_size,
+    Track3dDisplayOptions& options
 ) {
-    static Track3dDisplayOptions options{};
-
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
         ImGui::SameLine(0.0f, 16.0f);

@@ -55,7 +55,8 @@ static void draw_workspace(
     const std::vector<std::string>& detector_names,
     const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
-    std::atomic<size_t>& detector_index
+    std::atomic<size_t>& detector_index,
+    Track3dDisplayOptions& track_3d_options
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -153,7 +154,8 @@ static void draw_workspace(
             "5. 3D Track View (Rigid Follow Camera)",
             vision_snapshot.tracks,
             slam_snapshot,
-            ImVec2(0.0f, 0.0f)
+            ImVec2(0.0f, 0.0f),
+            track_3d_options
         );
     }
     ImGui::End();
@@ -263,6 +265,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
         std::make_shared<const VisionSnapshot>();
     std::shared_ptr<const SlamSnapshot> active_slam_snapshot =
         std::make_shared<const SlamSnapshot>();
+    Track3dDisplayOptions track_3d_options{};
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
     while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
@@ -281,7 +284,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
             this->detector_names,
             this->calibration,
             this->paused,
-            this->detector_index
+            this->detector_index,
+            track_3d_options
         );
         present_frame(window);
     }

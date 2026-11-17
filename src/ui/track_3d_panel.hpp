@@ -117,6 +117,15 @@ private:
     geometry::CameraToVehicleTransform cam_to_veh{};
 };
 
+// Interactive toggle state for the 3D track panel.
+struct Track3dDisplayOptions {
+    bool show_global_cones{true};
+    bool show_local_cones{true};
+    bool show_ellipses{true};
+    bool show_track{true};
+    bool show_labels{false};
+};
+
 // Renders the 3D perspective track view from a rigid follow camera tracking the ego vehicle,
 // displaying the world metric grid, trajectory, global cone landmarks, local cone tracks, and $2\sigma$ uncertainty ellipses.
 void draw_track_3d_panel(
@@ -124,7 +133,8 @@ void draw_track_3d_panel(
     const char* title,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    ImVec2 panel_size
+    ImVec2 panel_size,
+    Track3dDisplayOptions& options
 );
 
 } // namespace ui
