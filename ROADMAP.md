@@ -103,16 +103,12 @@
 - [ ] Introduce keyframe selection instead of necessarily adding a graph pose for every video frame
 - [ ] Insert new factors and variables as observations arrive
 - [ ] Warm-start optimization from the previous solution
-- [ ] Run vision, SLAM, and UI without the UI blocking on optimization
-- [ ] Use bounded ordered queues for processing and latest-value immutable snapshots for rendering
 - [ ] Timestamp/frame-ID every result and expose the latest processed frame per stage
-- [ ] Define a real-time overload policy (backpressure or intentional frame dropping with gap handling)
-- [ ] Keep an offline deterministic processing mode for debugging the same source videos
+- [ ] Keep a deterministic synchronous single-threaded pipeline for predictable execution and debugging
 - [ ] Monitor detection, association, optimization, and end-to-end latency
 - [ ] Handle temporary tracking loss and attempt relocalization using mapped cones
-- [ ] Avoid presenting stale map poses as if they correspond to the newest video frame
 
-**Done when:** the dashboard stays responsive during full-speed playback and the estimator continuously updates a consistent map.
+**Done when:** the synchronous pipeline processes frames cleanly and the estimator continuously updates a consistent map.
 
 ## Architectural recommendation
 
