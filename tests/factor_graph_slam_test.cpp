@@ -200,6 +200,23 @@ double compute_landmark_rmse(
 }
 
 void test_state_blocks_and_manifold_wrapping() {
+    // Verify bijective pose_variable_id and landmark_variable_id domain & overflow rejection.
+    const utils::VariableId pv = utils::pose_variable_id(utils::PoseId{42});
+    const utils::VariableId lv = utils::landmark_variable_id(utils::LandmarkId{42});
+    EXPECT_TRUE(pv.is_valid());
+    EXPECT_TRUE(lv.is_valid());
+    EXPECT_TRUE(pv != lv);
+    EXPECT_TRUE(pv < lv);
+    EXPECT_TRUE(utils::is_pose_variable(pv));
+    EXPECT_TRUE(!utils::is_landmark_variable(pv));
+    EXPECT_TRUE(utils::is_landmark_variable(lv));
+    EXPECT_TRUE(!utils::is_pose_variable(lv));
+    EXPECT_TRUE(utils::decode_pose_id(pv) == utils::PoseId{42});
+    EXPECT_TRUE(utils::decode_landmark_id(lv) == utils::LandmarkId{42});
+    EXPECT_TRUE(!utils::pose_variable_id(utils::PoseId{utils::LANDMARK_VARIABLE_TAG | 42}).is_valid());
+    EXPECT_TRUE(!utils::pose_variable_id(utils::PoseId{(uint64_t{1} << 63) | 42}).is_valid());
+    EXPECT_TRUE(!utils::landmark_variable_id(utils::LandmarkId{utils::LANDMARK_VARIABLE_TAG | 42}).is_valid());
+
     slam::State state;
     const utils::VariableId p1{1};
     const utils::VariableId l1{101};
