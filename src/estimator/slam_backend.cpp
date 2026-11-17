@@ -315,9 +315,9 @@ SlamBackendResult SlamBackend::update(
     // closed-loop tracking) as emergency out-of-cadence optimization triggers. Once in TrackingClosedLoop,
     // new Pass-1 cone reobservations along Lap 2+ are optimized smoothly on the regular cadence.
     const bool is_discrete_closure_event =
-        loop_closure.closure_triggered_this_frame ||
-        (loop_closure.diagnostics.lap_completed_this_frame &&
-         !this->full_lap_closure_optimized_) ||
+        (loop_closure.closure_triggered_this_frame &&
+         (!this->full_lap_closure_optimized_ ||
+          loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop)) ||
         (reobserved_long_term_landmark &&
          loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop &&
          cooldown_elapsed);
@@ -404,13 +404,14 @@ SlamBackendResult SlamBackend::update(
         this->latest_result_.optimized_trajectory.size() + 1 == trajectory.size()) {
         // Propagate the newest odometry step smoothly onto the latest optimized trajectory between graph solves.
         odometry::TrajectoryNode appended = trajectory.back();
-        const odometry::TrajectoryNode& prev_opt =
-            this->latest_result_.optimized_trajectory.back();
         if (loop_closure.is_verified() &&
+            !this->full_lap_closure_optimized_ &&
             loop_closure.aligned_odometry.frame_index == appended.frame_index) {
             appended.world_from_vehicle = loop_closure.aligned_odometry.current_pose;
             appended.pose_covariance = loop_closure.aligned_odometry.current_pose_covariance;
         } else {
+            const odometry::TrajectoryNode& prev_opt =
+                this->latest_result_.optimized_trajectory.back();
             appended.world_from_vehicle =
                 prev_opt.world_from_vehicle.compose(appended.relative_motion);
             appended.pose_covariance = geometry::propagate_pose_covariance(
@@ -459,7 +460,8 @@ SlamBackendResult SlamBackend::update(
         build_cfg.fix_historical_poses_outside_window = true;
     }
 
-    if (loop_closure.is_verified() &&
+    if ((loop_closure.closure_triggered_this_frame ||
+         (loop_closure.is_verified() && !this->full_lap_closure_optimized_)) &&
         loop_closure.aligned_odometry.frame_index == latest_frame &&
         !this->warm_start_state_.empty()) {
         const utils::VariableId tail_var =
@@ -480,7 +482,7 @@ SlamBackendResult SlamBackend::update(
     );
 
     slam::OptimizerConfig solver_config = this->config_.optimizer;
-    if (is_discrete_closure_event) {
+    if (is_discrete_closure_event && !build_cfg.fix_historical_poses_outside_window) {
         this->last_closure_opt_frame_ = latest_frame;
         solver_config.max_iterations = std::max(
             solver_config.max_iterations,
@@ -690,7 +692,7 @@ SlamBackendResult SlamBackend::update(
             (loop_closure.is_verified() &&
              loop_closure.earliest_matched_frame > 0 &&
              loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap);
-        if (!build_cfg.fix_historical_poses_outside_window && closes_to_start_zone) {
+        if (closes_to_start_zone) {
             this->full_lap_closure_optimized_ = true;
         }
     }

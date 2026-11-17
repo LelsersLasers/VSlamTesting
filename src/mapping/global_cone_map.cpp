@@ -808,8 +808,8 @@ void fuse_observation_into_landmark(
     };
 }
 
-// Marks unconfirmed Tentative landmarks as Rejected if they repeatedly fail to be observed inside
-// the active camera FOV or exceed max_tentative_unseen_frames.
+// Marks unconfirmed Tentative landmarks (and unverified far-field-only Confirmed landmarks that
+// fail close-range verification when the vehicle approaches them) as Rejected.
 void reject_false_tentative_landmarks(
     std::vector<GlobalLandmark>& landmarks,
     const geometry::Pose2d& world_from_vehicle,
@@ -818,9 +818,11 @@ void reject_false_tentative_landmarks(
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) noexcept {
+    constexpr double close_verification_range_m = 8.2;
+    constexpr uint32_t max_far_only_close_fov_misses = 5;
+
     for (GlobalLandmark& lm : landmarks) {
-        if (lm.status != LandmarkStatus::Tentative ||
-            lm.last_observed_frame == current_frame) {
+        if (!lm.is_active() || lm.last_observed_frame == current_frame) {
             continue;
         }
 
@@ -836,17 +838,60 @@ void reject_false_tentative_landmarks(
                 config.expected_visibility_fov_margin
             );
 
-        if (expected_in_fov) {
-            ++lm.expected_in_fov_misses;
+        if (lm.status == LandmarkStatus::Tentative) {
+            if (expected_in_fov) {
+                ++lm.expected_in_fov_misses;
+            }
+
+            const uint64_t unseen_frames = current_frame - lm.last_observed_frame;
+            if (lm.expected_in_fov_misses >= config.max_tentative_in_fov_misses ||
+                unseen_frames > config.max_tentative_unseen_frames) {
+                lm.status = LandmarkStatus::Rejected;
+                lm.latest_track_id = std::nullopt;
+                lm.observation_history.clear();
+                ++diag.newly_rejected_count;
+            }
+            continue;
         }
 
-        const uint64_t unseen_frames = current_frame - lm.last_observed_frame;
-        if (lm.expected_in_fov_misses >= config.max_tentative_in_fov_misses ||
-            unseen_frames > config.max_tentative_unseen_frames) {
-            lm.status = LandmarkStatus::Rejected;
-            lm.latest_track_id = std::nullopt;
-            lm.observation_history.clear();
-            ++diag.newly_rejected_count;
+        // For Confirmed landmarks in Pass 1 that were only ever observed at far range (> 9.5 m),
+        // verify that the cone actually exists when the car approaches within close camera range (<= 8.2 m).
+        constexpr double far_only_landmark_min_range_m = 9.5;
+        if (config.min_observations_to_confirm > 1 &&
+            current_frame < lm.created_frame + config.reobservation_min_frame_gap &&
+            !lm.observation_history.empty()) {
+            double min_obs_r = std::numeric_limits<double>::infinity();
+            for (const LandmarkObservationRecord& rec : lm.observation_history) {
+                const double r = utils::siValue(utils::norm(rec.local_observation.position));
+                if (r < min_obs_r) {
+                    min_obs_r = r;
+                }
+            }
+            if (min_obs_r > far_only_landmark_min_range_m) {
+                const double xv = utils::siValue(utils::x(pos_veh));
+                const double yv = utils::siValue(utils::y(pos_veh));
+                const bool in_close_fov =
+                    expected_in_fov && (utils::siValue(range_m) <= close_verification_range_m);
+                const bool in_swept_chassis_corridor =
+                    (xv >= -0.5 && xv <= 6.5 && std::abs(yv) <= 1.25);
+                const bool passed_without_close_verification =
+                    (xv < 1.0 && std::abs(yv) <= 6.5) &&
+                    (current_frame > lm.last_observed_frame + config.max_tentative_unseen_frames);
+                if (passed_without_close_verification) {
+                    lm.status = LandmarkStatus::Rejected;
+                    lm.latest_track_id = std::nullopt;
+                    lm.observation_history.clear();
+                    ++diag.newly_rejected_count;
+                } else if (in_close_fov || in_swept_chassis_corridor) {
+                    ++lm.expected_in_fov_misses;
+                    if (lm.expected_in_fov_misses >= max_far_only_close_fov_misses) {
+                        lm.status = LandmarkStatus::Rejected;
+                        lm.latest_track_id = std::nullopt;
+                        lm.observation_history.clear();
+                        ++diag.newly_rejected_count;
+                    }
+                }
+            }
         }
     }
 }
@@ -1463,6 +1508,9 @@ void GlobalConeMap::sync_optimized_landmarks(
         }
     }
 
+    const bool sync_history_poses =
+        !pose_by_id.empty() && (optimized_trajectory.size() <= 450);
+
     for (const OptimizedLandmarkEstimate& opt : optimized_landmarks) {
         const auto it = idx_by_id.find(opt.id);
         if (it == idx_by_id.end()) {
@@ -1481,7 +1529,7 @@ void GlobalConeMap::sync_optimized_landmarks(
         ).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        if (!pose_by_id.empty()) {
+        if (sync_history_poses) {
             for (LandmarkObservationRecord& rec : lm.observation_history) {
                 if (const auto p_it = pose_by_id.find(rec.pose_id);
                     p_it != pose_by_id.end()) {
