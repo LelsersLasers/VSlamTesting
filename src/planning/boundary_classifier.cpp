@@ -333,6 +333,14 @@ std::vector<CrossTrackEdge> extract_plausible_cross_track_edges(
         const BoundaryCone& cu = cones[de.u];
         const BoundaryCone& cv = cones[de.v];
 
+        // Reject longitudinal same-rail edges connecting two cones with matching known raw boundary colors.
+        if (cu.raw_color != perception::ConeColor::Unknown &&
+            cu.raw_color == cv.raw_color &&
+            (cu.raw_color == perception::ConeColor::Blue ||
+             cu.raw_color == perception::ConeColor::Yellow)) {
+            continue;
+        }
+
         // Reject cross-leg edges connecting cones observed on disjoint passes.
         if (cu.created_frame > 0 && cv.created_frame > 0) {
             const uint64_t latest_start = std::max(cu.created_frame, cv.created_frame);

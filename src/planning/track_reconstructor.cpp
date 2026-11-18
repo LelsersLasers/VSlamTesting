@@ -146,7 +146,8 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
 
     for (const CenterlineWaypoint& wp : raw_waypoints) {
         if (wp.left_landmark_id.has_value()) {
-            if (BoundaryCone* bc = find_boundary_cone(*wp.left_landmark_id); bc != nullptr) {
+            if (BoundaryCone* bc = find_boundary_cone(*wp.left_landmark_id);
+                bc != nullptr && bc->assigned_side == BoundarySide::Unknown) {
                 bc->assigned_side = BoundarySide::Left;
                 bc->left_probability = std::max(bc->left_probability, 0.78);
                 bc->right_probability = 1.0 - bc->left_probability;
@@ -155,7 +156,8 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
             }
         }
         if (wp.right_landmark_id.has_value()) {
-            if (BoundaryCone* bc = find_boundary_cone(*wp.right_landmark_id); bc != nullptr) {
+            if (BoundaryCone* bc = find_boundary_cone(*wp.right_landmark_id);
+                bc != nullptr && bc->assigned_side == BoundarySide::Unknown) {
                 bc->assigned_side = BoundarySide::Right;
                 bc->right_probability = std::max(bc->right_probability, 0.78);
                 bc->left_probability = 1.0 - bc->right_probability;
@@ -275,12 +277,12 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
                 detail::does_raw_color_conflict_with_side(bc.raw_color, bc.assigned_side);
         }
 
-        if (bc.assigned_side == BoundarySide::Left && best_signed_lat >= -0.25) {
+        if (bc.assigned_side == BoundarySide::Left && best_signed_lat >= 0.15) {
             ordered_left.push_back(OrderedBoundaryCone{
                 .station_s = best_station_s,
                 .cone = bc
             });
-        } else if (bc.assigned_side == BoundarySide::Right && best_signed_lat <= 0.25) {
+        } else if (bc.assigned_side == BoundarySide::Right && best_signed_lat <= -0.15) {
             ordered_right.push_back(OrderedBoundaryCone{
                 .station_s = best_station_s,
                 .cone = bc

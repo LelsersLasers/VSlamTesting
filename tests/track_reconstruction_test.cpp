@@ -445,17 +445,14 @@ void test_real_video_full_lap_track_reconstruction() {
                 map_res.loop_closure
             );
             max_recon_ms = std::max(max_recon_ms, mid_lap_recon.diagnostics.compute_ms);
-        }
-
-        if (map_res.loop_closure.diagnostics.lap_completed &&
-            !post_lap_recon.is_closed_loop) {
+        } else if (map_res.loop_closure.diagnostics.lap_completed &&
+                   (slam_res.diagnostics.optimized_this_frame || !post_lap_recon.is_closed_loop)) {
             post_lap_recon = reconstructor.reconstruct(
                 map_res.landmarks,
                 active_traj,
                 map_res.loop_closure
             );
             max_recon_ms = std::max(max_recon_ms, post_lap_recon.diagnostics.compute_ms);
-            break;
         }
     }
 
@@ -483,6 +480,7 @@ void test_real_video_full_lap_track_reconstruction() {
     EXPECT_TRUE(mid_lap_recon.has_valid_spline());
     EXPECT_TRUE(!mid_lap_recon.spline.periodic);
     EXPECT_TRUE(mid_lap_recon.spline.total_arc_length > utils::length(35.0));
+    EXPECT_TRUE(mid_lap_recon.spline.max_abs_curvature < utils::curvature(0.5));
 
     // Verify completed lap produces a continuous, smooth, closed periodic spline.
     EXPECT_TRUE(post_lap_recon.status == planning::TrackReconstructionStatus::ClosedLoopTrack);
@@ -493,6 +491,7 @@ void test_real_video_full_lap_track_reconstruction() {
     EXPECT_TRUE(post_lap_recon.right_boundary.size() >= 30);
     EXPECT_TRUE(post_lap_recon.spline.total_arc_length > utils::length(120.0));
     EXPECT_TRUE(post_lap_recon.spline.total_arc_length < utils::length(220.0));
+    EXPECT_TRUE(post_lap_recon.spline.max_abs_curvature < utils::curvature(0.6));
     EXPECT_TRUE(max_recon_ms < 5.0);
 
     // Check periodic seam continuity on the real video closed spline.

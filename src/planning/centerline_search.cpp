@@ -331,19 +331,37 @@ struct OrientedGate {
         const size_t chosen_og = (dot0 >= 0.0) ? og0 : og1;
         const OrientedGate& og = oriented_gates[chosen_og];
 
+        const BoundaryCone& left_bc = (og.left_cone == gates[e_idx].cone_u) ? cu : cv;
+        const BoundaryCone& right_bc = (og.left_cone == gates[e_idx].cone_u) ? cv : cu;
+        if (!is_forward_lookahead &&
+            (left_bc.assigned_side == BoundarySide::Right ||
+             right_bc.assigned_side == BoundarySide::Left)) {
+            continue;
+        }
+
         const double align = og.forward_normal.dot(heading_dir);
         const double min_align = is_forward_lookahead
-            ? 0.15
+            ? 0.45
             : std::cos(utils::siValue(config.max_gate_normal_misalignment));
         if (align < min_align) {
             continue;
         }
 
-        // Verify that the left cone is on the left side of the right cone relative to heading_dir.
+        // Verify that the left cone is on the left side and the right cone is on the right side of the trajectory corridor.
         const Eigen::Vector2d left_normal(-heading_dir.y(), heading_dir.x());
         const Eigen::Vector2d& p_left = (og.left_cone == gates[e_idx].cone_u) ? pu : pv;
         const Eigen::Vector2d& p_right = (og.left_cone == gates[e_idx].cone_u) ? pv : pu;
-        if ((p_left - p_right).dot(left_normal) < 0.35) {
+        if ((p_left - p_right).dot(left_normal) < (is_forward_lookahead ? 0.35 : 0.75)) {
+            continue;
+        }
+        if (!is_forward_lookahead) {
+            const double y_left_m = (p_left - t_w).dot(left_normal);
+            const double y_right_m = (p_right - t_w).dot(left_normal);
+            const double mid_lat_m = (mid - t_w).dot(left_normal);
+            if (y_left_m < -0.35 || y_right_m > 0.35 || std::abs(mid_lat_m) > 2.40) {
+                continue;
+            }
+        } else if (og.color_score < 0.35) {
             continue;
         }
 
@@ -395,9 +413,19 @@ struct OrientedGate {
             }
             continue;
         }
-        // Only reject local backward jitter within a short station window; always allow forward station progress.
-        if (ds < 2.5 && delta.dot(prev_og.forward_normal) < -0.10) {
+        // Reject backward steps or sharp kinks relative to the previous gate normal and previous step direction.
+        if (delta.dot(prev_og.forward_normal) < 0.10 ||
+            delta.dot(curr_og.forward_normal) < 0.10) {
             continue;
+        }
+        if (sequence.size() >= 2) {
+            const Eigen::Vector2d prev_step =
+                (prev_og.midpoint_m -
+                 oriented_gates[sequence[sequence.size() - 2]].midpoint_m).normalized();
+            const Eigen::Vector2d curr_step = delta / dist_m;
+            if (prev_step.dot(curr_step) < 0.35) {
+                continue;
+            }
         }
         // Avoid left/right cross-over on adjacent gates.
         if (dist_m < 8.0 &&
