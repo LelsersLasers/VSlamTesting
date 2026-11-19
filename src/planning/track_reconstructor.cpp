@@ -240,9 +240,10 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
                 continue;
             }
             const double t = (p_c - a).dot(ab) / (len * len);
-            const double min_t = (!res.is_closed_loop && k == 0) ? -0.25 : -0.15;
-            const double max_t = (!res.is_closed_loop && k + 1 == n_raw_segs) ? 1.15 : 1.15;
-            if (t < min_t || t > max_t) {
+            if (!res.is_closed_loop && k == 0 && t < -0.25) {
+                continue;
+            }
+            if (!res.is_closed_loop && k + 1 == n_raw_segs && t > 1.15) {
                 continue;
             }
             const double clamped_t = std::clamp(t, 0.0, 1.0);
@@ -250,8 +251,36 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
             const double dist = (p_c - proj).norm();
             if (dist < best_dist_m) {
                 best_dist_m = dist;
-                best_station_s = raw_cum_s[k] + t * len;
-                const Eigen::Vector2d tan_dir = ab / len;
+                Eigen::Vector2d tan_dir = ab / len;
+                if (t < 0.0 && (res.is_closed_loop || k > 0)) {
+                    const size_t prev_k = (k + n_raw_segs - 1) % n_raw_segs;
+                    const Eigen::Vector2d prev_ab =
+                        a - utils::siValue(raw_waypoints[prev_k].position);
+                    const double prev_len = prev_ab.norm();
+                    if (prev_len > 1.0e-4) {
+                        const Eigen::Vector2d avg_tan = tan_dir + (prev_ab / prev_len);
+                        if (avg_tan.norm() > 1.0e-4) {
+                            tan_dir = avg_tan.normalized();
+                        }
+                    }
+                    const double along = std::clamp((p_c - proj).dot(tan_dir), -0.45 * len, 0.45 * len);
+                    best_station_s = raw_cum_s[k] + along;
+                } else if (t > 1.0 && (res.is_closed_loop || k + 1 < n_raw_segs)) {
+                    const size_t next_k = (k + 1) % n_raw_segs;
+                    const Eigen::Vector2d next_ab =
+                        utils::siValue(raw_waypoints[(next_k + 1) % n_raw].position) - b;
+                    const double next_len = next_ab.norm();
+                    if (next_len > 1.0e-4) {
+                        const Eigen::Vector2d avg_tan = tan_dir + (next_ab / next_len);
+                        if (avg_tan.norm() > 1.0e-4) {
+                            tan_dir = avg_tan.normalized();
+                        }
+                    }
+                    const double along = std::clamp((p_c - proj).dot(tan_dir), -0.45 * len, 0.45 * len);
+                    best_station_s = raw_cum_s[k + 1] + along;
+                } else {
+                    best_station_s = raw_cum_s[k] + clamped_t * len;
+                }
                 const Eigen::Vector2d left_normal(-tan_dir.y(), tan_dir.x());
                 best_signed_lat = (p_c - proj).dot(left_normal);
                 valid_proj = true;
@@ -297,14 +326,31 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         return a.station_s < b.station_s;
     });
 
-    res.left_boundary.reserve(ordered_left.size());
-    for (const OrderedBoundaryCone& obc : ordered_left) {
-        res.left_boundary.push_back(obc.cone);
-    }
-    res.right_boundary.reserve(ordered_right.size());
-    for (const OrderedBoundaryCone& obc : ordered_right) {
-        res.right_boundary.push_back(obc.cone);
-    }
+    auto append_clean_rail = [](const std::vector<OrderedBoundaryCone>& ordered,
+                                std::vector<BoundaryCone>& out_rail) {
+        out_rail.reserve(ordered.size());
+        for (size_t i = 0; i < ordered.size(); ++i) {
+            const BoundaryCone& cand = ordered[i].cone;
+            if (cand.color_reclassified) {
+                bool near_consistent_cone = false;
+                for (size_t j = 0; j < ordered.size(); ++j) {
+                    if (i == j || ordered[j].cone.color_reclassified) {
+                        continue;
+                    }
+                    if (utils::siValue(utils::distance(cand.position, ordered[j].cone.position)) < 1.2) {
+                        near_consistent_cone = true;
+                        break;
+                    }
+                }
+                if (near_consistent_cone) {
+                    continue;
+                }
+            }
+            out_rail.push_back(cand);
+        }
+    };
+    append_clean_rail(ordered_left, res.left_boundary);
+    append_clean_rail(ordered_right, res.right_boundary);
 
     size_t reclassified_count = 0;
     for (const BoundaryCone& bc : res.boundary_cones) {

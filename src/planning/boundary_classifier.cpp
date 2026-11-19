@@ -65,7 +65,42 @@ inline constexpr double PROB_EPS = 1.0e-4;
     const double max_reliable_longitudinal_m =
         std::max(1.0, utils::siValue(config.max_reliable_longitudinal_range));
 
-    // 1. Check direct vehicle-frame observation history for close-range passes ($0.2\text{ m} \le x_v \le 4.5\text{ m}$).
+    // 1. Project relative to the longitudinally closest abeam trajectory pose when available.
+    // Abeam poses ($|x_v| \approx 0$) are immune to forward curvature lateral bias $\Delta y \approx x_v^2 / (2 R)$
+    // that occurs in forward-looking camera observations around tight hairpins.
+    if (!trajectory.empty()) {
+        const double max_dist_m = utils::siValue(config.max_trajectory_association_dist);
+        const double abeam_max_x_m = std::min(2.5, max_reliable_longitudinal_m);
+        double best_score = 1.0e30;
+        double best_y_v = 0.0;
+        bool found_abeam_pose = false;
+
+        for (const odometry::TrajectoryNode& node : trajectory) {
+            if (lm.created_frame > 0 &&
+                node.frame_index > lm.created_frame + config.pass1_entry_window_frames) {
+                continue;
+            }
+            const utils::Position2d local_pt =
+                node.world_from_vehicle.inverse_transform_point(lm.position);
+            const double x_v = utils::siValue(utils::x(local_pt));
+            const double y_v = utils::siValue(utils::y(local_pt));
+            if (std::abs(x_v) > abeam_max_x_m || std::abs(y_v) > max_dist_m) {
+                continue;
+            }
+            const double score = 2.0 * x_v * x_v + 0.5 * y_v * y_v;
+            if (score < best_score) {
+                best_score = score;
+                best_y_v = y_v;
+                found_abeam_pose = true;
+            }
+        }
+
+        if (found_abeam_pose) {
+            return sigmoid(best_y_v / lat_scale_m);
+        }
+    }
+
+    // 2. Fall back to close-range vehicle-frame observation history for cones ahead of the trajectory.
     if (!lm.observation_history.empty()) {
         double sum_y_m = 0.0;
         double sum_w = 0.0;
@@ -87,42 +122,7 @@ inline constexpr double PROB_EPS = 1.0e-4;
         }
     }
 
-    // 2. Project relative to the longitudinally closest trajectory pose if trajectory is available.
-    if (trajectory.empty()) {
-        return std::nullopt;
-    }
-
-    const double max_dist_m = utils::siValue(config.max_trajectory_association_dist);
-    double best_score = 1.0e30;
-    double best_y_v = 0.0;
-    bool found_close_pose = false;
-
-    for (const odometry::TrajectoryNode& node : trajectory) {
-        if (lm.created_frame > 0 &&
-            node.frame_index > lm.created_frame + config.pass1_entry_window_frames) {
-            continue;
-        }
-        const utils::Position2d local_pt =
-            node.world_from_vehicle.inverse_transform_point(lm.position);
-        const double x_v = utils::siValue(utils::x(local_pt));
-        const double y_v = utils::siValue(utils::y(local_pt));
-        if (std::abs(x_v) > max_reliable_longitudinal_m || std::abs(y_v) > max_dist_m) {
-            continue;
-        }
-        // Favor poses where the cone is almost directly abeam ($|x_v|$ small).
-        const double score = 2.0 * x_v * x_v + 0.5 * y_v * y_v;
-        if (score < best_score) {
-            best_score = score;
-            best_y_v = y_v;
-            found_close_pose = true;
-        }
-    }
-
-    if (!found_close_pose) {
-        return std::nullopt;
-    }
-
-    return sigmoid(best_y_v / lat_scale_m);
+    return std::nullopt;
 }
 
 // Evaluates local 2D rail-and-gate neighborhood geometry around cone_idx to estimate $P_{\text{neigh}}(\text{Left})$.
@@ -452,10 +452,15 @@ std::vector<BoundaryCone> separate_boundary_cones(
             log_odds += config.position_logit_weight * logit(*p_pos);
         }
         if (p_neigh.has_value()) {
-            // If neighborhood geometry strongly contradicts raw color, let geometric rail evidence dominate.
+            // If neighborhood geometry strongly contradicts raw color, let geometric rail evidence dominate
+            // unless direct trajectory-abeam position evidence corroborates the raw color.
+            const bool pos_corroborates_color =
+                p_pos.has_value() &&
+                ((p_col > 0.7 && *p_pos > 0.55) || (p_col < 0.3 && *p_pos < 0.45));
             const bool strong_neigh_conflict =
-                (p_col > 0.7 && *p_neigh < 0.25) ||
-                (p_col < 0.3 && *p_neigh > 0.75);
+                !pos_corroborates_color &&
+                ((p_col > 0.7 && *p_neigh < 0.25) ||
+                 (p_col < 0.3 && *p_neigh > 0.75));
             if (strong_neigh_conflict) {
                 log_odds = 0.25 * logit(p_col) +
                            1.85 * config.neighborhood_logit_weight * logit(*p_neigh) +

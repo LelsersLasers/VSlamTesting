@@ -557,6 +557,7 @@ void test_chalmers_video_hairpin_progression() {
     double len_f150 = 0.0;
     double len_f184 = 0.0;
     double len_f230 = 0.0;
+    double len_f403 = 0.0;
     double len_f1050 = 0.0;
     double max_step_f1050 = 0.0;
     bool closed_f1050 = false;
@@ -587,7 +588,7 @@ void test_chalmers_video_hairpin_progression() {
             map_res.landmarks = global_map.landmarks();
         }
 
-        if (f == 150 || f == 184 || f == 230 || f == 500 || f == 550 || f == 1050) {
+        if (f == 150 || f == 184 || f == 230 || f == 403 || f == 500 || f == 550 || f == 1050) {
             const auto& active_traj = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : odom.trajectory();
@@ -603,6 +604,8 @@ void test_chalmers_video_hairpin_progression() {
                 len_f184 = len_m;
             } else if (f == 230) {
                 len_f230 = len_m;
+            } else if (f == 403) {
+                len_f403 = len_m;
             } else if (f == 500 || f == 550) {
                 for (const auto& bc : recon.left_boundary) {
                     if (!bc.color_reclassified &&
@@ -632,10 +635,11 @@ void test_chalmers_video_hairpin_progression() {
     }
 
     std::println(
-        "[Chalmers Progression & Closure] L(f=150)={:.1f}m -> L(f=184)={:.1f}m -> L(f=230)={:.1f}m | Post-lap (f=1050): closed={}, periodic={}, L={:.1f}m, max_pose_step={:.2f}m",
+        "[Chalmers Progression & Closure] L(f=150)={:.1f}m -> L(f=184)={:.1f}m -> L(f=230)={:.1f}m -> L(f=403)={:.1f}m | Post-lap (f=1050): closed={}, periodic={}, L={:.1f}m, max_pose_step={:.2f}m",
         len_f150,
         len_f184,
         len_f230,
+        len_f403,
         closed_f1050,
         periodic_f1050,
         len_f1050,
@@ -646,6 +650,7 @@ void test_chalmers_video_hairpin_progression() {
     EXPECT_TRUE(len_f184 > len_f150 + 5.0);
     EXPECT_TRUE(len_f230 > len_f184 + 8.0);
     EXPECT_TRUE(len_f230 > 60.0);
+    EXPECT_TRUE(len_f403 > 110.0);
     EXPECT_TRUE(wrong_color_left_count == 0);
     EXPECT_TRUE(wrong_color_right_count == 0);
     EXPECT_TRUE(closed_f1050);

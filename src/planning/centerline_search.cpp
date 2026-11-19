@@ -413,18 +413,21 @@ struct OrientedGate {
             }
             continue;
         }
-        // Reject backward steps or sharp kinks relative to the previous gate normal and previous step direction.
-        if (delta.dot(prev_og.forward_normal) < 0.10 ||
-            delta.dot(curr_og.forward_normal) < 0.10) {
-            continue;
-        }
-        if (sequence.size() >= 2) {
-            const Eigen::Vector2d prev_step =
-                (prev_og.midpoint_m -
-                 oriented_gates[sequence[sequence.size() - 2]].midpoint_m).normalized();
-            const Eigen::Vector2d curr_step = delta / dist_m;
-            if (prev_step.dot(curr_step) < 0.35) {
+        // Only reject local backward jitter or sharp kinks within a short station window;
+        // never block forward station progress around tight hairpins or across sparse-cone gaps.
+        if (ds < 4.0 && dist_m < 5.5) {
+            if (delta.dot(prev_og.forward_normal) < -0.10 ||
+                delta.dot(curr_og.forward_normal) < -0.10) {
                 continue;
+            }
+            if (sequence.size() >= 2) {
+                const Eigen::Vector2d prev_step =
+                    (prev_og.midpoint_m -
+                     oriented_gates[sequence[sequence.size() - 2]].midpoint_m).normalized();
+                const Eigen::Vector2d curr_step = delta / dist_m;
+                if (prev_step.dot(curr_step) < 0.20) {
+                    continue;
+                }
             }
         }
         // Avoid left/right cross-over on adjacent gates.
@@ -1009,6 +1012,7 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         }
     }
 
+    double best_cand_arc_m = traj_cand_arc_m;
     for (const BeamState& st : beam) {
         const bool is_closed = st.closed_loop || verify_closed_loop_gate_sequence(
             st.path,
@@ -1026,15 +1030,19 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
             reference_arc_m,
             config
         );
-        if (traj_cand_arc_m > 1.0) {
+        best_cand_arc_m = std::max(best_cand_arc_m, utils::siValue(beam_cand.arc_length));
+        candidates.push_back(std::move(beam_cand));
+    }
+
+    if (best_cand_arc_m > 1.0) {
+        for (CenterlineCandidate& cand : candidates) {
             const double rel_coverage = std::clamp(
-                utils::siValue(beam_cand.arc_length) / traj_cand_arc_m,
+                utils::siValue(cand.arc_length) / best_cand_arc_m,
                 0.15,
                 1.0
             );
-            beam_cand.score.total_score *= rel_coverage;
+            cand.score.total_score *= rel_coverage;
         }
-        candidates.push_back(std::move(beam_cand));
     }
 
     std::ranges::sort(
