@@ -17,269 +17,14 @@
 
 namespace ui {
 
-ChaseViewport::ChaseViewport(
-    ImVec2 canvas_min,
-    ImVec2 canvas_max,
-    const geometry::Pose2d& world_from_vehicle,
-    const ChaseCameraConfig& config
-) noexcept
-    : canvas_min_px(canvas_min),
-      canvas_max_px(canvas_max),
-      near_clip_m( std::max(0.05, utils::siValue(config.near_clip_z)) ),
-      far_clip_m( std::max(this->near_clip_m + 1.0, utils::siValue(config.far_clip_z)) ),
-      world_from_veh(world_from_vehicle),
-      cam_to_veh(
-          config.mount_position,
-          config.roll,
-          config.pitch,
-          config.yaw
-      ) {
-    const float width = std::max(1.0f, canvas_max.x - canvas_min.x);
-    const float height = std::max(1.0f, canvas_max.y - canvas_min.y);
-    this->cx_px = canvas_min.x + 0.5f * width;
-    this->cy_px = canvas_min.y + 0.5f * height;
-
-    const double half_hfov_rad = std::clamp(
-        0.5 * utils::siValue(config.hfov),
-        0.10,
-        1.45
-    );
-    this->focal_px = width / static_cast<float>(2.0 * std::tan(half_hfov_rad));
-
-    // Compute the screen Y coordinate of a forward horizontal ground ray $(+X_v, 0, 0)$ at infinity.
-    const Eigen::Vector3d forward_ray_cam =
-        this->cam_to_veh.vehicle_to_camera_ray(Eigen::Vector3d::UnitX());
-    if (forward_ray_cam.z() > 1.0e-3) {
-        const float raw_horizon_y =
-            this->cy_px +
-            this->focal_px * static_cast<float>(forward_ray_cam.y() / forward_ray_cam.z());
-        this->horizon_y_px = std::clamp(raw_horizon_y, canvas_min.y, canvas_max.y);
-    } else {
-        this->horizon_y_px = canvas_min.y + 0.25f * height;
-    }
-}
-
-utils::Position3d ChaseViewport::world_to_vehicle(
-    const utils::Position2d& world_xy,
-    utils::Length z
-) const noexcept {
-    const utils::Position2d local_xy =
-        this->world_from_veh.inverse_transform_point(world_xy);
-    return utils::pos3d(
-        utils::siValue(utils::x(local_xy)),
-        utils::siValue(utils::y(local_xy)),
-        utils::siValue(z)
-    );
-}
-
-utils::Position3d ChaseViewport::vehicle_to_camera(
-    const utils::Position3d& point_veh
-) const noexcept {
-    return this->cam_to_veh.vehicle_to_camera_point(point_veh);
-}
-
-utils::Position3d ChaseViewport::world_to_camera(
-    const utils::Position2d& world_xy,
-    utils::Length z
-) const noexcept {
-    return this->vehicle_to_camera(this->world_to_vehicle(world_xy, z));
-}
-
-std::optional<ImVec2> ChaseViewport::project_camera_point(
-    const utils::Position3d& point_cam
-) const noexcept {
-    const Eigen::Vector3d p_c = utils::siValue(point_cam);
-    if (!p_c.allFinite() || p_c.z() < this->near_clip_m) {
-        return std::nullopt;
-    }
-
-    const float u = this->cx_px + this->focal_px * static_cast<float>(p_c.x() / p_c.z());
-    const float v = this->cy_px + this->focal_px * static_cast<float>(p_c.y() / p_c.z());
-    return ImVec2(u, v);
-}
-
-std::optional<ImVec2> ChaseViewport::project_vehicle_point(
-    const utils::Position3d& point_veh
-) const noexcept {
-    return this->project_camera_point(this->vehicle_to_camera(point_veh));
-}
-
-std::optional<ImVec2> ChaseViewport::project_world_point(
-    const utils::Position2d& world_xy,
-    utils::Length z
-) const noexcept {
-    return this->project_camera_point(this->world_to_camera(world_xy, z));
-}
-
-std::optional<std::pair<ImVec2, ImVec2>> ChaseViewport::clip_and_project_camera_segment(
-    const utils::Position3d& a_cam,
-    const utils::Position3d& b_cam
-) const noexcept {
-    Eigen::Vector3d p0 = utils::siValue(a_cam);
-    Eigen::Vector3d p1 = utils::siValue(b_cam);
-    if (!p0.allFinite() || !p1.allFinite()) {
-        return std::nullopt;
-    }
-
-    // Reject segments completely behind the near plane or beyond the far plane.
-    if ((p0.z() < this->near_clip_m && p1.z() < this->near_clip_m) ||
-        (p0.z() > this->far_clip_m && p1.z() > this->far_clip_m)) {
-        return std::nullopt;
-    }
-
-    // Clip against $Z_c \ge z_{\text{near}}$.
-    if (p0.z() < this->near_clip_m) {
-        const double t = (this->near_clip_m - p0.z()) / (p1.z() - p0.z());
-        p0 = p0 + t * (p1 - p0);
-        p0.z() = this->near_clip_m;
-    } else if (p1.z() < this->near_clip_m) {
-        const double t = (this->near_clip_m - p1.z()) / (p0.z() - p1.z());
-        p1 = p1 + t * (p0 - p1);
-        p1.z() = this->near_clip_m;
-    }
-
-    // Clip against $Z_c \le z_{\text{far}}$.
-    if (p0.z() > this->far_clip_m) {
-        const double t = (this->far_clip_m - p0.z()) / (p1.z() - p0.z());
-        p0 = p0 + t * (p1 - p0);
-        p0.z() = this->far_clip_m;
-    } else if (p1.z() > this->far_clip_m) {
-        const double t = (this->far_clip_m - p1.z()) / (p0.z() - p1.z());
-        p1 = p1 + t * (p0 - p1);
-        p1.z() = this->far_clip_m;
-    }
-
-    const auto s0 = this->project_camera_point(utils::pos3d(p0));
-    const auto s1 = this->project_camera_point(utils::pos3d(p1));
-    if (!s0.has_value() || !s1.has_value()) {
-        return std::nullopt;
-    }
-    return std::pair<ImVec2, ImVec2>{*s0, *s1};
-}
-
-std::optional<std::pair<ImVec2, ImVec2>> ChaseViewport::clip_and_project_vehicle_segment(
-    const utils::Position3d& a_veh,
-    const utils::Position3d& b_veh
-) const noexcept {
-    return this->clip_and_project_camera_segment(
-        this->vehicle_to_camera(a_veh),
-        this->vehicle_to_camera(b_veh)
-    );
-}
-
 namespace {
-
-// Scales an RGB triplet by a brightness multiplier $b \in [0, 1.5]$ and packs into ImU32.
-[[nodiscard]] ImU32 scale_rgb(
-    perception::RgbColor rgb,
-    double brightness,
-    uint8_t alpha = 255
-) noexcept {
-    const auto clamp_ch = [](double v) -> uint8_t {
-        return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0, 255.0)));
-    };
-    return IM_COL32(
-        clamp_ch(static_cast<double>(rgb.r) * brightness),
-        clamp_ch(static_cast<double>(rgb.g) * brightness),
-        clamp_ch(static_cast<double>(rgb.b) * brightness),
-        alpha
-    );
-}
-
-// Clips a closed 3D polygon in camera coordinates against $Z_c \ge z_{\text{near}}$ (Sutherland-Hodgman),
-// projects vertices to screen space, and renders both its translucent fill and outline.
-void draw_clipped_camera_polygon(
-    ImDrawList* draw_list,
-    const ChaseViewport& viewport,
-    const std::vector<Eigen::Vector3d>& poly_cam,
-    ImU32 fill_col,
-    ImU32 stroke_col,
-    float stroke_width
-) {
-    if (poly_cam.size() < 3) {
-        return;
-    }
-
-    const double z_near = viewport.near_z_m();
-    const double z_far = viewport.far_z_m();
-
-    // Reject if the entire polygon lies beyond the far plane.
-    bool any_within_far = false;
-    for (const Eigen::Vector3d& p : poly_cam) {
-        if (p.z() <= z_far) {
-            any_within_far = true;
-            break;
-        }
-    }
-    if (!any_within_far) {
-        return;
-    }
-
-    // Sutherland-Hodgman clip against $Z_c \ge z_{\text{near}}$.
-    std::vector<Eigen::Vector3d> clipped;
-    clipped.reserve(poly_cam.size() + 4);
-    for (size_t i = 0; i < poly_cam.size(); ++i) {
-        const Eigen::Vector3d& curr = poly_cam[i];
-        const Eigen::Vector3d& prev = poly_cam[(i + poly_cam.size() - 1) % poly_cam.size()];
-        const bool curr_in = (curr.z() >= z_near);
-        const bool prev_in = (prev.z() >= z_near);
-
-        if (curr_in != prev_in) {
-            const double t = (z_near - prev.z()) / (curr.z() - prev.z());
-            Eigen::Vector3d inter = prev + t * (curr - prev);
-            inter.z() = z_near;
-            clipped.push_back(inter);
-        }
-        if (curr_in) {
-            clipped.push_back(curr);
-        }
-    }
-
-    if (clipped.size() < 3) {
-        return;
-    }
-
-    std::vector<ImVec2> screen_pts;
-    screen_pts.reserve(clipped.size());
-    ImVec2 centroid(0.0f, 0.0f);
-    for (const Eigen::Vector3d& pt_c : clipped) {
-        const auto proj = viewport.project_camera_point(utils::pos3d(pt_c));
-        if (!proj.has_value()) {
-            return;
-        }
-        screen_pts.push_back(*proj);
-        centroid.x += proj->x;
-        centroid.y += proj->y;
-    }
-    centroid.x /= static_cast<float>(screen_pts.size());
-    centroid.y /= static_cast<float>(screen_pts.size());
-
-    // Render filled interior using a triangle fan from centroid so clipped polygons fill cleanly.
-    if ((fill_col >> IM_COL32_A_SHIFT) > 0) {
-        for (size_t i = 0; i < screen_pts.size(); ++i) {
-            const ImVec2& p0 = screen_pts[i];
-            const ImVec2& p1 = screen_pts[(i + 1) % screen_pts.size()];
-            draw_list->AddTriangleFilled(centroid, p0, p1, fill_col);
-        }
-    }
-
-    if ((stroke_col >> IM_COL32_A_SHIFT) > 0 && stroke_width > 0.0f) {
-        draw_list->AddPolyline(
-            screen_pts.data(),
-            static_cast<int32_t>(screen_pts.size()),
-            stroke_col,
-            ImDrawFlags_Closed,
-            stroke_width
-        );
-    }
-}
 
 // Draws the dark sky band, atmospheric horizon gradient, and ground plane background.
 void draw_sky_and_ground_background(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
-    const ChaseViewport& viewport
+    const PerspectiveViewport& viewport
 ) {
     const float horizon_y = viewport.horizon_screen_y();
 
@@ -324,7 +69,7 @@ void draw_sky_and_ground_background(
 // with distance-based alpha attenuation toward the horizon.
 void draw_world_ground_grid(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const geometry::Pose2d& current_pose
 ) {
     const double step_m = utils::siValue(TRACK_3D_GRID_STEP);
@@ -395,7 +140,7 @@ void draw_world_ground_grid(
 // Draws a $k_\sigma$ 2D covariance ellipse defined in the world frame $\mathcal{F}_w$ onto the ground plane $Z_w = 0$.
 void draw_world_ground_ellipse(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const utils::Position2d& center_world,
     const Eigen::Matrix2d& cov_world_m2,
     double sigma_scale,
@@ -430,7 +175,7 @@ void draw_world_ground_ellipse(
 // Draws a $k_\sigma$ 2D covariance ellipse defined in the vehicle frame $\mathcal{F}_v$ onto the ground plane $Z_v = 0$.
 void draw_vehicle_ground_ellipse(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const utils::Position2d& center_veh,
     const Eigen::Matrix2d& cov_veh_m2,
     double sigma_scale,
@@ -470,7 +215,7 @@ void draw_vehicle_ground_ellipse(
 // Draws ground-plane $2\sigma$ uncertainty ellipses for the ego vehicle pose, global landmarks, and local tracks.
 void draw_all_uncertainty_ellipses(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
     const Track3dDisplayOptions& options
@@ -558,7 +303,7 @@ void draw_all_uncertainty_ellipses(
 // Draws the raw odometry reference path and the SLAM-optimized trajectory on the ground plane $Z_w = 0$.
 void draw_3d_trajectories(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const SlamSnapshot& slam_snapshot
 ) {
     // 1. Faint raw dead-reckoned odometry path on $Z_w = 0$.
@@ -642,185 +387,68 @@ void draw_3d_trajectories(
 // discrete centerline, and fitted cubic spline on the 3D ground plane beneath the 3D cone meshes.
 void draw_3d_reconstructed_track(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const SlamSnapshot& slam_snapshot,
     const Track3dDisplayOptions& options
 ) {
     const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
-    if (!options.show_track || !recon.has_valid_spline()) {
+    if (!options.show_track) {
         return;
     }
 
-    auto draw_world_ground_segment = [&](const utils::Position2d& w0,
-                                         const utils::Position2d& w1,
-                                         utils::Length z_offset,
-                                         perception::RgbColor rgb,
-                                         uint8_t base_alpha,
-                                         float width_px) {
-        const utils::Position3d c0 = viewport.world_to_camera(w0, z_offset);
-        const utils::Position3d c1 = viewport.world_to_camera(w1, z_offset);
-        const auto seg = viewport.clip_and_project_camera_segment(c0, c1);
-        if (!seg.has_value()) {
-            return;
-        }
-        const double mean_z = 0.5 * (
-            std::max(0.0, utils::siValue(utils::z(c0))) +
-            std::max(0.0, utils::siValue(utils::z(c1)))
-        );
-        const double fade = std::clamp(
-            1.0 - 0.65 * (mean_z / viewport.far_z_m()),
-            0.25,
-            1.0
-        );
-        const auto alpha = static_cast<uint8_t>(
-            std::lround(static_cast<double>(base_alpha) * fade)
-        );
-        draw_list->AddLine(
-            seg->first,
-            seg->second,
-            IM_COL32(rgb.r, rgb.g, rgb.b, alpha),
-            width_px
-        );
-    };
-
     // 1. Subtle cross-track gate rungs on $Z_w = 0.005\text{ m}$.
+    const GroundSegmentStyle gate_style{
+        .rgb = perception::RgbColor{125, 160, 200},
+        .base_alpha = 85,
+        .width_px = 1.1f
+    };
     for (const planning::CenterlineWaypoint& wp : recon.selected_waypoints) {
         if (wp.left_cone_position.has_value() && wp.right_cone_position.has_value()) {
             draw_world_ground_segment(
+                draw_list,
+                viewport,
                 *wp.left_cone_position,
                 *wp.right_cone_position,
                 utils::length(0.005),
-                perception::RgbColor{125, 160, 200},
-                85,
-                1.1f
+                gate_style
             );
         }
     }
 
-    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary polylines on $Z_w = 0.015\text{ m}$.
-    auto draw_3d_boundary_rail = [&](const std::vector<planning::BoundaryCone>& boundary,
-                                     perception::RgbColor rgb) {
-        if (boundary.size() < 2) {
-            return;
-        }
-        constexpr utils::Length max_rail_segment_length = utils::length(11.0);
-        for (size_t i = 1; i < boundary.size(); ++i) {
-            if (utils::distance(boundary[i - 1].position, boundary[i].position) >
-                max_rail_segment_length) {
-                continue;
-            }
-            draw_world_ground_segment(
-                boundary[i - 1].position,
-                boundary[i].position,
-                utils::length(0.015),
-                rgb,
-                225,
-                2.4f
-            );
-        }
-        if (recon.is_closed_loop &&
-            boundary.size() >= 3 &&
-            utils::distance(boundary.back().position, boundary.front().position) <=
-                max_rail_segment_length) {
-            draw_world_ground_segment(
-                boundary.back().position,
-                boundary.front().position,
-                utils::length(0.015),
-                rgb,
-                225,
-                2.4f
-            );
-        }
-    };
-
-    draw_3d_boundary_rail(
-        recon.left_boundary,
-        perception::cone_color_to_rgb(perception::ConeColor::Blue)
-    );
-    draw_3d_boundary_rail(
-        recon.right_boundary,
-        perception::cone_color_to_rgb(perception::ConeColor::Yellow)
-    );
+    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary polylines.
+    draw_track_boundaries_3d(draw_list, viewport, recon);
 
     // 3. Discrete centerline polyline on $Z_w = 0.018\text{ m}$.
     if (recon.centerline_points.size() >= 2) {
-        constexpr perception::RgbColor center_rgb{185, 220, 245};
+        const GroundSegmentStyle center_style{
+            .rgb = perception::RgbColor{185, 220, 245},
+            .base_alpha = 115,
+            .width_px = 1.3f
+        };
         for (size_t i = 1; i < recon.centerline_points.size(); ++i) {
             draw_world_ground_segment(
+                draw_list,
+                viewport,
                 recon.centerline_points[i - 1],
                 recon.centerline_points[i],
                 utils::length(0.018),
-                center_rgb,
-                115,
-                1.3f
+                center_style
             );
         }
         if (recon.is_closed_loop && recon.centerline_points.size() >= 3) {
             draw_world_ground_segment(
+                draw_list,
+                viewport,
                 recon.centerline_points.back(),
                 recon.centerline_points.front(),
                 utils::length(0.018),
-                center_rgb,
-                115,
-                1.3f
+                center_style
             );
         }
     }
 
-    // 4. Smooth fitted cubic spline and directional heading chevrons on $Z_w = 0.022\text{ m}$.
-    const std::vector<planning::SplineSamplePoint>& samples = recon.spline.samples;
-    if (samples.size() >= 2) {
-        const perception::RgbColor spline_rgb = recon.is_closed_loop
-            ? perception::RgbColor{80, 255, 190}
-            : perception::RgbColor{140, 235, 255};
-        const float spline_w = recon.is_closed_loop ? 2.8f : 2.3f;
-
-        for (size_t i = 1; i < samples.size(); ++i) {
-            draw_world_ground_segment(
-                samples[i - 1].position,
-                samples[i].position,
-                utils::length(0.022),
-                spline_rgb,
-                240,
-                spline_w
-            );
-        }
-
-        double next_chevron_s_m = 2.5;
-        constexpr double chevron_step_m = 4.5;
-        for (const planning::SplineSamplePoint& sp : samples) {
-            const double s_m = utils::siValue(sp.arc_length);
-            if (s_m + 1.0e-3 < next_chevron_s_m) {
-                continue;
-            }
-            next_chevron_s_m = s_m + chevron_step_m;
-
-            const double psi = utils::siValue(sp.heading);
-            const Eigen::Vector2d fwd(std::cos(psi), std::sin(psi));
-            const Eigen::Vector2d left(-fwd.y(), fwd.x());
-            const Eigen::Vector2d center_m = utils::siValue(sp.position);
-            const utils::Position2d tip = utils::pos2d(center_m + 0.48 * fwd);
-            const utils::Position2d wing_l = utils::pos2d(center_m - 0.35 * fwd + 0.34 * left);
-            const utils::Position2d wing_r = utils::pos2d(center_m - 0.35 * fwd - 0.34 * left);
-
-            draw_world_ground_segment(
-                wing_l,
-                tip,
-                utils::length(0.024),
-                spline_rgb,
-                245,
-                2.0f
-            );
-            draw_world_ground_segment(
-                wing_r,
-                tip,
-                utils::length(0.024),
-                spline_rgb,
-                245,
-                2.0f
-            );
-        }
-    }
+    // 4. Smooth fitted cubic spline and directional heading chevrons.
+    draw_track_spline_3d(draw_list, viewport, recon);
 }
 
 // 8-vertex 3D tapered hexahedron (box/frustum/wedge) in the vehicle frame $\mathcal{F}_v$.
@@ -842,7 +470,7 @@ struct SolidMesh3d {
 // Projects and draws a single SolidMesh3d with painter-sorted quad faces and directional shading.
 void draw_solid_mesh_3d(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const SolidMesh3d& mesh,
     bool show_labels
 ) {
@@ -947,7 +575,7 @@ void draw_solid_mesh_3d(
 }
 
 // Constructs the 3D ego car block/wedge in $\mathcal{F}_v$ centered at $(0, 0, 0)$.
-[[nodiscard]] SolidMesh3d build_ego_car_mesh(const ChaseViewport& viewport) noexcept {
+[[nodiscard]] SolidMesh3d build_ego_car_mesh(const PerspectiveViewport& viewport) noexcept {
     constexpr double x_front =  1.20;
     constexpr double x_rear  = -0.60;
     constexpr double y_half  =  0.46;
@@ -983,7 +611,7 @@ void draw_solid_mesh_3d(
 
 // Constructs a 3D cone frustum/block in $\mathcal{F}_v$ around a vehicle-frame ground position $(X_v, Y_v)$.
 [[nodiscard]] SolidMesh3d build_cone_mesh(
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const utils::Position2d& pos_veh,
     perception::ConeColor color,
     uint8_t face_alpha,
@@ -1032,7 +660,7 @@ void draw_solid_mesh_3d(
 // sorts them back-to-front by camera depth $Z_c$, and renders them.
 void draw_3d_cones_and_car(
     ImDrawList* draw_list,
-    const ChaseViewport& viewport,
+    const PerspectiveViewport& viewport,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
     const Track3dDisplayOptions& options
@@ -1302,7 +930,7 @@ void draw_track_3d_panel(
                 canvas_min.y + avail.y
             );
 
-            const ChaseViewport viewport(
+            const PerspectiveViewport viewport = PerspectiveViewport::from_chase_camera(
                 canvas_min,
                 canvas_max,
                 slam_snapshot.odometry.current_pose
