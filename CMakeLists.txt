@@ -204,3 +204,19 @@ add_test(
     COMMAND track_reconstruction_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+add_executable(perspective_3d_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/perspective_3d_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/perspective_3d.cpp"
+)
+target_include_directories(perspective_3d_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(perspective_3d_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(perspective_3d_test PRIVATE
+    vslam_planning
+    imgui::imgui
+)
+add_test(
+    NAME perspective_3d_test
+    COMMAND perspective_3d_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)

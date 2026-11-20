@@ -1,0 +1,235 @@
+#include <cmath>
+#include <cstdlib>
+#include <optional>
+#include <print>
+#include <utility>
+#include <vector>
+
+#include <Eigen/Core>
+#include <imgui.h>
+
+#include "geometry/frames.hpp"
+#include "mapping/local_cone_mapper.hpp"
+#include "perception/cone_detector.hpp"
+#include "ui/perspective_3d.hpp"
+#include "utils/quantities.hpp"
+
+namespace {
+
+bool approx_eq(double a, double b, double tol = 1.0e-3) noexcept {
+    return std::abs(a - b) <= tol;
+}
+
+mapping::CameraCalibration make_test_calibration() {
+    mapping::CameraCalibration cal;
+    cal.fx_px = 665.0;
+    cal.fy_px = 665.0;
+    cal.cx_px = 960.0;
+    cal.cy_px = 540.0;
+    cal.hfov = utils::degAngle(110.6);
+    cal.position = utils::pos3d(0.35, -0.18, 1.09);
+    cal.roll = utils::degAngle(-1.8);
+    cal.pitch = utils::degAngle(7.2);
+    cal.yaw = utils::degAngle(-2.8);
+    cal.metric_scale_verified = true;
+    return cal;
+}
+
+bool test_calibrated_round_trip_with_local_cone_mapper() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    const mapping::LocalConeMapper mapper(cal);
+
+    // Detect a small blue cone at a known base pixel in a 1920x1080 image.
+    const cv::Point2f detected_base_uv(1140.0f, 675.0f);
+    perception::ConeDetection det;
+    det.id = utils::DetectionId{1};
+    det.bbox = cv::Rect(1110, 595, 60, 80);
+    det.base_uv = detected_base_uv;
+    det.color = perception::ConeColor::Blue;
+    det.confidence = 0.92f;
+
+    const std::vector<mapping::LocalConeObservation> obs = mapper.project({det});
+    if (obs.size() != 1) {
+        std::println(stderr, "Expected 1 projected local observation, got {}", obs.size());
+        return false;
+    }
+
+    // Map the 1920x1080 image into an aspect-fitted ImGui screen rect with non-zero offset and 0.5x scale.
+    const ImVec2 img_min(120.0f, 80.0f);
+    const ImVec2 img_max(120.0f + 960.0f, 80.0f + 540.0f);
+    const ui::PerspectiveViewport vp = ui::PerspectiveViewport::from_calibrated_camera(
+        img_min,
+        img_max,
+        1920,
+        1080,
+        geometry::Pose2d::identity(),
+        cal
+    );
+
+    // The front base edge of the cone (shifted -r_cone along the horizontal camera-to-cone ray)
+    // should reproject directly onto the scaled detected_base_uv in screen space.
+    const Eigen::Vector2d ground_m = utils::siValue(obs[0].position);
+    const Eigen::Vector3d mount_m = utils::siValue(cal.position);
+    const Eigen::Vector2d delta_xy = ground_m - mount_m.head<2>();
+    const double radius_m = utils::siValue(perception::cone_base_radius(det.color));
+    const Eigen::Vector2d front_xy = ground_m - (radius_m / delta_xy.norm()) * delta_xy;
+
+    const auto screen_pt = vp.project_vehicle_point(utils::pos3d(front_xy.x(), front_xy.y(), 0.0));
+    if (!screen_pt.has_value()) {
+        std::println(stderr, "Expected front base point to project in front of camera");
+        return false;
+    }
+
+    const double expected_u = 120.0 + 0.5 * static_cast<double>(detected_base_uv.x);
+    const double expected_v = 80.0 + 0.5 * static_cast<double>(detected_base_uv.y);
+    if (!approx_eq(screen_pt->x, expected_u, 0.05) ||
+        !approx_eq(screen_pt->y, expected_v, 0.05)) {
+        std::println(
+            stderr,
+            "Round-trip mismatch: got ({:.3f}, {:.3f}), expected ({:.3f}, {:.3f})",
+            screen_pt->x,
+            screen_pt->y,
+            expected_u,
+            expected_v
+        );
+        return false;
+    }
+
+    // Cone apex at physical height must project strictly above the cone base (smaller screen Y).
+    const auto base_center_px = vp.project_vehicle_point(
+        utils::pos3d(ground_m.x(), ground_m.y(), 0.0)
+    );
+    const auto apex_px = vp.project_vehicle_point(
+        utils::pos3d(
+            ground_m.x(),
+            ground_m.y(),
+            utils::siValue(perception::cone_height(det.color))
+        )
+    );
+    if (!base_center_px.has_value() || !apex_px.has_value() ||
+        !(apex_px->y < base_center_px->y)) {
+        std::println(stderr, "Expected cone apex to project above base center");
+        return false;
+    }
+
+    return true;
+}
+
+bool test_world_to_screen_consistency_under_pose() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    const geometry::Pose2d world_from_vehicle{
+        .translation = utils::pos2d(14.5, -6.25),
+        .yaw = utils::degAngle(37.0)
+    };
+
+    const ImVec2 img_min(10.0f, 20.0f);
+    const ImVec2 img_max(650.0f, 380.0f);
+    const ui::PerspectiveViewport vp = ui::PerspectiveViewport::from_calibrated_camera(
+        img_min,
+        img_max,
+        1920,
+        1080,
+        world_from_vehicle,
+        cal
+    );
+
+    // A point expressed in vehicle coordinates and its transformed world counterpart must project identically.
+    const utils::Position2d local_pt = utils::pos2d(9.5, -1.8);
+    const utils::Position2d world_pt = world_from_vehicle.transform_point(local_pt);
+    const utils::Length z_h = utils::length(0.325);
+
+    const auto from_veh = vp.project_vehicle_point(utils::pos3d(
+        utils::siValue(utils::x(local_pt)),
+        utils::siValue(utils::y(local_pt)),
+        utils::siValue(z_h)
+    ));
+    const auto from_world = vp.project_world_point(world_pt, z_h);
+
+    if (!from_veh.has_value() || !from_world.has_value()) {
+        std::println(stderr, "Expected both vehicle and world projections to succeed");
+        return false;
+    }
+    if (!approx_eq(from_veh->x, from_world->x, 1.0e-3) ||
+        !approx_eq(from_veh->y, from_world->y, 1.0e-3)) {
+        std::println(
+            stderr,
+            "World vs vehicle projection mismatch: ({:.4f}, {:.4f}) vs ({:.4f}, {:.4f})",
+            from_veh->x,
+            from_veh->y,
+            from_world->x,
+            from_world->y
+        );
+        return false;
+    }
+
+    return true;
+}
+
+bool test_near_and_far_segment_clipping() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    const ui::PerspectiveViewport vp = ui::PerspectiveViewport::from_calibrated_camera(
+        ImVec2(0.0f, 0.0f),
+        ImVec2(1920.0f, 1080.0f),
+        1920,
+        1080,
+        geometry::Pose2d::identity(),
+        cal,
+        utils::length(0.25),
+        utils::length(40.0)
+    );
+
+    // Segment completely behind camera must be rejected.
+    if (vp.clip_and_project_camera_segment(
+            utils::pos3d(-1.0, 0.0, -3.0),
+            utils::pos3d(1.0, 0.0, -0.5)
+        ).has_value()) {
+        std::println(stderr, "Expected segment behind near plane to be rejected");
+        return false;
+    }
+
+    // Segment completely beyond far plane must be rejected.
+    if (vp.clip_and_project_camera_segment(
+            utils::pos3d(0.0, 0.0, 45.0),
+            utils::pos3d(2.0, 0.0, 55.0)
+        ).has_value()) {
+        std::println(stderr, "Expected segment beyond far plane to be rejected");
+        return false;
+    }
+
+    // Segment crossing the near plane from Z_c = -1.0 to Z_c = +3.0 at constant X_c = +0.5, Y_c = +0.5
+    // must clip cleanly to Z_c = 0.25 with both endpoints projecting to the right/bottom of principal point.
+    const auto clipped = vp.clip_and_project_camera_segment(
+        utils::pos3d(0.5, 0.5, -1.0),
+        utils::pos3d(0.5, 0.5, 3.0)
+    );
+    if (!clipped.has_value()) {
+        std::println(stderr, "Expected near-crossing segment to clip and project");
+        return false;
+    }
+    if (!(clipped->first.x > static_cast<float>(cal.cx_px)) ||
+        !(clipped->first.y > static_cast<float>(cal.cy_px)) ||
+        !(clipped->second.x > static_cast<float>(cal.cx_px)) ||
+        !(clipped->second.y > static_cast<float>(cal.cy_px))) {
+        std::println(stderr, "Clipped endpoint sign-flipped across principal point");
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace
+
+int main() {
+    if (!test_calibrated_round_trip_with_local_cone_mapper()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_world_to_screen_consistency_under_pose()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_near_and_far_segment_clipping()) {
+        return EXIT_FAILURE;
+    }
+
+    std::println("perspective_3d_test: all checks passed");
+    return EXIT_SUCCESS;
+}
