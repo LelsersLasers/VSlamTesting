@@ -94,6 +94,7 @@ target_link_libraries(vslam_planning PUBLIC
 
 add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/camera_overlay_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"

@@ -12,6 +12,7 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
+#include "ui/camera_overlay_panel.hpp"
 #include "ui/global_map_panel.hpp"
 #include "ui/local_map_panel.hpp"
 #include "ui/track_3d_panel.hpp"
@@ -56,6 +57,7 @@ static void draw_workspace(
     const mapping::CameraCalibration& calibration,
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
+    CameraOverlayOptions& camera_overlay_options,
     Track3dDisplayOptions& track_3d_options
 ) {
     ImGui_ImplOpenGL3_NewFrame();
@@ -116,12 +118,16 @@ static void draw_workspace(
         const float top_col_width = std::max(0.0f, (avail.x - 2.0f * spacing_x) / 3.0f);
         const float bottom_col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
-        // Row 1: 1. Original Frame (left), 2. Cone Detections & Temporal Tracking (middle), 3. Local Cone Map (right).
-        draw_frame_panel(
+        // Row 1: 1. Calibrated 3D Camera Overlay (left), 2. Cone Detections & Temporal Tracking (middle), 3. Local Cone Map (right).
+        draw_camera_overlay_panel(
             "OriginalFramePanel",
-            "1. Original Frame (Raw Video)",
+            "1. Camera 3D Overlay",
             original_tex,
-            ImVec2(top_col_width, row_height)
+            vision_snapshot.tracks,
+            slam_snapshot,
+            calibration,
+            ImVec2(top_col_width, row_height),
+            camera_overlay_options
         );
         ImGui::SameLine();
         draw_frame_panel(
@@ -265,6 +271,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
         std::make_shared<const VisionSnapshot>();
     std::shared_ptr<const SlamSnapshot> active_slam_snapshot =
         std::make_shared<const SlamSnapshot>();
+    CameraOverlayOptions camera_overlay_options{};
     Track3dDisplayOptions track_3d_options{};
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
@@ -285,6 +292,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             this->calibration,
             this->paused,
             this->detector_index,
+            camera_overlay_options,
             track_3d_options
         );
         present_frame(window);
