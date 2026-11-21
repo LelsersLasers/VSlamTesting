@@ -486,17 +486,22 @@ void draw_track_spline_3d(
         );
     }
 
-    // Draw directional heading chevrons spaced along the spline arc length.
+    // Draw subtle directional heading chevrons spaced along the spline arc length.
     const GroundSegmentStyle chevron_style{
         .rgb = spline_rgb,
-        .base_alpha = 245,
-        .width_px = 2.0f,
-        .draw_dark_outline = draw_dark_outline
+        .base_alpha = 185,
+        .width_px = 1.4f,
+        .draw_dark_outline = draw_dark_outline,
+        .outline_extra_px = 1.2f,
+        .outline_alpha = 110
     };
     const utils::Length chevron_z = z_offset + utils::length(0.002);
 
-    double next_chevron_s_m = 2.5;
-    constexpr double chevron_step_m = 4.5;
+    double next_chevron_s_m = 3.0;
+    constexpr double chevron_step_m = 6.0;
+    constexpr double chevron_tip_fwd_m = 0.20;
+    constexpr double chevron_wing_back_m = 0.14;
+    constexpr double chevron_wing_half_w_m = 0.14;
     for (const planning::SplineSamplePoint& sp : samples) {
         const double s_m = utils::siValue(sp.arc_length);
         if (s_m + 1.0e-3 < next_chevron_s_m) {
@@ -508,9 +513,13 @@ void draw_track_spline_3d(
         const Eigen::Vector2d fwd(std::cos(psi), std::sin(psi));
         const Eigen::Vector2d left(-fwd.y(), fwd.x());
         const Eigen::Vector2d center_m = utils::siValue(sp.position);
-        const utils::Position2d tip = utils::pos2d(center_m + 0.48 * fwd);
-        const utils::Position2d wing_l = utils::pos2d(center_m - 0.35 * fwd + 0.34 * left);
-        const utils::Position2d wing_r = utils::pos2d(center_m - 0.35 * fwd - 0.34 * left);
+        const utils::Position2d tip = utils::pos2d(center_m + chevron_tip_fwd_m * fwd);
+        const utils::Position2d wing_l = utils::pos2d(
+            center_m - chevron_wing_back_m * fwd + chevron_wing_half_w_m * left
+        );
+        const utils::Position2d wing_r = utils::pos2d(
+            center_m - chevron_wing_back_m * fwd - chevron_wing_half_w_m * left
+        );
 
         draw_world_ground_segment(draw_list, viewport, wing_l, tip, chevron_z, chevron_style);
         draw_world_ground_segment(draw_list, viewport, wing_r, tip, chevron_z, chevron_style);
