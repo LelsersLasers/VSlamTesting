@@ -181,17 +181,26 @@ int main(int argc, char** argv) {
             const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : monocular_odometry.trajectory();
+            const geometry::Pose2d current_track_pose = !active_trajectory.empty()
+                ? active_trajectory.back().world_from_vehicle
+                : predicted_odom_res.current_pose;
+            const bool open_track_with_local_tracks =
+                !map_res.loop_closure.diagnostics.lap_completed &&
+                !tracking_res.tracks.empty();
             const bool should_reconstruct_track =
                 slam_res.diagnostics.optimized_this_frame ||
                 map_res.diagnostics.newly_confirmed_count > 0 ||
                 map_res.diagnostics.new_landmarks_count > 0 ||
                 map_res.diagnostics.matched_count > 0 ||
+                open_track_with_local_tracks ||
                 track_reconstructor.latest_result().boundary_cones.empty();
             planning::TrackReconstructionResult track_recon_res = should_reconstruct_track
                 ? track_reconstructor.reconstruct(
                       map_res.landmarks,
                       active_trajectory,
-                      map_res.loop_closure
+                      map_res.loop_closure,
+                      tracking_res.tracks,
+                      current_track_pose
                   )
                 : track_reconstructor.latest_result();
             const auto slam_end = std::chrono::steady_clock::now();

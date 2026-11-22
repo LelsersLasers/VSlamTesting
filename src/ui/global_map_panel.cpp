@@ -584,7 +584,13 @@ void draw_landmark_status_legend(
     const std::string sp_str = recon.is_closed_loop
         ? std::format("Closed Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
         : (recon.has_valid_spline()
-            ? std::format("Partial Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+            ? (recon.diagnostics.local_extension_cones_count > 0
+                ? std::format(
+                      "Partial ({:.0f}m, +{}L)",
+                      utils::siValue(recon.spline.total_arc_length),
+                      recon.diagnostics.local_extension_cones_count
+                  )
+                : std::format("Partial Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length)))
             : std::string("Spline (Waiting)"));
     draw_list->AddText(ImVec2(text_x, y_sp - 7.0f), sp_col, sp_str.c_str());
 }
