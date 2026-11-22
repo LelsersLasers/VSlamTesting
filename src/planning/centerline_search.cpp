@@ -297,10 +297,12 @@ struct OrientedGate {
         // Also match gates visible ahead of the current vehicle pose on partial tracks.
         bool is_forward_lookahead = false;
         if (best_pose_idx >= single_lap_poses.size() && !slam_lap_completed) {
+            const double max_lookahead_fwd_m =
+                std::max(16.0, utils::siValue(config.max_local_extension_range));
             const Eigen::Vector2d rel_last = mid - last_t_w;
             const double fwd_m = rel_last.dot(last_heading);
             const double lat_m = std::abs(rel_last.dot(last_left_normal));
-            if (fwd_m >= 0.0 && fwd_m <= 16.0 && lat_m <= 7.0) {
+            if (fwd_m >= 0.0 && fwd_m <= max_lookahead_fwd_m && lat_m <= 10.0) {
                 best_pose_idx = last_pose_idx;
                 is_forward_lookahead = true;
             }

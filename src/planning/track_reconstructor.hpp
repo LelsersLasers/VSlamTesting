@@ -14,6 +14,7 @@
 #include "perception/cone_detector.hpp"
 #include "planning/cubic_spline.hpp"
 #include "planning/delaunay.hpp"
+#include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -92,6 +93,13 @@ struct TrackReconstructorConfig {
     double midpoint_smoothing_alpha{0.38};
     uint32_t midpoint_smoothing_passes{2};
     utils::Length spline_sample_step{DEFAULT_SPLINE_SAMPLE_STEP};
+
+    // Local cone lookahead extension and cold-start bootstrap parameters (open/partial tracks only).
+    bool enable_local_cone_extension{true};
+    utils::Length max_local_extension_range{utils::length(26.0)};
+    utils::Length min_local_extension_x{utils::length(0.30)};
+    utils::Length local_cone_dedup_radius{utils::length(1.15)};
+    uint32_t min_local_hits_for_extension{2};
 };
 
 // Mapped cone annotated with left/right boundary probabilities and final assigned boundary rail.
@@ -103,6 +111,7 @@ struct BoundaryCone {
     double left_probability{0.5};
     double right_probability{0.5};
     bool color_reclassified{false};
+    bool is_local_extension{false};
     uint64_t created_frame{0};
     uint64_t last_observed_frame{0};
 };
@@ -159,6 +168,7 @@ struct CenterlineCandidate {
 struct TrackReconstructionDiagnostics {
     TrackReconstructionStatus status{TrackReconstructionStatus::InsufficientCones};
     size_t input_landmarks_count{0};
+    size_t local_extension_cones_count{0};
     size_t left_boundary_cones_count{0};
     size_t right_boundary_cones_count{0};
     size_t reclassified_cones_count{0};
@@ -221,7 +231,9 @@ public:
     [[nodiscard]] TrackReconstructionResult reconstruct(
         std::span<const mapping::GlobalLandmark> landmarks,
         std::span<const odometry::TrajectoryNode> trajectory = {},
-        const loop_closure::LoopClosureResult& loop_closure = {}
+        const loop_closure::LoopClosureResult& loop_closure = {},
+        std::span<const tracking::ConeTrack> local_tracks = {},
+        const std::optional<geometry::Pose2d>& current_pose = std::nullopt
     );
 
     [[nodiscard]] const TrackReconstructorConfig& config() const noexcept {
