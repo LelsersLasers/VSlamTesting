@@ -659,6 +659,130 @@ void test_chalmers_video_hairpin_progression() {
     EXPECT_TRUE(max_step_f1050 < 1.25);
 }
 
+tracking::ConeTrack make_local_track(
+    uint64_t id,
+    double x_v,
+    double y_v,
+    perception::ConeColor color,
+    uint32_t total_hits = 3,
+    uint32_t missed_frames = 0
+) {
+    tracking::ConeTrack track;
+    track.id = utils::TrackId{id};
+    track.state = (total_hits >= 3)
+        ? tracking::TrackState::Confirmed
+        : tracking::TrackState::Tentative;
+    track.position = utils::pos2d(x_v, y_v);
+    track.color = color;
+    if (color == perception::ConeColor::Blue) {
+        track.color_evidence = {2.5, 0.0, 0.0, 0.0};
+    } else if (color == perception::ConeColor::Yellow) {
+        track.color_evidence = {0.0, 2.5, 0.0, 0.0};
+    }
+    track.latest_observation.position = track.position;
+    track.latest_observation.color = color;
+    track.total_hits = total_hits;
+    track.consecutive_hits = total_hits;
+    track.missed_frames = missed_frames;
+    return track;
+}
+
+// 8. Verifies cold-start spline bootstrapping from local tracks alone, global + local forward extension
+// with deduplication, and closed-loop protection ignoring local tracks after lap completion.
+void test_local_cone_bootstrap_and_forward_extension() {
+    planning::TrackReconstructor reconstructor;
+
+    // Case A: Cold start — empty global landmarks and empty trajectory, only local tracks available.
+    const std::vector<tracking::ConeTrack> cold_tracks = {
+        make_local_track(1,  3.5,  1.8, perception::ConeColor::Blue,   1, 0),
+        make_local_track(2,  3.5, -1.8, perception::ConeColor::Yellow, 1, 0),
+        make_local_track(3,  7.5,  1.8, perception::ConeColor::Blue,   1, 0),
+        make_local_track(4,  7.5, -1.8, perception::ConeColor::Yellow, 1, 0),
+        make_local_track(5, 11.5,  1.8, perception::ConeColor::Blue,   1, 0),
+        make_local_track(6, 11.5, -1.8, perception::ConeColor::Yellow, 1, 0),
+        // Coasting track must be ignored.
+        make_local_track(7, 15.5,  1.8, perception::ConeColor::Blue,   3, 1)
+    };
+
+    const planning::TrackReconstructionResult cold_res = reconstructor.reconstruct(
+        {},
+        {},
+        {},
+        cold_tracks,
+        geometry::Pose2d::identity()
+    );
+    EXPECT_TRUE(cold_res.has_valid_spline());
+    EXPECT_TRUE(!cold_res.is_closed_loop);
+    EXPECT_TRUE(cold_res.diagnostics.local_extension_cones_count == 6);
+    EXPECT_TRUE(cold_res.left_boundary.size() == 3);
+    EXPECT_TRUE(cold_res.right_boundary.size() == 3);
+    EXPECT_TRUE(utils::siValue(cold_res.spline.total_arc_length) > 7.0);
+
+    // Case B: Global confirmed cones x = 0..12m + trajectory at x = 8m + local tracks extending out to x = 24m.
+    std::vector<mapping::GlobalLandmark> global_lms;
+    std::vector<odometry::TrajectoryNode> traj;
+    for (uint64_t i = 0; i < 4; ++i) {
+        const double x_m = 3.0 + 3.0 * static_cast<double>(i);
+        global_lms.push_back(make_landmark(2 * i + 1, x_m,  1.8, perception::ConeColor::Blue));
+        global_lms.push_back(make_landmark(2 * i + 2, x_m, -1.8, perception::ConeColor::Yellow));
+    }
+    for (uint64_t f = 1; f <= 5; ++f) {
+        odometry::TrajectoryNode node;
+        node.pose_id = utils::PoseId{f};
+        node.frame_index = f;
+        node.world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(2.0 * static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        traj.push_back(node);
+    }
+
+    const planning::TrackReconstructionResult global_only =
+        reconstructor.reconstruct(global_lms, traj);
+    EXPECT_TRUE(global_only.has_valid_spline());
+    const double global_only_len = utils::siValue(global_only.spline.total_arc_length);
+
+    // Ego vehicle is at x = 8m, yaw = 0. Include overlapping tracks at x_v = 1m, 4m (world 9m, 12m -> deduped)
+    // plus new lookahead tracks at x_v = 8m, 12m, 16m (world 16m, 20m, 24m).
+    const std::vector<tracking::ConeTrack> lookahead_tracks = {
+        make_local_track(10,  1.1,  1.85, perception::ConeColor::Blue,   3, 0),
+        make_local_track(11,  1.1, -1.85, perception::ConeColor::Yellow, 3, 0),
+        make_local_track(12,  4.0,  1.80, perception::ConeColor::Blue,   3, 0),
+        make_local_track(13,  4.0, -1.80, perception::ConeColor::Yellow, 3, 0),
+        make_local_track(14,  8.0,  1.80, perception::ConeColor::Blue,   3, 0),
+        make_local_track(15,  8.0, -1.80, perception::ConeColor::Yellow, 3, 0),
+        make_local_track(16, 12.0,  1.80, perception::ConeColor::Blue,   2, 0),
+        make_local_track(17, 12.0, -1.80, perception::ConeColor::Yellow, 2, 0),
+        make_local_track(18, 16.0,  1.80, perception::ConeColor::Blue,   2, 0),
+        make_local_track(19, 16.0, -1.80, perception::ConeColor::Yellow, 2, 0),
+        // Single-hit track should be ignored when >= 4 global landmarks already exist.
+        make_local_track(20, 20.0,  1.80, perception::ConeColor::Blue,   1, 0)
+    };
+
+    const planning::TrackReconstructionResult extended = reconstructor.reconstruct(
+        global_lms,
+        traj,
+        {},
+        lookahead_tracks,
+        traj.back().world_from_vehicle
+    );
+    EXPECT_TRUE(extended.has_valid_spline());
+    EXPECT_TRUE(extended.diagnostics.local_extension_cones_count == 6);
+    EXPECT_TRUE(utils::siValue(extended.spline.total_arc_length) > global_only_len + 9.0);
+
+    // Case C: Closed-loop protection — once lap_completed is true, local tracks are ignored.
+    loop_closure::LoopClosureResult closed_lc;
+    closed_lc.diagnostics.lap_completed = true;
+    const planning::TrackReconstructionResult closed_ignored = reconstructor.reconstruct(
+        global_lms,
+        traj,
+        closed_lc,
+        lookahead_tracks,
+        traj.back().world_from_vehicle
+    );
+    EXPECT_TRUE(closed_ignored.diagnostics.local_extension_cones_count == 0);
+}
+
 } // namespace
 
 int main() {
@@ -667,6 +791,7 @@ int main() {
     test_nonperiodic_and_periodic_cubic_splines_arc_length_heading_curvature();
     test_partial_track_missing_cones_and_misclassified_colors();
     test_closed_loop_track_reconstruction_and_periodic_spline();
+    test_local_cone_bootstrap_and_forward_extension();
     test_real_video_full_lap_track_reconstruction();
     test_chalmers_video_hairpin_progression();
 
