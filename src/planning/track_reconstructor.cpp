@@ -272,7 +272,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         this->config_
     );
 
-    // Update cone boundary side classifications from the ordered cross-track gates and centerline geometry.
+    // Update cone boundary side classifications from the ordered cross-track gates.
     auto find_boundary_cone = [&](utils::LandmarkId id) -> BoundaryCone* {
         for (BoundaryCone& bc : res.boundary_cones) {
             if (bc.landmark_id == id) {
@@ -305,202 +305,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         }
     }
 
-    // Project all boundary cones onto the reconstructed centerline corridor so every mapped cone
-    // along the left and right rails is included in monotonic arc-length order.
-    const size_t n_raw = raw_waypoints.size();
-    const size_t n_raw_segs = res.is_closed_loop ? n_raw : (n_raw - 1);
-    std::vector<double> raw_cum_s(n_raw + 1, 0.0);
-    std::vector<uint64_t> raw_wp_frame(n_raw, 0);
-    uint64_t max_raw_wp_frame = 0;
-    for (size_t k = 0; k < n_raw; ++k) {
-        uint64_t f_est = 0;
-        if (raw_waypoints[k].left_landmark_id.has_value()) {
-            if (const BoundaryCone* bc = find_boundary_cone(*raw_waypoints[k].left_landmark_id)) {
-                f_est = bc->created_frame;
-            }
-        }
-        if (raw_waypoints[k].right_landmark_id.has_value()) {
-            if (const BoundaryCone* bc = find_boundary_cone(*raw_waypoints[k].right_landmark_id)) {
-                f_est = (f_est > 0 && bc->created_frame > 0)
-                    ? std::min(f_est, bc->created_frame)
-                    : std::max(f_est, bc->created_frame);
-            }
-        }
-        raw_wp_frame[k] = f_est;
-        max_raw_wp_frame = std::max(max_raw_wp_frame, f_est);
-    }
-    for (size_t k = 0; k < n_raw_segs; ++k) {
-        const Eigen::Vector2d a = utils::siValue(raw_waypoints[k].position);
-        const Eigen::Vector2d b = utils::siValue(raw_waypoints[(k + 1) % n_raw].position);
-        raw_cum_s[k + 1] = raw_cum_s[k] + (b - a).norm();
-    }
-
-    struct OrderedBoundaryCone {
-        double station_s{0.0};
-        BoundaryCone cone{};
-    };
-    std::vector<OrderedBoundaryCone> ordered_left;
-    std::vector<OrderedBoundaryCone> ordered_right;
-    ordered_left.reserve(res.boundary_cones.size());
-    ordered_right.reserve(res.boundary_cones.size());
-
-    const double max_corridor_half_w = std::max(3.8, 0.95 * utils::siValue(nominal_width));
-
-    for (BoundaryCone& bc : res.boundary_cones) {
-        const Eigen::Vector2d p_c = utils::siValue(bc.position);
-        double best_dist_m = 1.0e30;
-        double best_station_s = 0.0;
-        double best_signed_lat = 0.0;
-        bool valid_proj = false;
-
-        for (size_t k = 0; k < n_raw_segs; ++k) {
-            if (bc.created_frame > 0 && bc.created_frame <= max_raw_wp_frame) {
-                const uint64_t seg_f = (raw_wp_frame[k] > 0)
-                    ? raw_wp_frame[k]
-                    : raw_wp_frame[(k + 1) % n_raw];
-                if (seg_f > 0) {
-                    const uint64_t d_create = (seg_f > bc.created_frame)
-                        ? (seg_f - bc.created_frame)
-                        : (bc.created_frame - seg_f);
-                    const bool closing_seam = res.is_closed_loop && (k + 1 == n_raw_segs) &&
-                        (bc.created_frame <= this->config_.max_cross_leg_frame_gap ||
-                         bc.created_frame + this->config_.max_cross_leg_frame_gap >= max_raw_wp_frame);
-                    if (d_create > this->config_.max_segment_projection_frame_gap && !closing_seam) {
-                        continue;
-                    }
-                }
-            }
-            const Eigen::Vector2d a = utils::siValue(raw_waypoints[k].position);
-            const Eigen::Vector2d b = utils::siValue(raw_waypoints[(k + 1) % n_raw].position);
-            const Eigen::Vector2d ab = b - a;
-            const double len = ab.norm();
-            if (len <= 1.0e-4) {
-                continue;
-            }
-            const double t = (p_c - a).dot(ab) / (len * len);
-            if (!res.is_closed_loop && k == 0 && t < -0.25) {
-                continue;
-            }
-            if (!res.is_closed_loop && k + 1 == n_raw_segs && t > 1.15) {
-                continue;
-            }
-            const double clamped_t = std::clamp(t, 0.0, 1.0);
-            const Eigen::Vector2d proj = a + clamped_t * ab;
-            const double dist = (p_c - proj).norm();
-            if (dist < best_dist_m) {
-                best_dist_m = dist;
-                Eigen::Vector2d tan_dir = ab / len;
-                if (t < 0.0 && (res.is_closed_loop || k > 0)) {
-                    const size_t prev_k = (k + n_raw_segs - 1) % n_raw_segs;
-                    const Eigen::Vector2d prev_ab =
-                        a - utils::siValue(raw_waypoints[prev_k].position);
-                    const double prev_len = prev_ab.norm();
-                    if (prev_len > 1.0e-4) {
-                        const Eigen::Vector2d avg_tan = tan_dir + (prev_ab / prev_len);
-                        if (avg_tan.norm() > 1.0e-4) {
-                            tan_dir = avg_tan.normalized();
-                        }
-                    }
-                    const double along = std::clamp((p_c - proj).dot(tan_dir), -0.45 * len, 0.45 * len);
-                    best_station_s = raw_cum_s[k] + along;
-                } else if (t > 1.0 && (res.is_closed_loop || k + 1 < n_raw_segs)) {
-                    const size_t next_k = (k + 1) % n_raw_segs;
-                    const Eigen::Vector2d next_ab =
-                        utils::siValue(raw_waypoints[(next_k + 1) % n_raw].position) - b;
-                    const double next_len = next_ab.norm();
-                    if (next_len > 1.0e-4) {
-                        const Eigen::Vector2d avg_tan = tan_dir + (next_ab / next_len);
-                        if (avg_tan.norm() > 1.0e-4) {
-                            tan_dir = avg_tan.normalized();
-                        }
-                    }
-                    const double along = std::clamp((p_c - proj).dot(tan_dir), -0.45 * len, 0.45 * len);
-                    best_station_s = raw_cum_s[k + 1] + along;
-                } else {
-                    best_station_s = raw_cum_s[k] + clamped_t * len;
-                }
-                const Eigen::Vector2d left_normal(-tan_dir.y(), tan_dir.x());
-                best_signed_lat = (p_c - proj).dot(left_normal);
-                valid_proj = true;
-            }
-        }
-
-        if (!valid_proj || best_dist_m > max_corridor_half_w || best_dist_m < 0.35) {
-            continue;
-        }
-
-        if (bc.assigned_side == BoundarySide::Unknown) {
-            bc.assigned_side = (best_signed_lat >= 0.0)
-                ? BoundarySide::Left
-                : BoundarySide::Right;
-            if (bc.assigned_side == BoundarySide::Left) {
-                bc.left_probability = std::max(bc.left_probability, 0.72);
-                bc.right_probability = 1.0 - bc.left_probability;
-            } else {
-                bc.right_probability = std::max(bc.right_probability, 0.72);
-                bc.left_probability = 1.0 - bc.right_probability;
-            }
-            bc.color_reclassified =
-                detail::does_raw_color_conflict_with_side(bc.raw_color, bc.assigned_side);
-        }
-
-        if (bc.assigned_side == BoundarySide::Left && best_signed_lat >= 0.15) {
-            ordered_left.push_back(OrderedBoundaryCone{
-                .station_s = best_station_s,
-                .cone = bc
-            });
-        } else if (bc.assigned_side == BoundarySide::Right && best_signed_lat <= -0.15) {
-            ordered_right.push_back(OrderedBoundaryCone{
-                .station_s = best_station_s,
-                .cone = bc
-            });
-        }
-    }
-
-    std::ranges::sort(ordered_left, [](const OrderedBoundaryCone& a, const OrderedBoundaryCone& b) {
-        return a.station_s < b.station_s;
-    });
-    std::ranges::sort(ordered_right, [](const OrderedBoundaryCone& a, const OrderedBoundaryCone& b) {
-        return a.station_s < b.station_s;
-    });
-
-    auto append_clean_rail = [](const std::vector<OrderedBoundaryCone>& ordered,
-                                std::vector<BoundaryCone>& out_rail) {
-        out_rail.reserve(ordered.size());
-        for (size_t i = 0; i < ordered.size(); ++i) {
-            const BoundaryCone& cand = ordered[i].cone;
-            if (cand.color_reclassified) {
-                bool near_consistent_cone = false;
-                for (size_t j = 0; j < ordered.size(); ++j) {
-                    if (i == j || ordered[j].cone.color_reclassified) {
-                        continue;
-                    }
-                    if (utils::siValue(utils::distance(cand.position, ordered[j].cone.position)) < 1.2) {
-                        near_consistent_cone = true;
-                        break;
-                    }
-                }
-                if (near_consistent_cone) {
-                    continue;
-                }
-            }
-            out_rail.push_back(cand);
-        }
-    };
-    append_clean_rail(ordered_left, res.left_boundary);
-    append_clean_rail(ordered_right, res.right_boundary);
-
-    size_t reclassified_count = 0;
-    for (const BoundaryCone& bc : res.boundary_cones) {
-        if (bc.color_reclassified) {
-            ++reclassified_count;
-        }
-    }
-    res.diagnostics.reclassified_cones_count = reclassified_count;
-    res.diagnostics.left_boundary_cones_count = res.left_boundary.size();
-    res.diagnostics.right_boundary_cones_count = res.right_boundary.size();
-
-    // 6. Relax staggered midpoints and fit nonperiodic (partial track) or periodic (closed track) cubic spline.
+    // 6. Relax staggered midpoints and fit nonperiodic (partial track) or periodic (closed track) centerline spline.
     res.selected_waypoints = detail::smooth_and_downsample_waypoints(
         std::move(raw_waypoints),
         res.is_closed_loop,
@@ -536,6 +341,44 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
             ? TrackReconstructionStatus::PartialTrack
             : TrackReconstructionStatus::InsufficientCones;
     }
+
+    // 7. Fit Frenet-coupled $C^2$ left/right boundary splines, reject Huber-IRLS rail outliers,
+    // and order accepted boundary cones by exact centerline arc length $s$.
+    if (res.spline.valid()) {
+        detail::BoundaryCorridorFitResult corridor_fit = detail::fit_boundary_corridor(
+            res.boundary_cones,
+            res.selected_waypoints,
+            res.spline,
+            nominal_width,
+            this->config_
+        );
+        res.boundary_corridor = std::move(corridor_fit.corridor);
+        res.left_boundary = std::move(corridor_fit.left_boundary);
+        res.right_boundary = std::move(corridor_fit.right_boundary);
+        res.outlier_cones = std::move(corridor_fit.outlier_cones);
+
+        if (res.boundary_corridor.samples.size() == res.spline.samples.size()) {
+            for (size_t i = 0; i < res.spline.samples.size(); ++i) {
+                const CorridorSamplePoint& csp = res.boundary_corridor.samples[i];
+                res.spline.samples[i].track_width =
+                    csp.left_half_width + csp.right_half_width;
+            }
+        }
+    }
+
+    size_t reclassified_count = 0;
+    for (const BoundaryCone& bc : res.boundary_cones) {
+        if (bc.color_reclassified) {
+            ++reclassified_count;
+        }
+    }
+    res.diagnostics.reclassified_cones_count = reclassified_count;
+    res.diagnostics.left_boundary_cones_count = res.left_boundary.size();
+    res.diagnostics.right_boundary_cones_count = res.right_boundary.size();
+    res.diagnostics.boundary_outliers_rejected = res.outlier_cones.size();
+    res.diagnostics.left_boundary_rms_residual = res.boundary_corridor.left_rms_residual;
+    res.diagnostics.right_boundary_rms_residual = res.boundary_corridor.right_rms_residual;
+    res.diagnostics.bridged_boundary_fraction = res.boundary_corridor.bridged_boundary_fraction;
 
     res.diagnostics.status = res.status;
     res.diagnostics.is_closed_loop = res.is_closed_loop;

@@ -566,17 +566,37 @@ SplineProjectionResult CubicSpline2d::project_point(
     double best_s_m = 0.0;
     bool found = false;
 
-    for (const SplineSamplePoint& sp : this->samples) {
-        const double sp_s_m = utils::siValue(sp.arc_length);
-        if (use_window &&
-            arc_length_delta_m(sp_s_m, hint_m, total_m, this->periodic) > window_m) {
-            continue;
+    const size_t n_samples = this->samples.size();
+    if (use_window && n_samples >= 2) {
+        const double ds_m = total_m / static_cast<double>(n_samples - 1);
+        const auto center_idx = static_cast<int64_t>(std::llround(hint_m / std::max(1.0e-4, ds_m)));
+        const auto half_span = static_cast<int64_t>(std::ceil(window_m / std::max(1.0e-4, ds_m))) + 1;
+        const auto n_i64 = static_cast<int64_t>(n_samples);
+        const auto wrap_count = static_cast<int64_t>(n_samples - 1);
+
+        for (int64_t offset = -half_span; offset <= half_span; ++offset) {
+            int64_t idx = center_idx + offset;
+            if (this->periodic) {
+                idx = ((idx % wrap_count) + wrap_count) % wrap_count;
+            } else if (idx < 0 || idx >= n_i64) {
+                continue;
+            }
+            const SplineSamplePoint& sp = this->samples[static_cast<size_t>(idx)];
+            const double d_sq = (p_m - utils::siValue(sp.position)).squaredNorm();
+            if (d_sq < best_dist_sq) {
+                best_dist_sq = d_sq;
+                best_s_m = utils::siValue(sp.arc_length);
+                found = true;
+            }
         }
-        const double d_sq = (p_m - utils::siValue(sp.position)).squaredNorm();
-        if (d_sq < best_dist_sq) {
-            best_dist_sq = d_sq;
-            best_s_m = sp_s_m;
-            found = true;
+    } else {
+        for (const SplineSamplePoint& sp : this->samples) {
+            const double d_sq = (p_m - utils::siValue(sp.position)).squaredNorm();
+            if (d_sq < best_dist_sq) {
+                best_dist_sq = d_sq;
+                best_s_m = utils::siValue(sp.arc_length);
+                found = true;
+            }
         }
     }
 
@@ -586,19 +606,20 @@ SplineProjectionResult CubicSpline2d::project_point(
 
     // 2. Local damped Newton-Raphson refinement minimizing $\frac{1}{2}\|\mathbf{S}(s) - \mathbf{p}\|^2$.
     double s_curr = best_s_m;
-    constexpr int32_t max_newton_iters = 5;
+    SplineSamplePoint curr_sp = this->evaluate_at_arc_length(utils::length(s_curr));
+    double curr_dist_sq = (utils::siValue(curr_sp.position) - p_m).squaredNorm();
+    constexpr int32_t max_newton_iters = 4;
     constexpr double max_step_m = 0.50;
     for (int32_t iter = 0; iter < max_newton_iters; ++iter) {
-        const SplineSamplePoint sp = this->evaluate_at_arc_length(utils::length(s_curr));
-        const Eigen::Vector2d s_pos = utils::siValue(sp.position);
-        const double psi = utils::siValue(sp.heading);
-        const double kappa = utils::siValue(sp.curvature);
+        const Eigen::Vector2d s_pos = utils::siValue(curr_sp.position);
+        const double psi = utils::siValue(curr_sp.heading);
+        const double kappa = utils::siValue(curr_sp.curvature);
         const Eigen::Vector2d tangent(std::cos(psi), std::sin(psi));
         const Eigen::Vector2d left_normal(-tangent.y(), tangent.x());
 
         const Eigen::Vector2d diff = s_pos - p_m;
         const double grad = diff.dot(tangent);
-        if (std::abs(grad) <= 1.0e-7) {
+        if (std::abs(grad) <= 1.0e-6) {
             break;
         }
         const double signed_lat = (p_m - s_pos).dot(left_normal);
@@ -610,24 +631,26 @@ SplineProjectionResult CubicSpline2d::project_point(
             arc_length_delta_m(s_next, hint_m, total_m, this->periodic) > window_m) {
             break;
         }
-        if ((utils::siValue(this->evaluate_at_arc_length(utils::length(s_next)).position) - p_m)
-                .squaredNorm() > diff.squaredNorm() + 1.0e-9) {
+        const SplineSamplePoint next_sp = this->evaluate_at_arc_length(utils::length(s_next));
+        const double next_dist_sq = (utils::siValue(next_sp.position) - p_m).squaredNorm();
+        if (next_dist_sq > curr_dist_sq + 1.0e-9) {
             break;
         }
         s_curr = s_next;
+        curr_sp = next_sp;
+        curr_dist_sq = next_dist_sq;
     }
 
-    const SplineSamplePoint final_sp = this->evaluate_at_arc_length(utils::length(s_curr));
-    const Eigen::Vector2d final_pos = utils::siValue(final_sp.position);
-    const double psi = utils::siValue(final_sp.heading);
+    const Eigen::Vector2d final_pos = utils::siValue(curr_sp.position);
+    const double psi = utils::siValue(curr_sp.heading);
     const Eigen::Vector2d left_normal(-std::sin(psi), std::cos(psi));
     const Eigen::Vector2d offset = p_m - final_pos;
 
     out.valid = true;
-    out.arc_length = final_sp.arc_length;
-    out.closest_point = final_sp.position;
-    out.heading = final_sp.heading;
-    out.curvature = final_sp.curvature;
+    out.arc_length = curr_sp.arc_length;
+    out.closest_point = curr_sp.position;
+    out.heading = curr_sp.heading;
+    out.curvature = curr_sp.curvature;
     out.signed_lateral_offset = utils::length(offset.dot(left_normal));
     out.distance = utils::length(offset.norm());
     return out;

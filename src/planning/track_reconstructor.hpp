@@ -12,6 +12,7 @@
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
+#include "planning/boundary_corridor.hpp"
 #include "planning/cubic_spline.hpp"
 #include "planning/delaunay.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -100,6 +101,9 @@ struct TrackReconstructorConfig {
     utils::Length min_local_extension_x{utils::length(0.30)};
     utils::Length local_cone_dedup_radius{utils::length(1.15)};
     uint32_t min_local_hits_for_extension{2};
+
+    // Frenet-coupled boundary spline and Huber-IRLS outlier rejection parameters.
+    BoundaryCorridorConfig boundary_corridor{};
 };
 
 // Mapped cone annotated with left/right boundary probabilities and final assigned boundary rail.
@@ -112,6 +116,9 @@ struct BoundaryCone {
     double right_probability{0.5};
     bool color_reclassified{false};
     bool is_local_extension{false};
+    bool is_boundary_outlier{false};
+    utils::Length spline_station_s{utils::length(0.0)};
+    utils::Length lateral_residual{utils::length(0.0)};
     uint64_t created_frame{0};
     uint64_t last_observed_frame{0};
 };
@@ -178,11 +185,15 @@ struct TrackReconstructionDiagnostics {
     size_t candidate_paths_count{0};
     size_t selected_waypoints_count{0};
     size_t bridged_missing_cone_gaps{0};
+    size_t boundary_outliers_rejected{0};
     bool is_closed_loop{false};
     utils::Length estimated_nominal_width{DEFAULT_NOMINAL_TRACK_WIDTH};
     utils::Length spline_arc_length{utils::length(0.0)};
     utils::Curvature max_abs_curvature{utils::curvature(0.0)};
     utils::Curvature rms_curvature{utils::curvature(0.0)};
+    utils::Length left_boundary_rms_residual{utils::length(0.0)};
+    utils::Length right_boundary_rms_residual{utils::length(0.0)};
+    double bridged_boundary_fraction{0.0};
     double best_candidate_score{0.0};
     double compute_ms{0.0};
 };
@@ -195,6 +206,7 @@ struct TrackReconstructionResult {
     std::vector<BoundaryCone> boundary_cones{};
     std::vector<BoundaryCone> left_boundary{};
     std::vector<BoundaryCone> right_boundary{};
+    std::vector<BoundaryCone> outlier_cones{};
 
     DelaunayMesh delaunay_mesh{};
     std::vector<CrossTrackEdge> cross_track_edges{};
@@ -203,11 +215,16 @@ struct TrackReconstructionResult {
     std::vector<CenterlineWaypoint> selected_waypoints{};
     std::vector<utils::Position2d> centerline_points{};
     CubicSpline2d spline{};
+    TrackBoundaryCorridor boundary_corridor{};
 
     TrackReconstructionDiagnostics diagnostics{};
 
     [[nodiscard]] constexpr bool has_valid_spline() const noexcept {
         return this->spline.valid();
+    }
+
+    [[nodiscard]] constexpr bool has_valid_boundary_corridor() const noexcept {
+        return this->boundary_corridor.valid();
     }
 };
 

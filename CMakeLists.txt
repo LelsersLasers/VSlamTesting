@@ -81,6 +81,7 @@ target_link_libraries(vslam_core PUBLIC
 # 4. Track reconstruction, Delaunay triangulation, and spline path planning.
 add_library(vslam_planning STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_classifier.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/centerline_search.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/cubic_spline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/delaunay.cpp"
