@@ -242,7 +242,259 @@ void finalize_spline_arc_length_and_samples(
     );
 }
 
+// Normalizes a query coordinate s into $[0, L]$ (clamped if nonperiodic, wrapped modulo $L$ if periodic).
+[[nodiscard]] double normalize_domain_s(
+    double s,
+    double domain_length,
+    bool periodic
+) noexcept {
+    if (domain_length <= MIN_KNOT_CHORD_M) {
+        return 0.0;
+    }
+    if (periodic) {
+        double wrapped = std::fmod(s, domain_length);
+        if (wrapped < 0.0) {
+            wrapped += domain_length;
+        }
+        return wrapped;
+    }
+    return std::clamp(s, 0.0, domain_length);
+}
+
+// Finds the 1D cubic segment and local parameter $\tau \in [0, h_k]$ containing query coordinate s.
+[[nodiscard]] std::pair<const CubicSpline1dSegment*, double> locate_1d_segment(
+    const CubicSpline1d& spline,
+    double s
+) noexcept {
+    if (!spline.valid()) {
+        return {nullptr, 0.0};
+    }
+    const double query = normalize_domain_s(s, spline.domain_length, spline.periodic);
+    auto it = std::ranges::upper_bound(
+        spline.segments,
+        query,
+        {},
+        &CubicSpline1dSegment::s0
+    );
+    if (it != spline.segments.begin()) {
+        --it;
+    }
+    const double tau = std::clamp(query - it->s0, 0.0, it->h);
+    return {&(*it), tau};
+}
+
+// Solves the $C^2$ cubic spline moment system for uniformly spaced scalar knot values (natural or periodic).
+[[nodiscard]] Eigen::VectorXd solve_uniform_1d_cubic_moments(
+    const Eigen::VectorXd& values,
+    double h,
+    bool periodic
+) {
+    const Eigen::Index n = values.size();
+    Eigen::VectorXd moments = Eigen::VectorXd::Zero(n);
+    if (h <= MIN_KNOT_CHORD_M) {
+        return moments;
+    }
+
+    if (periodic) {
+        if (n < 3) {
+            return moments;
+        }
+        Eigen::MatrixXd mat = Eigen::MatrixXd::Zero(n, n);
+        Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
+        for (Eigen::Index k = 0; k < n; ++k) {
+            const Eigen::Index prev_k = (k + n - 1) % n;
+            const Eigen::Index next_k = (k + 1) % n;
+            mat(k, k) += 4.0 * h;
+            mat(k, prev_k) += h;
+            mat(k, next_k) += h;
+            rhs(k) = (3.0 / h) * (values(next_k) - 2.0 * values(k) + values(prev_k));
+        }
+        return mat.ldlt().solve(rhs);
+    }
+
+    if (n < 3) {
+        return moments;
+    }
+    const Eigen::Index m = n - 2;
+    Eigen::MatrixXd mat = Eigen::MatrixXd::Zero(m, m);
+    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(m);
+    for (Eigen::Index i = 0; i < m; ++i) {
+        const Eigen::Index k = i + 1;
+        mat(i, i) = 4.0 * h;
+        if (i > 0) {
+            mat(i, i - 1) = h;
+        }
+        if (i + 1 < m) {
+            mat(i, i + 1) = h;
+        }
+        rhs(i) = (3.0 / h) * (values(k + 1) - 2.0 * values(k) + values(k - 1));
+    }
+    moments.segment(1, m) = mat.llt().solve(rhs);
+    return moments;
+}
+
+// Adds a scalar stencil row $\alpha (\mathbf{c}^\top \mathbf{w})^2$ into the normal matrix A.
+void add_second_diff_penalty(
+    Eigen::MatrixXd& normal_mat,
+    Eigen::Index idx_prev,
+    Eigen::Index idx_curr,
+    Eigen::Index idx_next,
+    double weight
+) noexcept {
+    const std::array<Eigen::Index, 3> idx = {idx_prev, idx_curr, idx_next};
+    const std::array<double, 3> coeff = {1.0, -2.0, 1.0};
+    for (size_t a = 0; a < 3; ++a) {
+        for (size_t b = 0; b < 3; ++b) {
+            normal_mat(idx[a], idx[b]) += weight * coeff[a] * coeff[b];
+        }
+    }
+}
+
+// Computes the shortest arc-length distance between s_a and s_b on $[0, L]$ (wrapping if periodic).
+[[nodiscard]] double arc_length_delta_m(
+    double s_a,
+    double s_b,
+    double total_len_m,
+    bool periodic
+) noexcept {
+    double diff = std::abs(s_a - s_b);
+    if (periodic && total_len_m > MIN_KNOT_CHORD_M) {
+        diff = std::min(diff, total_len_m - diff);
+    }
+    return diff;
+}
+
 } // namespace
+
+double CubicSpline1d::eval(double s) const noexcept {
+    const auto [seg, tau] = locate_1d_segment(*this, s);
+    return (seg != nullptr) ? seg->poly.eval(tau) : 0.0;
+}
+
+double CubicSpline1d::deriv1(double s) const noexcept {
+    const auto [seg, tau] = locate_1d_segment(*this, s);
+    return (seg != nullptr) ? seg->poly.deriv1(tau) : 0.0;
+}
+
+double CubicSpline1d::deriv2(double s) const noexcept {
+    const auto [seg, tau] = locate_1d_segment(*this, s);
+    return (seg != nullptr) ? seg->poly.deriv2(tau) : 0.0;
+}
+
+CubicSpline1d fit_smoothing_cubic_spline_1d(
+    double domain_length,
+    bool periodic,
+    std::span<const ScalarSample1d> observations,
+    const SmoothingSpline1dConfig& config
+) {
+    CubicSpline1d spline;
+    if (!std::isfinite(domain_length) || domain_length <= MIN_KNOT_CHORD_M) {
+        return spline;
+    }
+
+    const double spacing = std::max(0.25, config.knot_spacing);
+    const size_t min_k = std::max<size_t>(periodic ? 3 : 2, config.min_knots);
+    const size_t max_k = std::max(min_k, config.max_knots);
+    const size_t raw_intervals = static_cast<size_t>(std::llround(domain_length / spacing));
+    const size_t num_knots = std::clamp(
+        periodic ? raw_intervals : (raw_intervals + 1),
+        min_k,
+        max_k
+    );
+    const size_t num_segs = periodic ? num_knots : (num_knots - 1);
+    const double h = domain_length / static_cast<double>(num_segs);
+
+    const auto n = static_cast<Eigen::Index>(num_knots);
+    Eigen::MatrixXd normal_mat = Eigen::MatrixXd::Zero(n, n);
+    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
+
+    // 1. Weak nominal prior $\lambda_{\text{prior}} \int (w(s) - w_{\text{nom}})^2 ds$ keeps the system SPD across empty gaps.
+    const double prior_w = std::max(1.0e-5, config.prior_weight) * h;
+    for (Eigen::Index k = 0; k < n; ++k) {
+        const double end_scale = (!periodic && (k == 0 || k + 1 == n)) ? 0.5 : 1.0;
+        const double diag_w = prior_w * end_scale;
+        normal_mat(k, k) += diag_w;
+        rhs(k) += diag_w * config.nominal_value;
+    }
+
+    // 2. Second-derivative smoothness penalty $\lambda_{\text{smooth}} \int (w''(s))^2 ds \approx \frac{\lambda}{h^3} \sum (\Delta^2 w_k)^2$.
+    const double smooth_w = std::max(0.0, config.smoothness_weight) / (h * h * h);
+    if (smooth_w > 0.0) {
+        if (periodic) {
+            for (Eigen::Index k = 0; k < n; ++k) {
+                add_second_diff_penalty(
+                    normal_mat,
+                    (k + n - 1) % n,
+                    k,
+                    (k + 1) % n,
+                    smooth_w
+                );
+            }
+        } else {
+            for (Eigen::Index k = 1; k + 1 < n; ++k) {
+                add_second_diff_penalty(normal_mat, k - 1, k, k + 1, smooth_w);
+            }
+        }
+    }
+
+    // 3. Weighted piecewise-linear observation fidelity terms $\omega_i ((1-t)w_k + t w_{k+1} - y_i)^2$.
+    for (const ScalarSample1d& obs : observations) {
+        if (!std::isfinite(obs.s) || !std::isfinite(obs.value) ||
+            !std::isfinite(obs.weight) || obs.weight <= 0.0) {
+            continue;
+        }
+        const double s_norm = normalize_domain_s(obs.s, domain_length, periodic);
+        const double f_idx = s_norm / h;
+        const size_t seg_idx = std::min(
+            num_segs - 1,
+            static_cast<size_t>(std::floor(f_idx))
+        );
+        const double t = std::clamp(f_idx - static_cast<double>(seg_idx), 0.0, 1.0);
+        const double c0 = 1.0 - t;
+        const double c1 = t;
+
+        const auto i0 = static_cast<Eigen::Index>(seg_idx);
+        const auto i1 = static_cast<Eigen::Index>((seg_idx + 1) % num_knots);
+
+        normal_mat(i0, i0) += obs.weight * c0 * c0;
+        normal_mat(i0, i1) += obs.weight * c0 * c1;
+        normal_mat(i1, i0) += obs.weight * c1 * c0;
+        normal_mat(i1, i1) += obs.weight * c1 * c1;
+        rhs(i0) += obs.weight * c0 * obs.value;
+        rhs(i1) += obs.weight * c1 * obs.value;
+    }
+
+    Eigen::VectorXd knot_values = normal_mat.ldlt().solve(rhs);
+    if (!knot_values.allFinite()) {
+        knot_values = Eigen::VectorXd::Constant(n, config.nominal_value);
+    }
+    for (Eigen::Index k = 0; k < n; ++k) {
+        knot_values(k) = std::clamp(knot_values(k), config.min_value, config.max_value);
+    }
+
+    const Eigen::VectorXd moments = solve_uniform_1d_cubic_moments(knot_values, h, periodic);
+
+    spline.periodic = periodic;
+    spline.domain_length = domain_length;
+    spline.segments.reserve(num_segs);
+    for (size_t k = 0; k < num_segs; ++k) {
+        const auto i0 = static_cast<Eigen::Index>(k);
+        const auto i1 = static_cast<Eigen::Index>((k + 1) % num_knots);
+        spline.segments.push_back(CubicSpline1dSegment{
+            .s0 = static_cast<double>(k) * h,
+            .h = h,
+            .poly = build_cubic_poly_from_moments(
+                knot_values(i0),
+                knot_values(i1),
+                moments(i0),
+                moments(i1),
+                h
+            )
+        });
+    }
+
+    return spline;
+}
 
 SplineSamplePoint CubicSpline2d::evaluate_at_arc_length(
     utils::Length s
@@ -281,6 +533,104 @@ SplineSamplePoint CubicSpline2d::evaluate_at_arc_length(
     const double local_s_m = query_m - utils::siValue(seg.arc_s0);
     const double tau = find_tau_for_local_arc_length(seg, local_s_m);
     return evaluate_segment_at_tau(seg, tau, utils::length(query_m));
+}
+
+SplineProjectionResult CubicSpline2d::project_point(
+    const utils::Position2d& point,
+    std::optional<utils::Length> s_hint,
+    std::optional<utils::Length> max_hint_window
+) const noexcept {
+    SplineProjectionResult out;
+    if (!this->valid()) {
+        return out;
+    }
+
+    const Eigen::Vector2d p_m = utils::siValue(point);
+    if (!p_m.allFinite()) {
+        return out;
+    }
+
+    const double total_m = utils::siValue(this->total_arc_length);
+    if (total_m <= MIN_KNOT_CHORD_M) {
+        return out;
+    }
+
+    const bool use_window = s_hint.has_value() && max_hint_window.has_value();
+    const double hint_m = use_window
+        ? normalize_domain_s(utils::siValue(*s_hint), total_m, this->periodic)
+        : 0.0;
+    const double window_m = use_window ? std::max(0.5, utils::siValue(*max_hint_window)) : 0.0;
+
+    // 1. Coarse nearest-sample search on precomputed uniform arc-length samples.
+    double best_dist_sq = 1.0e30;
+    double best_s_m = 0.0;
+    bool found = false;
+
+    for (const SplineSamplePoint& sp : this->samples) {
+        const double sp_s_m = utils::siValue(sp.arc_length);
+        if (use_window &&
+            arc_length_delta_m(sp_s_m, hint_m, total_m, this->periodic) > window_m) {
+            continue;
+        }
+        const double d_sq = (p_m - utils::siValue(sp.position)).squaredNorm();
+        if (d_sq < best_dist_sq) {
+            best_dist_sq = d_sq;
+            best_s_m = sp_s_m;
+            found = true;
+        }
+    }
+
+    if (!found) {
+        return out;
+    }
+
+    // 2. Local damped Newton-Raphson refinement minimizing $\frac{1}{2}\|\mathbf{S}(s) - \mathbf{p}\|^2$.
+    double s_curr = best_s_m;
+    constexpr int32_t max_newton_iters = 5;
+    constexpr double max_step_m = 0.50;
+    for (int32_t iter = 0; iter < max_newton_iters; ++iter) {
+        const SplineSamplePoint sp = this->evaluate_at_arc_length(utils::length(s_curr));
+        const Eigen::Vector2d s_pos = utils::siValue(sp.position);
+        const double psi = utils::siValue(sp.heading);
+        const double kappa = utils::siValue(sp.curvature);
+        const Eigen::Vector2d tangent(std::cos(psi), std::sin(psi));
+        const Eigen::Vector2d left_normal(-tangent.y(), tangent.x());
+
+        const Eigen::Vector2d diff = s_pos - p_m;
+        const double grad = diff.dot(tangent);
+        if (std::abs(grad) <= 1.0e-7) {
+            break;
+        }
+        const double signed_lat = (p_m - s_pos).dot(left_normal);
+        const double hess = std::max(0.25, 1.0 - kappa * signed_lat);
+        const double step = std::clamp(-grad / hess, -max_step_m, max_step_m);
+
+        const double s_next = normalize_domain_s(s_curr + step, total_m, this->periodic);
+        if (use_window &&
+            arc_length_delta_m(s_next, hint_m, total_m, this->periodic) > window_m) {
+            break;
+        }
+        if ((utils::siValue(this->evaluate_at_arc_length(utils::length(s_next)).position) - p_m)
+                .squaredNorm() > diff.squaredNorm() + 1.0e-9) {
+            break;
+        }
+        s_curr = s_next;
+    }
+
+    const SplineSamplePoint final_sp = this->evaluate_at_arc_length(utils::length(s_curr));
+    const Eigen::Vector2d final_pos = utils::siValue(final_sp.position);
+    const double psi = utils::siValue(final_sp.heading);
+    const Eigen::Vector2d left_normal(-std::sin(psi), std::cos(psi));
+    const Eigen::Vector2d offset = p_m - final_pos;
+
+    out.valid = true;
+    out.arc_length = final_sp.arc_length;
+    out.closest_point = final_sp.position;
+    out.heading = final_sp.heading;
+    out.curvature = final_sp.curvature;
+    out.signed_lateral_offset = utils::length(offset.dot(left_normal));
+    out.distance = utils::length(offset.norm());
+    return out;
 }
 
 CubicSpline2d fit_nonperiodic_cubic_spline(
