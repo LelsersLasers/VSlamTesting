@@ -25,6 +25,7 @@ struct Track3dDisplayOptions {
     bool show_local_cones{true};
     bool show_ellipses{true};
     bool show_track{true};
+    bool spline_boundaries{true};
     bool show_labels{false};
 };
 

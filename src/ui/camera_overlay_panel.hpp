@@ -19,6 +19,7 @@ struct CameraOverlayOptions {
     bool show_local_cones{true};
     bool show_global_cones{true};
     bool show_track_edges{true};
+    bool spline_boundaries{true};
     bool show_spline{true};
 };
 

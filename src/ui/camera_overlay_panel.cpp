@@ -352,6 +352,8 @@ void draw_camera_overlay_panel(
         ImGui::SameLine(0.0f, 8.0f);
         ImGui::Checkbox("Edges", &options.show_track_edges);
         ImGui::SameLine(0.0f, 8.0f);
+        ImGui::Checkbox("Smooth", &options.spline_boundaries);
+        ImGui::SameLine(0.0f, 8.0f);
         ImGui::Checkbox("Spline", &options.show_spline);
         ImGui::Separator();
 
@@ -390,7 +392,9 @@ void draw_camera_overlay_panel(
                         slam_snapshot.track_reconstruction,
                         utils::length(0.0),
                         2.4f,
-                        true
+                        true,
+                        options.spline_boundaries,
+                        false
                     );
                 }
                 if (options.show_spline) {

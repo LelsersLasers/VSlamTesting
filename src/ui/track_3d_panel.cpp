@@ -415,8 +415,17 @@ void draw_3d_reconstructed_track(
         }
     }
 
-    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary polylines.
-    draw_track_boundaries_3d(draw_list, viewport, recon);
+    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary splines (or raw cone chords).
+    draw_track_boundaries_3d(
+        draw_list,
+        viewport,
+        recon,
+        utils::length(0.015),
+        2.4f,
+        false,
+        options.spline_boundaries,
+        false
+    );
 
     // 3. Discrete centerline polyline on $Z_w = 0.018\text{ m}$.
     if (recon.centerline_points.size() >= 2) {
@@ -918,6 +927,8 @@ void draw_track_3d_panel(
         ImGui::Checkbox("Ellipses", &options.show_ellipses);
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::Checkbox("Track", &options.show_track);
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::Checkbox("SplineEdges", &options.spline_boundaries);
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::Checkbox("IDs", &options.show_labels);
         ImGui::Separator();

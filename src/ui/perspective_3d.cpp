@@ -393,20 +393,26 @@ void draw_track_boundaries_3d(
     const planning::TrackReconstructionResult& recon,
     utils::Length z_offset,
     float width_px,
-    bool draw_dark_outline
+    bool draw_dark_outline,
+    bool use_spline_boundaries,
+    bool show_raw_cone_chords
 ) {
     constexpr utils::Length max_rail_segment_length = utils::length(11.0);
+    const bool render_splines = use_spline_boundaries && recon.has_valid_boundary_corridor();
 
-    auto draw_rail = [&](const std::vector<planning::BoundaryCone>& boundary,
-                         perception::RgbColor rgb) {
+    auto draw_raw_rail = [&](const std::vector<planning::BoundaryCone>& boundary,
+                             perception::RgbColor rgb,
+                             uint8_t alpha,
+                             float stroke_w,
+                             bool outline) {
         if (boundary.size() < 2) {
             return;
         }
         const GroundSegmentStyle style{
             .rgb = rgb,
-            .base_alpha = 225,
-            .width_px = width_px,
-            .draw_dark_outline = draw_dark_outline
+            .base_alpha = alpha,
+            .width_px = stroke_w,
+            .draw_dark_outline = outline
         };
 
         for (size_t i = 1; i < boundary.size(); ++i) {
@@ -438,14 +444,83 @@ void draw_track_boundaries_3d(
         }
     };
 
-    draw_rail(
-        recon.left_boundary,
-        perception::cone_color_to_rgb(perception::ConeColor::Blue)
-    );
-    draw_rail(
-        recon.right_boundary,
-        perception::cone_color_to_rgb(perception::ConeColor::Yellow)
-    );
+    const perception::RgbColor blue_rgb = perception::cone_color_to_rgb(perception::ConeColor::Blue);
+    const perception::RgbColor yellow_rgb = perception::cone_color_to_rgb(perception::ConeColor::Yellow);
+
+    // Optional faint raw cone-to-cone chords underneath the smooth spline rails for visual A/B evaluation.
+    if (!render_splines || show_raw_cone_chords) {
+        const uint8_t chord_alpha = render_splines ? 90 : 225;
+        const float chord_w = render_splines ? std::max(1.0f, width_px * 0.55f) : width_px;
+        const bool chord_outline = !render_splines && draw_dark_outline;
+        draw_raw_rail(recon.left_boundary, blue_rgb, chord_alpha, chord_w, chord_outline);
+        draw_raw_rail(recon.right_boundary, yellow_rgb, chord_alpha, chord_w, chord_outline);
+    }
+
+    if (!render_splines) {
+        return;
+    }
+
+    const std::vector<planning::CorridorSamplePoint>& samples = recon.boundary_corridor.samples;
+    if (samples.size() < 2) {
+        return;
+    }
+
+    const GroundSegmentStyle left_solid{
+        .rgb = blue_rgb,
+        .base_alpha = 230,
+        .width_px = width_px,
+        .draw_dark_outline = draw_dark_outline
+    };
+    const GroundSegmentStyle left_bridged{
+        .rgb = blue_rgb,
+        .base_alpha = 145,
+        .width_px = std::max(1.4f, width_px * 0.80f),
+        .draw_dark_outline = draw_dark_outline,
+        .outline_alpha = 90
+    };
+    const GroundSegmentStyle right_solid{
+        .rgb = yellow_rgb,
+        .base_alpha = 230,
+        .width_px = width_px,
+        .draw_dark_outline = draw_dark_outline
+    };
+    const GroundSegmentStyle right_bridged{
+        .rgb = yellow_rgb,
+        .base_alpha = 145,
+        .width_px = std::max(1.4f, width_px * 0.80f),
+        .draw_dark_outline = draw_dark_outline,
+        .outline_alpha = 90
+    };
+
+    for (size_t i = 1; i < samples.size(); ++i) {
+        const planning::CorridorSamplePoint& prev = samples[i - 1];
+        const planning::CorridorSamplePoint& curr = samples[i];
+        const bool dash_on = ((i / 2) % 2) == 0;
+
+        const bool l_bridged = prev.left_gap_bridged || curr.left_gap_bridged;
+        if (!l_bridged || dash_on) {
+            draw_world_ground_segment(
+                draw_list,
+                viewport,
+                prev.left_position,
+                curr.left_position,
+                z_offset,
+                l_bridged ? left_bridged : left_solid
+            );
+        }
+
+        const bool r_bridged = prev.right_gap_bridged || curr.right_gap_bridged;
+        if (!r_bridged || dash_on) {
+            draw_world_ground_segment(
+                draw_list,
+                viewport,
+                prev.right_position,
+                curr.right_position,
+                z_offset,
+                r_bridged ? right_bridged : right_solid
+            );
+        }
+    }
 }
 
 void draw_track_spline_3d(

@@ -190,14 +190,17 @@ void draw_world_ground_segment(
     const GroundSegmentStyle& style
 );
 
-// Renders ordered Left (Blue) and Right (Yellow) reconstructed track boundaries on the 3D ground plane.
+// Renders ordered Left (Blue) and Right (Yellow) reconstructed track boundaries on the 3D ground plane,
+// using smooth $C^2$ corridor splines when available (with optional raw point-to-point chord overlay).
 void draw_track_boundaries_3d(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
     const planning::TrackReconstructionResult& recon,
     utils::Length z_offset = utils::length(0.015),
     float width_px = 2.4f,
-    bool draw_dark_outline = false
+    bool draw_dark_outline = false,
+    bool use_spline_boundaries = true,
+    bool show_raw_cone_chords = false
 );
 
 // Renders the fitted smooth centerline cubic spline and 3D directional heading chevrons on the ground plane.

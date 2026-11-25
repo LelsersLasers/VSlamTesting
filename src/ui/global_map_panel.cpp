@@ -595,14 +595,34 @@ void draw_landmark_status_legend(
     draw_list->AddText(ImVec2(text_x, y_sp - 7.0f), sp_col, sp_str.c_str());
 }
 
-// Draws reconstructed left/right track boundaries, cross-track gates, discrete centerline, and fitted cubic spline.
+// Draws reconstructed left/right track boundaries (smooth $C^2$ corridor splines or raw cone chords),
+// drivable corridor ribbon, outlier cone markers, cross-track gates, discrete centerline, and fitted cubic spline.
 void draw_reconstructed_track_and_spline(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const planning::TrackReconstructionResult& recon
+    const planning::TrackReconstructionResult& recon,
+    bool use_spline_boundaries,
+    bool show_raw_chords
 ) {
     if (!recon.has_valid_spline()) {
         return;
+    }
+
+    const bool render_splines = use_spline_boundaries && recon.has_valid_boundary_corridor();
+
+    // 0. Subtle translucent drivable corridor fill between left and right boundary splines.
+    if (render_splines && recon.boundary_corridor.samples.size() >= 2) {
+        const ImU32 corridor_fill = IM_COL32(75, 165, 210, 18);
+        const std::vector<planning::CorridorSamplePoint>& cs = recon.boundary_corridor.samples;
+        for (size_t i = 1; i < cs.size(); ++i) {
+            draw_list->AddQuadFilled(
+                viewport.to_screen(cs[i - 1].left_position),
+                viewport.to_screen(cs[i].left_position),
+                viewport.to_screen(cs[i].right_position),
+                viewport.to_screen(cs[i - 1].right_position),
+                corridor_fill
+            );
+        }
     }
 
     // 1. Subtle cross-track gate rungs connecting matched Left and Right boundary cones.
@@ -618,9 +638,10 @@ void draw_reconstructed_track_and_spline(
         }
     }
 
-    // 2. Ordered Left (Blue) and Right (Yellow) track boundary polylines.
+    // 2. Ordered Left (Blue) and Right (Yellow) track boundary polylines (primary when splines off, faint when A/B overlaid).
     auto draw_boundary_polyline = [&](const std::vector<planning::BoundaryCone>& boundary,
-                                      ImU32 line_col) {
+                                      ImU32 line_col,
+                                      float width_px) {
         if (boundary.size() < 2) {
             return;
         }
@@ -634,7 +655,7 @@ void draw_reconstructed_track_and_spline(
                 viewport.to_screen(boundary[i - 1].position),
                 viewport.to_screen(boundary[i].position),
                 line_col,
-                2.0f
+                width_px
             );
         }
         if (recon.is_closed_loop &&
@@ -645,19 +666,67 @@ void draw_reconstructed_track_and_spline(
                 viewport.to_screen(boundary.back().position),
                 viewport.to_screen(boundary.front().position),
                 line_col,
-                2.0f
+                width_px
             );
         }
     };
 
-    draw_boundary_polyline(
-        recon.left_boundary,
-        cone_color_to_imgui(perception::ConeColor::Blue, 185)
-    );
-    draw_boundary_polyline(
-        recon.right_boundary,
-        cone_color_to_imgui(perception::ConeColor::Yellow, 185)
-    );
+    if (!render_splines || show_raw_chords) {
+        const uint8_t alpha = render_splines ? 80 : 185;
+        const float width_px = render_splines ? 1.1f : 2.0f;
+        draw_boundary_polyline(
+            recon.left_boundary,
+            cone_color_to_imgui(perception::ConeColor::Blue, alpha),
+            width_px
+        );
+        draw_boundary_polyline(
+            recon.right_boundary,
+            cone_color_to_imgui(perception::ConeColor::Yellow, alpha),
+            width_px
+        );
+    }
+
+    // 2b. Smooth $C^2$ left/right boundary splines (dashed + softer alpha across bridged missing-cone gaps).
+    if (render_splines && recon.boundary_corridor.samples.size() >= 2) {
+        const std::vector<planning::CorridorSamplePoint>& cs = recon.boundary_corridor.samples;
+        const ImU32 left_solid = cone_color_to_imgui(perception::ConeColor::Blue, 215);
+        const ImU32 left_bridged = cone_color_to_imgui(perception::ConeColor::Blue, 130);
+        const ImU32 right_solid = cone_color_to_imgui(perception::ConeColor::Yellow, 215);
+        const ImU32 right_bridged = cone_color_to_imgui(perception::ConeColor::Yellow, 130);
+
+        for (size_t i = 1; i < cs.size(); ++i) {
+            const bool dash_on = ((i / 2) % 2) == 0;
+            const bool l_gap = cs[i - 1].left_gap_bridged || cs[i].left_gap_bridged;
+            if (!l_gap || dash_on) {
+                draw_list->AddLine(
+                    viewport.to_screen(cs[i - 1].left_position),
+                    viewport.to_screen(cs[i].left_position),
+                    l_gap ? left_bridged : left_solid,
+                    l_gap ? 1.6f : 2.2f
+                );
+            }
+            const bool r_gap = cs[i - 1].right_gap_bridged || cs[i].right_gap_bridged;
+            if (!r_gap || dash_on) {
+                draw_list->AddLine(
+                    viewport.to_screen(cs[i - 1].right_position),
+                    viewport.to_screen(cs[i].right_position),
+                    r_gap ? right_bridged : right_solid,
+                    r_gap ? 1.6f : 2.2f
+                );
+            }
+        }
+    }
+
+    // 2c. Highlight cones rejected as boundary spline outliers with a subtle amber ring.
+    for (const planning::BoundaryCone& outlier : recon.outlier_cones) {
+        draw_list->AddCircle(
+            viewport.to_screen(outlier.position),
+            8.0f,
+            IM_COL32(255, 135, 55, 200),
+            16,
+            1.6f
+        );
+    }
 
     // 3. Discrete centerline polyline and gate midpoint nodes.
     if (recon.centerline_points.size() >= 2) {
@@ -1048,7 +1117,7 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
     const planning::TrackReconstructionDiagnostics& tdiag =
         snapshot.track_reconstruction.diagnostics;
     ImGui::Text(
-        "Loop Closure: %s (%zu inliers, %zu verified) | Correction: %.2fm / %.1f deg | Lap: %s | Track: %s (%zuL/%zuR, L=%.1fm, w=%.1fm, |k|<=%.2f/m)",
+        "Loop Closure: %s (%zu inliers, %zu verified) | Correction: %.2fm / %.1f deg | Lap: %s | Track: %s (%zuL/%zuR, %zu out, L=%.1fm, w=%.1fm, rail_rms=%.2f/%.2fm, |k|<=%.2f/m)",
         loop_closure::loop_closure_status_to_label(snapshot.loop_closure.status),
         lcdiag.active_inter_pass_matches,
         lcdiag.total_closures_verified,
@@ -1058,8 +1127,11 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         planning::track_reconstruction_status_to_label(tdiag.status),
         tdiag.left_boundary_cones_count,
         tdiag.right_boundary_cones_count,
+        tdiag.boundary_outliers_rejected,
         utils::siValue(tdiag.spline_arc_length),
         utils::siValue(tdiag.estimated_nominal_width),
+        utils::siValue(tdiag.left_boundary_rms_residual),
+        utils::siValue(tdiag.right_boundary_rms_residual),
         utils::siValue(tdiag.max_abs_curvature)
     );
 }
@@ -1072,6 +1144,9 @@ void draw_global_map_panel(
     const SlamSnapshot& slam_snapshot,
     ImVec2 panel_size
 ) {
+    static bool use_spline_boundaries = true;
+    static bool show_raw_chords = false;
+
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         const estimator::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
         ImGui::Text(
@@ -1087,6 +1162,10 @@ void draw_global_map_panel(
             sdiag.final_cost,
             slam::optimization_status_to_label(sdiag.status)
         );
+        ImGui::SameLine(0.0f, 12.0f);
+        ImGui::Checkbox("SplineEdges", &use_spline_boundaries);
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::Checkbox("RawChords", &show_raw_chords);
         ImGui::Separator();
 
         const float footer_height = 3.0f * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
@@ -1129,7 +1208,9 @@ void draw_global_map_panel(
             draw_reconstructed_track_and_spline(
                 draw_list,
                 tf.viewport,
-                slam_snapshot.track_reconstruction
+                slam_snapshot.track_reconstruction,
+                use_spline_boundaries,
+                show_raw_chords
             );
             draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
             draw_loop_closure_candidates_and_correspondences(
