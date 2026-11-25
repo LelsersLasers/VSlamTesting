@@ -919,18 +919,12 @@ void draw_track_3d_panel(
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
-        ImGui::SameLine(0.0f, 16.0f);
-        ImGui::Checkbox("Global", &options.show_global_cones);
-        ImGui::SameLine(0.0f, 10.0f);
-        ImGui::Checkbox("Local", &options.show_local_cones);
-        ImGui::SameLine(0.0f, 10.0f);
-        ImGui::Checkbox("Ellipses", &options.show_ellipses);
-        ImGui::SameLine(0.0f, 10.0f);
-        ImGui::Checkbox("Track", &options.show_track);
-        ImGui::SameLine(0.0f, 10.0f);
-        ImGui::Checkbox("SplineEdges", &options.spline_boundaries);
-        ImGui::SameLine(0.0f, 10.0f);
-        ImGui::Checkbox("IDs", &options.show_labels);
+        draw_wrapping_checkbox("Global", &options.show_global_cones, 14.0f);
+        draw_wrapping_checkbox("Local", &options.show_local_cones, 10.0f);
+        draw_wrapping_checkbox("Ellipses", &options.show_ellipses, 10.0f);
+        draw_wrapping_checkbox("Track", &options.show_track, 10.0f);
+        draw_wrapping_checkbox("SplineEdges", &options.spline_boundaries, 10.0f);
+        draw_wrapping_checkbox("IDs", &options.show_labels, 10.0f);
         ImGui::Separator();
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();

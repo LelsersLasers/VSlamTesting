@@ -160,4 +160,20 @@ void draw_vehicle_marker(
     );
 }
 
+bool draw_wrapping_checkbox(
+    const char* label,
+    bool* value,
+    float spacing
+) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float checkbox_w =
+        ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
+    const float next_right_x = ImGui::GetItemRectMax().x + spacing + checkbox_w;
+    const float panel_right_x = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (next_right_x <= panel_right_x) {
+        ImGui::SameLine(0.0f, spacing);
+    }
+    return ImGui::Checkbox(label, value);
+}
+
 } // namespace ui

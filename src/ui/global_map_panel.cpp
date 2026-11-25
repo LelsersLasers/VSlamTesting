@@ -1031,8 +1031,17 @@ void draw_speed_legend(
     return ImVec4(0.75f, 0.75f, 0.75f, 1.0f);
 }
 
-// Renders the bottom telemetry strip showing speed, yaw rate, pose, uncertainty, scale observability, and data age.
-void draw_telemetry_footer(const SlamSnapshot& snapshot) {
+// Pre-formatted telemetry lines for the bottom footer of the global map panel, allowing exact wrapped height calculation.
+struct TelemetryFooterLines {
+    ImVec4 state_color{0.75f, 0.75f, 0.75f, 1.0f};
+    std::string state_line{};
+    std::string pose_line{};
+    std::string closure_line{};
+    std::string track_line{};
+};
+
+// Formats all global map telemetry footer lines once per frame.
+[[nodiscard]] TelemetryFooterLines format_telemetry_footer_lines(const SlamSnapshot& snapshot) {
     const odometry::OdometryResult& odom = snapshot.odometry;
     const odometry::RegistrationResult& reg = odom.latest_registration;
 
@@ -1040,7 +1049,6 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         (odom.scale_observability == odometry::ScaleObservability::Approximate);
     const char* approx_prefix = is_approx_scale ? "~" : "";
 
-    // Format speed string respecting ScaleObservability and EstimatorState.
     std::string speed_str;
     if (!odom.smoothed_speed.has_value() ||
         odom.scale_observability == odometry::ScaleObservability::Unavailable) {
@@ -1055,7 +1063,6 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         );
     }
 
-    // Format yaw rate string.
     std::string yaw_rate_str;
     if (!odom.smoothed_yaw_rate.has_value()) {
         yaw_rate_str = "N/A (Unobservable)";
@@ -1068,7 +1075,6 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         );
     }
 
-    // Format world pose and 1-sigma marginal uncertainties.
     const double pose_x_m = utils::siValue(odom.current_pose.x());
     const double pose_y_m = utils::siValue(odom.current_pose.y());
     const double pose_yaw_deg = utils::degValue(odom.current_pose.yaw);
@@ -1076,33 +1082,6 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
     const double sig_y_m = std::sqrt(std::max(0.0, odom.current_pose_covariance(1, 1)));
     const double sig_yaw_deg = utils::degValue(
         utils::angle(std::sqrt(std::max(0.0, odom.current_pose_covariance(2, 2))))
-    );
-
-    ImGui::TextColored(
-        estimator_state_color(odom.estimator_state),
-        "State: %s (%s)",
-        odometry::estimator_state_to_label(odom.estimator_state),
-        odometry::registration_status_to_label(reg.status)
-    );
-    ImGui::SameLine(0.0f, 14.0f);
-    ImGui::Text("Speed: %s", speed_str.c_str());
-    ImGui::SameLine(0.0f, 14.0f);
-    ImGui::Text("Yaw Rate: %s", yaw_rate_str.c_str());
-
-    ImGui::Text(
-        "Pose: (%s%.1fm, %s%.1fm, %+.1f deg) +/- (%.2fm, %.2fm, %.1f deg) | Inliers: %zu/%zu (RMS %.2fm) | Odo/Map/SLAM: %.2f ms",
-        approx_prefix,
-        pose_x_m,
-        approx_prefix,
-        pose_y_m,
-        pose_yaw_deg,
-        sig_x_m,
-        sig_y_m,
-        sig_yaw_deg,
-        reg.inlier_count,
-        reg.candidate_count,
-        utils::siValue(reg.rms_residual),
-        snapshot.compute_ms
     );
 
     const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
@@ -1116,14 +1095,42 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         : std::format("In Progress ({:.1f}m)", utils::siValue(lcdiag.current_lap_distance));
     const planning::TrackReconstructionDiagnostics& tdiag =
         snapshot.track_reconstruction.diagnostics;
-    ImGui::Text(
-        "Loop Closure: %s (%zu inliers, %zu verified) | Correction: %.2fm / %.1f deg | Lap: %s | Track: %s (%zuL/%zuR, %zu out, L=%.1fm, w=%.1fm, rail_rms=%.2f/%.2fm, |k|<=%.2f/m)",
+
+    TelemetryFooterLines lines;
+    lines.state_color = estimator_state_color(odom.estimator_state);
+    lines.state_line = std::format(
+        "State: {} ({}) | Speed: {} | Yaw Rate: {}",
+        odometry::estimator_state_to_label(odom.estimator_state),
+        odometry::registration_status_to_label(reg.status),
+        speed_str,
+        yaw_rate_str
+    );
+    lines.pose_line = std::format(
+        "Pose: ({}{:.1f}m, {}{:.1f}m, {:+.1f} deg) +/- ({:.2f}m, {:.2f}m, {:.1f} deg) | Inliers: {}/{} (RMS {:.2f}m) | Odo/Map/SLAM: {:.2f} ms",
+        approx_prefix,
+        pose_x_m,
+        approx_prefix,
+        pose_y_m,
+        pose_yaw_deg,
+        sig_x_m,
+        sig_y_m,
+        sig_yaw_deg,
+        reg.inlier_count,
+        reg.candidate_count,
+        utils::siValue(reg.rms_residual),
+        snapshot.compute_ms
+    );
+    lines.closure_line = std::format(
+        "Loop Closure: {} ({} inliers, {} verified) | Correction: {:.2f}m / {:.1f} deg | Lap: {}",
         loop_closure::loop_closure_status_to_label(snapshot.loop_closure.status),
         lcdiag.active_inter_pass_matches,
         lcdiag.total_closures_verified,
         utils::siValue(corr.pose_translation_correction),
         utils::degValue(corr.pose_yaw_correction),
-        lap_label.c_str(),
+        lap_label
+    );
+    lines.track_line = std::format(
+        "Track: {} ({}L/{}R, {} out) | L={:.1f}m, w={:.1f}m | Rail RMS: {:.2f}/{:.2f}m | |k|<={:.2f}/m",
         planning::track_reconstruction_status_to_label(tdiag.status),
         tdiag.left_boundary_cones_count,
         tdiag.right_boundary_cones_count,
@@ -1134,6 +1141,33 @@ void draw_telemetry_footer(const SlamSnapshot& snapshot) {
         utils::siValue(tdiag.right_boundary_rms_residual),
         utils::siValue(tdiag.max_abs_curvature)
     );
+    return lines;
+}
+
+// Computes exact wrapped vertical height of the telemetry footer for the given panel content width.
+[[nodiscard]] float compute_telemetry_footer_height(
+    const TelemetryFooterLines& lines,
+    float wrap_width
+) noexcept {
+    const float w = std::max(80.0f, wrap_width);
+    const float item_sp = ImGui::GetStyle().ItemSpacing.y;
+    const float h1 = ImGui::CalcTextSize(lines.state_line.c_str(), nullptr, false, w).y;
+    const float h2 = ImGui::CalcTextSize(lines.pose_line.c_str(), nullptr, false, w).y;
+    const float h3 = ImGui::CalcTextSize(lines.closure_line.c_str(), nullptr, false, w).y;
+    const float h4 = ImGui::CalcTextSize(lines.track_line.c_str(), nullptr, false, w).y;
+    return h1 + h2 + h3 + h4 + 4.0f * item_sp + 6.0f;
+}
+
+// Renders the wrapped bottom telemetry strip without horizontal clipping.
+void draw_telemetry_footer(const TelemetryFooterLines& lines) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, lines.state_color);
+    ImGui::TextUnformatted(lines.state_line.c_str());
+    ImGui::PopStyleColor();
+    ImGui::TextUnformatted(lines.pose_line.c_str());
+    ImGui::TextUnformatted(lines.closure_line.c_str());
+    ImGui::TextUnformatted(lines.track_line.c_str());
+    ImGui::PopTextWrapPos();
 }
 
 } // namespace
@@ -1149,9 +1183,16 @@ void draw_global_map_panel(
 
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         const estimator::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;
-        ImGui::Text(
-            "%s (%zu poses, %zuC/%zuT/%zuR | %zu+%zu factors, cost %.1f->%.1f, %s)",
-            title,
+
+        // Row 1: Panel title + wrapping boundary mode toggles so checkboxes never clip off-screen.
+        ImGui::TextUnformatted(title);
+        draw_wrapping_checkbox("SplineEdges", &use_spline_boundaries, 12.0f);
+        draw_wrapping_checkbox("RawChords", &show_raw_chords, 8.0f);
+
+        // Row 2: Compact wrapped SLAM graph telemetry subtitle.
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.78f, 0.86f, 1.0f));
+        ImGui::TextWrapped(
+            "Graph: %zu poses, %zuC/%zuT/%zuR | %zu+%zu factors, cost %.1f->%.1f (%s)",
             slam_snapshot.optimized_trajectory.size(),
             slam_snapshot.map_diagnostics.confirmed_landmarks,
             slam_snapshot.map_diagnostics.tentative_landmarks,
@@ -1162,14 +1203,12 @@ void draw_global_map_panel(
             sdiag.final_cost,
             slam::optimization_status_to_label(sdiag.status)
         );
-        ImGui::SameLine(0.0f, 12.0f);
-        ImGui::Checkbox("SplineEdges", &use_spline_boundaries);
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::Checkbox("RawChords", &show_raw_chords);
+        ImGui::PopStyleColor();
         ImGui::Separator();
 
-        const float footer_height = 3.0f * ImGui::GetTextLineHeightWithSpacing() + 6.0f;
         const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const TelemetryFooterLines footer_lines = format_telemetry_footer_lines(slam_snapshot);
+        const float footer_height = compute_telemetry_footer_height(footer_lines, avail.x);
         const ImVec2 map_size(
             avail.x,
             std::max(10.0f, avail.y - footer_height)
@@ -1243,7 +1282,7 @@ void draw_global_map_panel(
         }
 
         ImGui::Separator();
-        draw_telemetry_footer(slam_snapshot);
+        draw_telemetry_footer(footer_lines);
     }
     ImGui::EndChild();
 }

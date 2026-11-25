@@ -66,4 +66,11 @@ void draw_vehicle_marker(
     const geometry::Pose2d& pose = geometry::Pose2d::identity()
 );
 
+// Places an ImGui::Checkbox on the current line if it fits inside the panel width, otherwise wraps to a new line.
+bool draw_wrapping_checkbox(
+    const char* label,
+    bool* value,
+    float spacing = 8.0f
+);
+
 } // namespace ui

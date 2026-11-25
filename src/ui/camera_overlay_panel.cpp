@@ -345,16 +345,11 @@ void draw_camera_overlay_panel(
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
-        ImGui::SameLine(0.0f, 12.0f);
-        ImGui::Checkbox("Local", &options.show_local_cones);
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::Checkbox("Global", &options.show_global_cones);
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::Checkbox("Edges", &options.show_track_edges);
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::Checkbox("Smooth", &options.spline_boundaries);
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::Checkbox("Spline", &options.show_spline);
+        draw_wrapping_checkbox("Local", &options.show_local_cones, 12.0f);
+        draw_wrapping_checkbox("Global", &options.show_global_cones, 8.0f);
+        draw_wrapping_checkbox("Edges", &options.show_track_edges, 8.0f);
+        draw_wrapping_checkbox("Smooth", &options.spline_boundaries, 8.0f);
+        draw_wrapping_checkbox("Spline", &options.show_spline, 8.0f);
         ImGui::Separator();
 
         if (tex.width > 0 && tex.height > 0) {
