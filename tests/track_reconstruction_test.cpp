@@ -494,7 +494,7 @@ void test_real_video_full_lap_track_reconstruction() {
     EXPECT_TRUE(post_lap_recon.spline.max_abs_curvature < utils::curvature(0.6));
     EXPECT_TRUE(max_recon_ms < 5.0);
 
-    // Check periodic seam continuity on the real video closed spline.
+    // Check periodic seam continuity on the real video closed spline and boundary corridor.
     const planning::SplineSamplePoint& s0 = post_lap_recon.spline.samples.front();
     const planning::SplineSamplePoint& sL = post_lap_recon.spline.samples.back();
     EXPECT_TRUE(utils::siValue(utils::distance(s0.position, sL.position)) < 1.0e-5);
@@ -502,6 +502,19 @@ void test_real_video_full_lap_track_reconstruction() {
         utils::siValue(geometry::wrap_angle(s0.heading - sL.heading)),
         0.0,
         1.0e-5
+    );
+    EXPECT_TRUE(post_lap_recon.has_valid_boundary_corridor());
+    EXPECT_TRUE(post_lap_recon.boundary_corridor.periodic);
+    const planning::CorridorSamplePoint& b0 = post_lap_recon.boundary_corridor.samples.front();
+    const planning::CorridorSamplePoint& bL = post_lap_recon.boundary_corridor.samples.back();
+    EXPECT_TRUE(utils::siValue(utils::distance(b0.left_position, bL.left_position)) < 1.0e-4);
+    EXPECT_TRUE(utils::siValue(utils::distance(b0.right_position, bL.right_position)) < 1.0e-4);
+    std::println(
+        "[Video Boundary Corridor] rail_rms L/R={:.3f}/{:.3f}m | outliers={} | bridged={:.1f}%",
+        utils::siValue(post_lap_recon.diagnostics.left_boundary_rms_residual),
+        utils::siValue(post_lap_recon.diagnostics.right_boundary_rms_residual),
+        post_lap_recon.diagnostics.boundary_outliers_rejected,
+        100.0 * post_lap_recon.diagnostics.bridged_boundary_fraction
     );
 }
 
@@ -783,6 +796,284 @@ void test_local_cone_bootstrap_and_forward_extension() {
     EXPECT_TRUE(closed_ignored.diagnostics.local_extension_cones_count == 0);
 }
 
+// 9. Verifies 1D penalized smoothing cubic splines (nonperiodic & periodic C2 seam continuity and gap fallback).
+void test_smoothing_spline_1d_and_periodic_continuity() {
+    constexpr double domain_len = 60.0;
+    std::vector<planning::ScalarSample1d> obs;
+    for (int32_t i = 0; i < 24; ++i) {
+        const double s = (domain_len * static_cast<double>(i)) / 24.0;
+        const double true_w = 1.80 + 0.35 * std::sin(2.0 * std::numbers::pi * s / domain_len);
+        obs.push_back(planning::ScalarSample1d{.s = s, .value = true_w, .weight = 1.0});
+    }
+
+    const planning::SmoothingSpline1dConfig cfg{
+        .knot_spacing = 3.0,
+        .smoothness_weight = 2.0,
+        .prior_weight = 0.02,
+        .nominal_value = 1.80,
+        .min_value = 0.8,
+        .max_value = 3.5
+    };
+    const planning::CubicSpline1d periodic_sp =
+        planning::fit_smoothing_cubic_spline_1d(domain_len, true, obs, cfg);
+    EXPECT_TRUE(periodic_sp.valid());
+    EXPECT_TRUE(periodic_sp.periodic);
+
+    // Exact C0, C1, C2 continuity across the wrap-around seam s = 0 === L.
+    EXPECT_NEAR(periodic_sp.eval(0.0), periodic_sp.eval(domain_len - 1.0e-7), 1.0e-4);
+    EXPECT_NEAR(periodic_sp.deriv1(0.0), periodic_sp.deriv1(domain_len - 1.0e-7), 1.0e-3);
+    EXPECT_NEAR(periodic_sp.deriv2(0.0), periodic_sp.deriv2(domain_len - 1.0e-7), 1.0e-2);
+
+    // Accuracy against the underlying sinusoidal width profile.
+    double max_err = 0.0;
+    for (int32_t i = 0; i <= 60; ++i) {
+        const double s = static_cast<double>(i);
+        const double expected = 1.80 + 0.35 * std::sin(2.0 * std::numbers::pi * s / domain_len);
+        max_err = std::max(max_err, std::abs(periodic_sp.eval(s) - expected));
+    }
+    EXPECT_TRUE(max_err < 0.06);
+
+    // Empty observation set should gracefully fall back to the nominal value without NaNs.
+    const planning::CubicSpline1d empty_sp =
+        planning::fit_smoothing_cubic_spline_1d(30.0, false, {}, cfg);
+    EXPECT_TRUE(empty_sp.valid());
+    EXPECT_NEAR(empty_sp.eval(15.0), 1.80, 1.0e-4);
+}
+
+// 10. Quantitatively evaluates hairpin radial boundary error: C2 boundary splines vs. point-to-point cone chords.
+void test_boundary_spline_hairpin_chord_cut_reduction() {
+    // Tight R = 4.5m U-turn hairpin (180 deg) with 3.6m track width (R_inner = 2.7m, R_outer = 6.3m),
+    // cones spaced ~3.5m apart along the centerline arc.
+    constexpr double r_center = 4.5;
+    constexpr double half_w = 1.8;
+    constexpr double r_left = r_center - half_w;  // Inner rail (Left, Blue)
+    constexpr double r_right = r_center + half_w; // Outer rail (Right, Yellow)
+    const Eigen::Vector2d circle_center(0.0, r_center);
+
+    std::vector<mapping::GlobalLandmark> landmarks;
+    std::vector<odometry::TrajectoryNode> traj;
+    uint64_t lm_id = 1;
+
+    // Straight entry (2 pairs), 5 pairs around the 180-deg hairpin (~3.5m arc spacing), straight exit (2 pairs).
+    auto add_pair = [&](double x_c, double y_c, double psi) {
+        const Eigen::Vector2d n_l(-std::sin(psi), std::cos(psi));
+        const Eigen::Vector2d p_c(x_c, y_c);
+        const Eigen::Vector2d p_l = p_c + half_w * n_l;
+        const Eigen::Vector2d p_r = p_c - half_w * n_l;
+        landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), perception::ConeColor::Blue));
+        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), perception::ConeColor::Yellow));
+    };
+
+    add_pair(-6.0, 0.0, 0.0);
+    add_pair(-3.0, 0.0, 0.0);
+    constexpr int32_t n_arc = 5;
+    for (int32_t i = 0; i < n_arc; ++i) {
+        const double theta = (std::numbers::pi * static_cast<double>(i)) / static_cast<double>(n_arc - 1);
+        const double x_c = circle_center.x() + r_center * std::sin(theta);
+        const double y_c = circle_center.y() - r_center * std::cos(theta);
+        add_pair(x_c, y_c, theta);
+    }
+    add_pair(-3.0, 2.0 * r_center, std::numbers::pi);
+    add_pair(-6.0, 2.0 * r_center, std::numbers::pi);
+
+    // Dense vehicle trajectory along the exact centerline.
+    uint64_t f_idx = 1;
+    for (double x = -6.0; x < 0.0; x += 1.5) {
+        odometry::TrajectoryNode n;
+        n.pose_id = utils::PoseId{f_idx};
+        n.frame_index = f_idx++;
+        n.world_from_vehicle = geometry::Pose2d{.translation = utils::pos2d(x, 0.0), .yaw = utils::angle(0.0)};
+        traj.push_back(n);
+    }
+    for (int32_t i = 0; i <= 12; ++i) {
+        const double theta = (std::numbers::pi * static_cast<double>(i)) / 12.0;
+        odometry::TrajectoryNode n;
+        n.pose_id = utils::PoseId{f_idx};
+        n.frame_index = f_idx++;
+        n.world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(
+                circle_center.x() + r_center * std::sin(theta),
+                circle_center.y() - r_center * std::cos(theta)
+            ),
+            .yaw = utils::angle(theta)
+        };
+        traj.push_back(n);
+    }
+    for (double x = -1.5; x >= -6.0; x -= 1.5) {
+        odometry::TrajectoryNode n;
+        n.pose_id = utils::PoseId{f_idx};
+        n.frame_index = f_idx++;
+        n.world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(x, 2.0 * r_center),
+            .yaw = utils::angle(std::numbers::pi)
+        };
+        traj.push_back(n);
+    }
+
+    planning::TrackReconstructor reconstructor;
+    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    EXPECT_TRUE(res.has_valid_spline());
+    EXPECT_TRUE(res.has_valid_boundary_corridor());
+
+    // Measure max radial error inside the hairpin (x > 0.2m) for point-to-point cone chords vs. boundary splines.
+    auto max_chord_radial_error = [&](const std::vector<planning::BoundaryCone>& rail, double true_r) {
+        double max_err = 0.0;
+        for (size_t i = 1; i < rail.size(); ++i) {
+            const Eigen::Vector2d a = utils::siValue(rail[i - 1].position);
+            const Eigen::Vector2d b = utils::siValue(rail[i].position);
+            const Eigen::Vector2d mid = 0.5 * (a + b);
+            if (mid.x() > 0.2) {
+                max_err = std::max(max_err, std::abs((mid - circle_center).norm() - true_r));
+            }
+        }
+        return max_err;
+    };
+
+    double max_spline_left_err = 0.0;
+    double max_spline_right_err = 0.0;
+    for (const planning::CorridorSamplePoint& csp : res.boundary_corridor.samples) {
+        const Eigen::Vector2d pl = utils::siValue(csp.left_position);
+        const Eigen::Vector2d pr = utils::siValue(csp.right_position);
+        if (pl.x() > 0.2) {
+            max_spline_left_err = std::max(max_spline_left_err, std::abs((pl - circle_center).norm() - r_left));
+        }
+        if (pr.x() > 0.2) {
+            max_spline_right_err = std::max(max_spline_right_err, std::abs((pr - circle_center).norm() - r_right));
+        }
+    }
+
+    const double max_chord_left_err = max_chord_radial_error(res.left_boundary, r_left);
+    const double max_chord_right_err = max_chord_radial_error(res.right_boundary, r_right);
+    std::println(
+        "[Hairpin Boundary Eval] Chord max radial err L/R={:.3f}/{:.3f}m -> Spline max radial err L/R={:.3f}/{:.3f}m",
+        max_chord_left_err,
+        max_chord_right_err,
+        max_spline_left_err,
+        max_spline_right_err
+    );
+
+    EXPECT_TRUE(max_spline_left_err < max_chord_left_err * 0.72);
+    EXPECT_TRUE(max_spline_right_err < max_chord_right_err * 0.50);
+    EXPECT_TRUE(max_spline_right_err < 0.18);
+}
+
+// 11. Verifies missing-cone gap bridging (smooth width without overshoot + gap_bridged metadata).
+void test_boundary_corridor_missing_cone_gap_bridging() {
+    constexpr double half_w = 1.8;
+    std::vector<mapping::GlobalLandmark> landmarks;
+    std::vector<odometry::TrajectoryNode> traj;
+    uint64_t lm_id = 1;
+
+    for (int32_t i = 0; i < 12; ++i) {
+        const double x = 3.0 * static_cast<double>(i);
+        const double y_c = 2.0 * std::sin(x / 10.0);
+        const double dydx = 0.2 * std::cos(x / 10.0);
+        const double psi = std::atan(dydx);
+        const Eigen::Vector2d n_l(-std::sin(psi), std::cos(psi));
+        const Eigen::Vector2d p_c(x, y_c);
+
+        // Drop 3 consecutive Left cones (i = 4, 5, 6 -> 12m gap on Left rail).
+        if (i < 4 || i > 6) {
+            const Eigen::Vector2d p_l = p_c + half_w * n_l;
+            landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), perception::ConeColor::Blue));
+        }
+        const Eigen::Vector2d p_r = p_c - half_w * n_l;
+        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), perception::ConeColor::Yellow));
+
+        odometry::TrajectoryNode node;
+        node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
+        node.frame_index = static_cast<uint64_t>(i + 1);
+        node.world_from_vehicle = geometry::Pose2d{.translation = utils::pos2d(p_c), .yaw = utils::angle(psi)};
+        traj.push_back(node);
+    }
+
+    planning::TrackReconstructor reconstructor;
+    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    EXPECT_TRUE(res.has_valid_boundary_corridor());
+
+    size_t left_bridged_count = 0;
+    size_t right_bridged_count = 0;
+    double max_width_dev_m = 0.0;
+    for (const planning::CorridorSamplePoint& csp : res.boundary_corridor.samples) {
+        if (csp.left_gap_bridged) {
+            ++left_bridged_count;
+        }
+        if (csp.right_gap_bridged) {
+            ++right_bridged_count;
+        }
+        max_width_dev_m = std::max(max_width_dev_m, std::abs(utils::siValue(csp.left_half_width) - half_w));
+    }
+
+    std::println(
+        "[Gap Bridging Eval] left_bridged={} right_bridged={} max_left_width_dev={:.3f}m",
+        left_bridged_count,
+        right_bridged_count,
+        max_width_dev_m
+    );
+    EXPECT_TRUE(left_bridged_count > 0);
+    EXPECT_TRUE(right_bridged_count == 0);
+    EXPECT_TRUE(max_width_dev_m < 0.45);
+}
+
+// 12. Verifies Huber-IRLS rejection of interior spurious cones and exterior far-field noise cones,
+// plus analytical corridor margin queries.
+void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
+    constexpr double half_w = 1.8;
+    std::vector<mapping::GlobalLandmark> landmarks;
+    std::vector<odometry::TrajectoryNode> traj;
+    uint64_t lm_id = 1;
+
+    for (int32_t i = 0; i < 10; ++i) {
+        const double x = 3.0 * static_cast<double>(i);
+        landmarks.push_back(make_landmark(lm_id++, x, +half_w, perception::ConeColor::Blue));
+        landmarks.push_back(make_landmark(lm_id++, x, -half_w, perception::ConeColor::Yellow));
+
+        odometry::TrajectoryNode node;
+        node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
+        node.frame_index = static_cast<uint64_t>(i + 1);
+        node.world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(x, 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        traj.push_back(node);
+    }
+
+    // Inject 1 interior spurious cone (inside the track at y = +0.30m) and
+    // 1 exterior far-field outlier cone (outside the right rail at y = -3.35m).
+    const utils::LandmarkId interior_outlier_id{lm_id++};
+    landmarks.push_back(make_landmark(interior_outlier_id.value, 13.5, +0.30, perception::ConeColor::Blue));
+    const utils::LandmarkId exterior_outlier_id{lm_id++};
+    landmarks.push_back(make_landmark(exterior_outlier_id.value, 16.5, -3.35, perception::ConeColor::Yellow));
+
+    planning::TrackReconstructor reconstructor;
+    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    EXPECT_TRUE(res.has_valid_boundary_corridor());
+    EXPECT_TRUE(res.diagnostics.boundary_outliers_rejected >= 2);
+    EXPECT_TRUE(utils::siValue(res.diagnostics.left_boundary_rms_residual) < 0.10);
+    EXPECT_TRUE(utils::siValue(res.diagnostics.right_boundary_rms_residual) < 0.10);
+
+    bool found_interior = false;
+    bool found_exterior = false;
+    for (const planning::BoundaryCone& oc : res.outlier_cones) {
+        if (oc.landmark_id == interior_outlier_id) {
+            found_interior = true;
+        }
+        if (oc.landmark_id == exterior_outlier_id) {
+            found_exterior = true;
+        }
+    }
+    EXPECT_TRUE(found_interior);
+    EXPECT_TRUE(found_exterior);
+
+    // Verify analytical corridor margin queries.
+    const planning::CorridorMarginQuery q_center =
+        res.boundary_corridor.query_point_margin(res.spline, utils::pos2d(12.0, 0.0));
+    EXPECT_TRUE(q_center.valid);
+    EXPECT_NEAR(utils::siValue(q_center.signed_margin), half_w, 0.12);
+    EXPECT_TRUE(res.boundary_corridor.is_inside_corridor(res.spline, utils::pos2d(12.0, 1.0), utils::length(0.5)));
+    EXPECT_TRUE(!res.boundary_corridor.is_inside_corridor(res.spline, utils::pos2d(12.0, 2.5)));
+}
+
 } // namespace
 
 int main() {
@@ -792,6 +1083,10 @@ int main() {
     test_partial_track_missing_cones_and_misclassified_colors();
     test_closed_loop_track_reconstruction_and_periodic_spline();
     test_local_cone_bootstrap_and_forward_extension();
+    test_smoothing_spline_1d_and_periodic_continuity();
+    test_boundary_spline_hairpin_chord_cut_reduction();
+    test_boundary_corridor_missing_cone_gap_bridging();
+    test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries();
     test_real_video_full_lap_track_reconstruction();
     test_chalmers_video_hairpin_progression();
 
