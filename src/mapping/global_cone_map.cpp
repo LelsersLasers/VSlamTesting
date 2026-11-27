@@ -1393,6 +1393,43 @@ void tally_landmark_status_counts(
     return lc_cfg;
 }
 
+// Looks up an optimized trajectory pose by PoseId in O(1) for sequential pose IDs (with O(log N) fallback).
+[[nodiscard]] const geometry::Pose2d* find_trajectory_pose(
+    std::span<const odometry::TrajectoryNode> optimized_trajectory,
+    utils::PoseId pose_id,
+    bool is_sorted_by_pose_id
+) noexcept {
+    if (optimized_trajectory.empty() || !pose_id.is_valid()) {
+        return nullptr;
+    }
+    const uint64_t first_id = optimized_trajectory.front().pose_id.value;
+    if (pose_id.value >= first_id) {
+        const auto direct_idx = static_cast<size_t>(pose_id.value - first_id);
+        if (direct_idx < optimized_trajectory.size() &&
+            optimized_trajectory[direct_idx].pose_id == pose_id) {
+            return &optimized_trajectory[direct_idx].world_from_vehicle;
+        }
+    }
+    if (is_sorted_by_pose_id) {
+        const auto it = std::ranges::lower_bound(
+            optimized_trajectory,
+            pose_id,
+            {},
+            &odometry::TrajectoryNode::pose_id
+        );
+        if (it != optimized_trajectory.end() && it->pose_id == pose_id) {
+            return &it->world_from_vehicle;
+        }
+        return nullptr;
+    }
+    for (const odometry::TrajectoryNode& node : optimized_trajectory) {
+        if (node.pose_id == pose_id) {
+            return &node.world_from_vehicle;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 Eigen::Matrix2d condition_cone_covariance_2d(
@@ -1492,13 +1529,13 @@ void GlobalConeMap::sync_optimized_landmarks(
         return;
     }
 
-    std::unordered_map<utils::PoseId, geometry::Pose2d> pose_by_id;
-    pose_by_id.reserve(optimized_trajectory.size());
-    for (const odometry::TrajectoryNode& node : optimized_trajectory) {
-        if (node.pose_id.is_valid()) {
-            pose_by_id.emplace(node.pose_id, node.world_from_vehicle);
-        }
-    }
+    const bool trajectory_sorted =
+        !optimized_trajectory.empty() &&
+        std::ranges::is_sorted(
+            optimized_trajectory,
+            {},
+            &odometry::TrajectoryNode::pose_id
+        );
 
     std::unordered_map<utils::LandmarkId, size_t> idx_by_id;
     idx_by_id.reserve(this->stored_landmarks.size());
@@ -1507,9 +1544,6 @@ void GlobalConeMap::sync_optimized_landmarks(
             idx_by_id.emplace(this->stored_landmarks[i].id, i);
         }
     }
-
-    const bool sync_history_poses =
-        !pose_by_id.empty() && (optimized_trajectory.size() <= 450);
 
     for (const OptimizedLandmarkEstimate& opt : optimized_landmarks) {
         const auto it = idx_by_id.find(opt.id);
@@ -1529,13 +1563,13 @@ void GlobalConeMap::sync_optimized_landmarks(
         ).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        if (sync_history_poses) {
+        if (!optimized_trajectory.empty()) {
             for (LandmarkObservationRecord& rec : lm.observation_history) {
-                if (const auto p_it = pose_by_id.find(rec.pose_id);
-                    p_it != pose_by_id.end()) {
-                    rec.vehicle_yaw = p_it->second.yaw;
+                if (const geometry::Pose2d* opt_pose =
+                        find_trajectory_pose(optimized_trajectory, rec.pose_id, trajectory_sorted)) {
+                    rec.vehicle_yaw = opt_pose->yaw;
                     rec.world_position =
-                        p_it->second.transform_point(rec.local_observation.position);
+                        opt_pose->transform_point(rec.local_observation.position);
                 }
             }
         } else if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
