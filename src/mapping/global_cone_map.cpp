@@ -247,12 +247,14 @@ struct LandmarkAssociationMatrices {
     const GlobalLandmark& current_pass_lm,
     utils::TrackId track_id,
     bool allow_inter_pass_reobs,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool verified_by_loop_closure = false
 ) noexcept {
     if (!allow_inter_pass_reobs) {
         return false;
     }
-    if (!earlier_pass_lm.observation_history.empty() &&
+    if (!verified_by_loop_closure &&
+        !earlier_pass_lm.observation_history.empty() &&
         !current_pass_lm.observation_history.empty()) {
         const utils::Angle earlier_yaw =
             earlier_pass_lm.observation_history.front().vehicle_yaw;
@@ -263,14 +265,17 @@ struct LandmarkAssociationMatrices {
             return false;
         }
     }
+    const bool within_handoff_separation =
+        verified_by_loop_closure ||
+        (utils::distance(earlier_pass_lm.position, current_pass_lm.position) <=
+         config.max_continuity_association_distance);
     return (earlier_pass_lm.status == LandmarkStatus::Confirmed) &&
            (current_pass_lm.created_frame >=
             earlier_pass_lm.created_frame + config.reobservation_min_frame_gap) &&
            !current_pass_lm.observation_history.empty() &&
            (current_pass_lm.observation_history.front().track_id == track_id) &&
            (current_pass_lm.observation_history.back().track_id == track_id) &&
-           (utils::distance(earlier_pass_lm.position, current_pass_lm.position) <=
-            config.max_continuity_association_distance) &&
+           within_handoff_separation &&
            have_compatible_landmark_colors(earlier_pass_lm, current_pass_lm) &&
            !have_overlapping_observation_frames(earlier_pass_lm, current_pass_lm);
 }
@@ -281,6 +286,7 @@ void enforce_symmetric_track_ownership_and_handoff(
     const std::vector<GlobalLandmark>& landmarks,
     const std::vector<ProjectedFrameObservation>& frame_obs,
     const std::unordered_map<utils::TrackId, size_t>& committed_owner_row_by_track,
+    const std::unordered_map<utils::TrackId, utils::LandmarkId>& verified_closure_target_by_track,
     uint64_t current_frame,
     bool allow_inter_pass_reobs,
     const GlobalMapConfig& config
@@ -307,8 +313,30 @@ void enforce_symmetric_track_ownership_and_handoff(
         const double local_var_trace_m2 =
             utils::siValue(obs.record.local_observation.covariance).trace();
 
+        const auto verified_it = verified_closure_target_by_track.find(obs.track_id);
         std::optional<size_t> handoff_target_row;
-        for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
+
+        // First honor geometrically verified constellation correspondences from LoopCloser directly,
+        // allowing handoff even when accumulated drift between passes exceeded 3.2m.
+        if (verified_it != verified_closure_target_by_track.end()) {
+            for (size_t r = 0; r < mats.active_landmark_indices.size(); ++r) {
+                if (r == r_owned) {
+                    continue;
+                }
+                const GlobalLandmark& lm = landmarks[mats.active_landmark_indices[r]];
+                if (lm.id != verified_it->second) {
+                    continue;
+                }
+                const auto r_idx = static_cast<Eigen::Index>(r);
+                if (std::isfinite(mats.maha_matrix(r_idx, c_idx)) &&
+                    std::isfinite(mats.cost_matrix(r_idx, c_idx))) {
+                    handoff_target_row = r;
+                }
+                break;
+            }
+        }
+
+        for (size_t r = 0; !handoff_target_row.has_value() && r < mats.active_landmark_indices.size(); ++r) {
             if (r == r_owned ||
                 (landmarks.size() >= config.loop_closure.min_sparse_map_landmarks &&
                  local_range_m > max_reobs_range_m)) {
@@ -408,6 +436,7 @@ void enforce_symmetric_track_ownership_and_handoff(
     const std::vector<ProjectedFrameObservation>& frame_obs,
     uint64_t current_frame,
     bool allow_inter_pass_reobs,
+    const std::unordered_map<utils::TrackId, utils::LandmarkId>& verified_closure_target_by_track,
     const GlobalMapConfig& config
 ) {
     std::vector<size_t> active_indices;
@@ -481,7 +510,12 @@ void enforce_symmetric_track_ownership_and_handoff(
                 lm.latest_track_id.has_value() &&
                 *lm.latest_track_id == obs.track_id &&
                 (current_frame <= lm.last_observed_frame + config.recent_track_lock_frames);
-            if (!is_compatible_reobservation_frame_and_heading(
+            const auto verified_it = verified_closure_target_by_track.find(obs.track_id);
+            const bool is_verified_closure_match =
+                (verified_it != verified_closure_target_by_track.end()) &&
+                (verified_it->second == lm.id);
+            if (!is_verified_closure_match &&
+                !is_compatible_reobservation_frame_and_heading(
                     lm,
                     utils::siValue(obs.record.local_observation.position).norm(),
                     current_frame,
@@ -493,10 +527,10 @@ void enforce_symmetric_track_ownership_and_handoff(
                 )) {
                 continue;
             }
-            const double allowed_euclid_m = is_same_recent_track
+            const double allowed_euclid_m = (is_same_recent_track || is_verified_closure_match)
                 ? max_cont_euclid_m
                 : max_euclid_m;
-            const double allowed_maha = is_same_recent_track
+            const double allowed_maha = (is_same_recent_track || is_verified_closure_match)
                 ? config.continuity_mahalanobis_gate
                 : config.mahalanobis_gate;
 
@@ -543,6 +577,7 @@ void enforce_symmetric_track_ownership_and_handoff(
         landmarks,
         frame_obs,
         committed_owner_row_by_track,
+        verified_closure_target_by_track,
         current_frame,
         allow_inter_pass_reobs,
         config
@@ -1173,6 +1208,8 @@ void resolve_inter_pass_track_handoff_duplicates(
     size_t primary_lm_idx,
     utils::TrackId track_id,
     bool allow_inter_pass_reobs,
+    bool verified_by_loop_closure,
+    bool lap_already_completed,
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
@@ -1195,9 +1232,20 @@ void resolve_inter_pass_track_handoff_duplicates(
                 other_lm,
                 track_id,
                 allow_inter_pass_reobs,
-                config
+                config,
+                verified_by_loop_closure
             )) {
-            merge_duplicate_into_primary(lm, other_lm, config, diag);
+            if (verified_by_loop_closure && lap_already_completed) {
+                // During post-lap relocalization after drift, discard the drifted duplicate
+                // without folding drifted pre-relocalization poses into the converged landmark.
+                other_lm.status = LandmarkStatus::Rejected;
+                other_lm.latest_track_id = std::nullopt;
+                other_lm.observation_history.clear();
+                ++diag.newly_rejected_count;
+                ++diag.deduplicated_count;
+            } else {
+                merge_duplicate_into_primary(lm, other_lm, config, diag);
+            }
             merged_active_owner = true;
         } else {
             other_lm.latest_track_id = std::nullopt;
@@ -1247,6 +1295,8 @@ void resolve_inter_pass_track_handoff_duplicates(
     bool can_initialize_new_landmarks,
     bool allow_inter_pass_reobs,
     bool in_mapped_corridor,
+    bool lap_already_completed,
+    const std::unordered_map<utils::TrackId, utils::LandmarkId>& verified_closure_target_by_track,
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
@@ -1275,11 +1325,17 @@ void resolve_inter_pass_track_handoff_duplicates(
             );
             ++diag.matched_count;
 
+            const auto verified_it = verified_closure_target_by_track.find(obs.track_id);
+            const bool verified_by_loop_closure =
+                (verified_it != verified_closure_target_by_track.end()) &&
+                (verified_it->second == lm.id);
             resolve_inter_pass_track_handoff_duplicates(
                 stored_landmarks,
                 lm_idx,
                 obs.track_id,
                 allow_inter_pass_reobs,
+                verified_by_loop_closure,
+                lap_already_completed,
                 config,
                 diag
             );
@@ -1662,11 +1718,23 @@ GlobalMapResult GlobalConeMap::update(
     }
 
     // 2. Build world-frame association matrices and solve global 1-to-1 bipartite matching.
+    std::unordered_map<utils::TrackId, utils::LandmarkId> verified_closure_target_by_track;
+    if (loop_res.status == loop_closure::LoopClosureStatus::Verified) {
+        verified_closure_target_by_track.reserve(loop_res.active_correspondences.size());
+        for (const loop_closure::VerifiedLandmarkCorrespondence& corr :
+             loop_res.active_correspondences) {
+            if (corr.track_id.is_valid() && corr.landmark_id.is_valid()) {
+                verified_closure_target_by_track.emplace(corr.track_id, corr.landmark_id);
+            }
+        }
+    }
+
     const LandmarkAssociationMatrices matrices = build_landmark_association_matrices(
         this->stored_landmarks,
         frame_obs,
         current_frame,
         loop_res.allow_inter_pass_reobservation,
+        verified_closure_target_by_track,
         this->config
     );
     const double max_valid_cost =
@@ -1689,15 +1757,22 @@ GlobalMapResult GlobalConeMap::update(
         );
 
     // 4. Fuse unambiguous matches and initialize new Tentative landmarks for valid unmatched observations.
+    // Once a full lap is completed, only allow initializing new landmarks when the vehicle is
+    // actively verified on the map so unlocalized/coasting frames never pollute the global map.
+    const bool allow_new_landmarks_this_frame =
+        can_initialize_new_landmarks &&
+        (!loop_res.diagnostics.lap_completed || loop_res.is_verified());
     std::vector<FrameLandmarkAssociation> associations = apply_landmark_associations(
         this->stored_landmarks,
         this->next_landmark_id,
         matrices,
         frame_obs,
         classification,
-        can_initialize_new_landmarks,
+        allow_new_landmarks_this_frame,
         loop_res.allow_inter_pass_reobservation,
         loop_res.in_mapped_corridor,
+        loop_res.diagnostics.lap_completed,
+        verified_closure_target_by_track,
         this->config,
         diag
     );
