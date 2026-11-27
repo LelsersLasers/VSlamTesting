@@ -661,6 +661,492 @@ void test_verified_lap_completion_requires_excursion_and_correspondence() {
     }
 }
 
+// 5. Verifies post-lap map anchoring, sliding-window isolation on relocalization snaps, and
+// snapshot preservation: after Lap 1 closes, subsequent Verified relocalizations must NOT trigger
+// unanchored full-graph solves, must NOT warp converged Lap-1 landmarks, must cleanly break the
+// sliding window so drifted pre-reloc poses cannot pull the relocalized pose off-track, and must
+// preserve the Lap-1 closure correction snapshot.
+void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
+    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gt_start_cones = {
+        {utils::pos2d(3.5,  1.8), perception::ConeColor::Blue},
+        {utils::pos2d(3.8, -1.9), perception::ConeColor::Yellow},
+        {utils::pos2d(6.8,  2.1), perception::ConeColor::Blue},
+        {utils::pos2d(7.3, -1.6), perception::ConeColor::Yellow},
+        {utils::pos2d(10.3, 2.5), perception::ConeColor::Blue},
+        {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
+    };
+
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalConeMap global_map(cal);
+    const estimator::SlamBackendConfig backend_cfg{};
+    estimator::SlamBackend backend(backend_cfg);
+
+    std::vector<odometry::TrajectoryNode> raw_traj;
+    auto push_odom = [&](uint64_t frame_idx,
+                         const geometry::Pose2d& raw_pose,
+                         double trans_var,
+                         double yaw_var) {
+        odometry::OdometryResult ores = make_test_odom(frame_idx, raw_pose);
+        if (!raw_traj.empty() && ores.latest_node.has_value()) {
+            ores.latest_node->relative_motion = geometry::Pose2d::between(
+                raw_traj.back().world_from_vehicle,
+                raw_pose
+            );
+            Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
+            rel_cov(0, 0) = trans_var;
+            rel_cov(1, 1) = trans_var;
+            rel_cov(2, 2) = yaw_var;
+            ores.latest_node->relative_covariance = rel_cov;
+        }
+        raw_traj.push_back(*ores.latest_node);
+        return ores;
+    };
+
+    // Frames 1..5: Build Pass-1 start-zone confirmed landmarks.
+    for (uint64_t f = 1; f <= 5; ++f) {
+        const geometry::Pose2d gt_pose{
+            .translation = utils::pos2d(0.7 * static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const odometry::OdometryResult raw_odom = push_odom(f, gt_pose, 1.0e-4, 1.0e-5);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        std::vector<tracking::ConeTrack> tracks;
+        for (size_t i = 0; i < gt_start_cones.size(); ++i) {
+            tracks.push_back(make_test_track(
+                1 + i,
+                f,
+                gt_pose.inverse_transform_point(gt_start_cones[i].first),
+                gt_start_cones[i].second,
+                0.015
+            ));
+        }
+        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
+        const estimator::SlamBackendResult sres =
+            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        if (sres.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
+        }
+    }
+
+    // Frames 6..109: Drive an excursion loop with accumulating drift.
+    for (uint64_t f = 6; f <= 109; ++f) {
+        const double progress = static_cast<double>(f - 5) / 104.0;
+        const double theta = 2.0 * std::numbers::pi * progress;
+        const double true_x = 2.8 * (1.0 - progress) + 12.0 * std::sin(theta);
+        const double true_y = 7.5 * (1.0 - std::cos(theta));
+        const geometry::Pose2d drifted_pose{
+            .translation = utils::pos2d(true_x - 2.1 * progress, true_y + 1.1 * progress),
+            .yaw = utils::degAngle(4.5 * progress)
+        };
+        const odometry::OdometryResult raw_odom = push_odom(f, drifted_pose, 0.025, 4.0e-4);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        const mapping::GlobalMapResult mres = global_map.update({}, pred_odom);
+        const estimator::SlamBackendResult sres =
+            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        if (sres.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
+        }
+    }
+
+    // Frames 110..112: Complete Lap 1 via verified closure.
+    estimator::SlamBackendResult lap1_slam_res{};
+    for (uint64_t f = 110; f <= 112; ++f) {
+        const geometry::Pose2d gt_pose{
+            .translation = utils::pos2d(0.6 * static_cast<double>(f - 110), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const geometry::Pose2d drifted_pose{
+            .translation = utils::pos2d(-2.1 + 0.6 * static_cast<double>(f - 110), 1.1),
+            .yaw = utils::degAngle(4.5)
+        };
+        const odometry::OdometryResult raw_odom = push_odom(f, drifted_pose, 0.005, 1.0e-4);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        std::vector<tracking::ConeTrack> tracks;
+        for (size_t i = 0; i < gt_start_cones.size(); ++i) {
+            tracks.push_back(make_test_track(
+                50 + i,
+                f,
+                gt_pose.inverse_transform_point(gt_start_cones[i].first),
+                gt_start_cones[i].second,
+                0.015
+            ));
+        }
+        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
+        lap1_slam_res = backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        if (lap1_slam_res.diagnostics.optimized_this_frame) {
+            global_map.sync_optimized_landmarks(
+                lap1_slam_res.optimized_landmarks,
+                lap1_slam_res.optimized_trajectory
+            );
+        }
+    }
+
+    EXPECT_TRUE(lap1_slam_res.closure_correction.has_correction);
+    const utils::Length lap1_snapshot_trans =
+        lap1_slam_res.closure_correction.pose_translation_correction;
+    std::unordered_map<utils::LandmarkId, utils::Position2d> anchored_lap1_landmarks;
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
+        if (lm.status == mapping::LandmarkStatus::Confirmed) {
+            anchored_lap1_landmarks.emplace(lm.id, lm.position);
+        }
+    }
+    EXPECT_TRUE(anchored_lap1_landmarks.size() == 6);
+
+    // Frames 113..220: Drive Lap 2 blind so odometry drifts by ~3.5m / 6 deg, then relocalize
+    // against the start-zone landmarks on frames 221..223.
+    const size_t sliding_window_cap = backend_cfg.closed_loop_sliding_pose_window;
+    const geometry::Pose2d lap2_raw_start = raw_traj.back().world_from_vehicle;
+    for (uint64_t f = 113; f <= 220; ++f) {
+        const double progress = static_cast<double>(f - 112) / 108.0;
+        const double theta = 2.0 * std::numbers::pi * progress;
+        const double true_x = 1.2 * (1.0 - progress) + 12.0 * std::sin(theta);
+        const double true_y = 7.5 * (1.0 - std::cos(theta));
+        const geometry::Pose2d lap2_raw{
+            .translation = utils::pos2d(
+                utils::siValue(lap2_raw_start.x()) - 1.2 + true_x - 3.5 * progress,
+                utils::siValue(lap2_raw_start.y()) + true_y - 1.4 * progress
+            ),
+            .yaw = utils::angle(utils::siValue(lap2_raw_start.yaw) + utils::siValue(utils::degAngle(-6.0 * progress)))
+        };
+        const odometry::OdometryResult raw_odom = push_odom(f, lap2_raw, 0.025, 4.0e-4);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        const mapping::GlobalMapResult mres = global_map.update({}, pred_odom);
+        const estimator::SlamBackendResult sres =
+            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        if (sres.diagnostics.optimized_this_frame) {
+            EXPECT_TRUE(sres.diagnostics.pose_variables <= sliding_window_cap);
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
+        }
+    }
+
+    estimator::SlamBackendResult lap2_reloc_res{};
+    geometry::Pose2d lap2_final_gt{};
+    const geometry::Pose2d lap2_return_raw_base = raw_traj.back().world_from_vehicle;
+    for (uint64_t f = 221; f <= 223; ++f) {
+        lap2_final_gt = geometry::Pose2d{
+            .translation = utils::pos2d(0.6 * static_cast<double>(f - 221), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        const geometry::Pose2d lap2_drifted_raw = lap2_return_raw_base.compose(geometry::Pose2d{
+            .translation = utils::pos2d(0.6 * static_cast<double>(f - 221), 0.0),
+            .yaw = utils::angle(0.0)
+        });
+        const odometry::OdometryResult raw_odom = push_odom(f, lap2_drifted_raw, 0.005, 1.0e-4);
+        const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
+        std::vector<tracking::ConeTrack> tracks;
+        for (size_t i = 0; i < gt_start_cones.size(); ++i) {
+            tracks.push_back(make_test_track(
+                150 + i,
+                f,
+                lap2_final_gt.inverse_transform_point(gt_start_cones[i].first),
+                gt_start_cones[i].second,
+                0.015
+            ));
+        }
+        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
+        lap2_reloc_res = backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        if (lap2_reloc_res.diagnostics.optimized_this_frame) {
+            // Post-lap relocalization must remain inside the bounded sliding window (never full graph).
+            EXPECT_TRUE(lap2_reloc_res.diagnostics.pose_variables <= sliding_window_cap);
+            global_map.sync_optimized_landmarks(
+                lap2_reloc_res.optimized_landmarks,
+                lap2_reloc_res.optimized_trajectory
+            );
+        }
+    }
+
+    // Relocalized vehicle pose must snap cleanly onto the track without drift pullback.
+    const double reloc_err_m = utils::siValue(
+        utils::distance(lap2_reloc_res.current_pose.translation, lap2_final_gt.translation)
+    );
+    EXPECT_TRUE(reloc_err_m < 0.15);
+
+    // Converged Lap-1 landmarks must remain tightly anchored (< 0.08 m shift) and zero duplicates added.
+    EXPECT_TRUE(global_map.landmarks().size() == 6);
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
+        const auto it = anchored_lap1_landmarks.find(lm.id);
+        EXPECT_TRUE(it != anchored_lap1_landmarks.end());
+        if (it != anchored_lap1_landmarks.end()) {
+            const double shift_m = utils::siValue(utils::distance(lm.position, it->second));
+            EXPECT_TRUE(shift_m < 0.08);
+        }
+    }
+
+    // Lap-1 closure correction snapshot must not be overwritten by Lap-2 relocalization.
+    EXPECT_NEAR(
+        utils::siValue(lap2_reloc_res.closure_correction.pose_translation_correction),
+        utils::siValue(lap1_snapshot_trans),
+        1.0e-9
+    );
+}
+
+// 6. Verifies that GlobalConeMap honors LoopCloser-verified inter-pass handoffs even when
+// pre-closure drift exceeds max_continuity_association_distance (3.2m), and refuses to spawn
+// duplicate landmarks after lap completion when localization is not actively verified.
+void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection() {
+    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gt_cones = {
+        {utils::pos2d(3.5,  1.8), perception::ConeColor::Blue},
+        {utils::pos2d(3.8, -1.9), perception::ConeColor::Yellow},
+        {utils::pos2d(6.8,  2.1), perception::ConeColor::Blue},
+        {utils::pos2d(7.3, -1.6), perception::ConeColor::Yellow},
+        {utils::pos2d(10.3, 2.5), perception::ConeColor::Blue},
+        {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
+    };
+
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalConeMap global_map(cal);
+
+    // Frames 1..5: Build Pass-1 confirmed landmarks.
+    for (uint64_t f = 1; f <= 5; ++f) {
+        const geometry::Pose2d pose{
+            .translation = utils::pos2d(0.7 * static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        std::vector<tracking::ConeTrack> tracks;
+        for (size_t i = 0; i < gt_cones.size(); ++i) {
+            tracks.push_back(make_test_track(
+                1 + i,
+                f,
+                pose.inverse_transform_point(gt_cones[i].first),
+                gt_cones[i].second,
+                0.015
+            ));
+        }
+        (void)global_map.update(tracks, make_test_odom(f, pose));
+    }
+    EXPECT_TRUE(global_map.landmarks().size() == 6);
+
+    // Frames 6..109: Excursion loop accumulating 4.5m drift (> 3.2m continuity handoff cap).
+    for (uint64_t f = 6; f <= 109; ++f) {
+        const double progress = static_cast<double>(f - 5) / 105.0;
+        const double theta = 2.0 * std::numbers::pi * progress;
+        const geometry::Pose2d pose{
+            .translation = utils::pos2d(
+                1.6 + 8.0 * std::sin(theta) + 4.5 * progress,
+                6.5 * (1.0 - std::cos(theta)) - 0.8 * progress
+            ),
+            .yaw = utils::angle(0.0)
+        };
+        (void)global_map.update({}, make_test_odom(f, pose));
+    }
+
+    // Frame 110: Before closure verifies (only 3 cones visible), the drifted pose spawns
+    // temporary duplicate tentative landmarks ~4.6m away from the Pass-1 landmarks.
+    const geometry::Pose2d gt_return_110{
+        .translation = utils::pos2d(0.0, 0.0),
+        .yaw = utils::angle(0.0)
+    };
+    const geometry::Pose2d drifted_return_110{
+        .translation = utils::pos2d(4.5, -0.8),
+        .yaw = utils::angle(0.0)
+    };
+    {
+        std::vector<tracking::ConeTrack> partial_tracks;
+        for (size_t i = 0; i < 3; ++i) {
+            partial_tracks.push_back(make_test_track(
+                50 + i,
+                110,
+                gt_return_110.inverse_transform_point(gt_cones[i].first),
+                gt_cones[i].second,
+                0.02
+            ));
+        }
+        (void)global_map.update(partial_tracks, make_test_odom(110, drifted_return_110));
+    }
+
+    // Frame 111: All 6 cones are visible with the same TrackIds (50..52) that already spawned
+    // drifted duplicates 4.6m away. LoopCloser verifies the 4.6m closure, and GlobalConeMap MUST
+    // hand off those tracks onto the Pass-1 landmarks instead of rejecting them as out-of-range!
+    const geometry::Pose2d gt_return_111{
+        .translation = utils::pos2d(0.5, 0.0),
+        .yaw = utils::angle(0.0)
+    };
+    const geometry::Pose2d drifted_return_111{
+        .translation = utils::pos2d(5.0, -0.8),
+        .yaw = utils::angle(0.0)
+    };
+    std::vector<tracking::ConeTrack> full_return_tracks;
+    for (size_t i = 0; i < gt_cones.size(); ++i) {
+        full_return_tracks.push_back(make_test_track(
+            50 + i,
+            111,
+            gt_return_111.inverse_transform_point(gt_cones[i].first),
+            gt_cones[i].second,
+            0.02
+        ));
+    }
+    const mapping::GlobalMapResult handoff_res =
+        global_map.update(full_return_tracks, make_test_odom(111, drifted_return_111));
+    EXPECT_TRUE(handoff_res.loop_closure.status == loop_closure::LoopClosureStatus::Verified);
+    EXPECT_TRUE(handoff_res.diagnostics.matched_count == 6);
+    EXPECT_TRUE(handoff_res.diagnostics.ambiguous_count == 0);
+    EXPECT_TRUE(handoff_res.loop_closure.diagnostics.lap_completed);
+
+    // Part B: After lap completion, feed unlocalized frames far off-track (no active verified
+    // inter-pass correspondences). GlobalConeMap must refuse to spawn ANY new duplicate landmarks.
+    const size_t landmarks_before_lost = global_map.landmarks().size();
+    for (uint64_t f = 112; f <= 175; ++f) {
+        const geometry::Pose2d lost_pose{
+            .translation = utils::pos2d(60.0 + 0.5 * static_cast<double>(f - 112), -45.0),
+            .yaw = utils::degAngle(140.0)
+        };
+        std::vector<tracking::ConeTrack> bogus_tracks = {
+            make_test_track(300, f, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   0.02),
+            make_test_track(301, f, utils::pos2d(4.5, -1.8), perception::ConeColor::Yellow, 0.02),
+            make_test_track(302, f, utils::pos2d(8.0,  2.0), perception::ConeColor::Blue,   0.02)
+        };
+        const mapping::GlobalMapResult lost_res =
+            global_map.update(bogus_tracks, make_test_odom(f, lost_pose));
+        EXPECT_TRUE(lost_res.diagnostics.new_landmarks_count == 0);
+    }
+    EXPECT_TRUE(global_map.landmarks().size() == landmarks_before_lost);
+}
+
+// 7. Verifies pose-prior-free global map relocalization after lap completion and genuine
+// tracking loss: requires multi-frame / multi-meter consistency (no single-frame false snaps)
+// and recovers an arbitrary 30m / 135 deg kidnapped-robot error to < 0.10 m and < 1.0 deg.
+void test_global_map_relocalization_recovers_from_arbitrary_pose_loss() {
+    // Construct a distinct 14-cone curved corridor map across Pass 1 (frames 1..20).
+    std::vector<mapping::GlobalLandmark> map_landmarks;
+    const std::vector<double> arc_x = {4.0, 7.6, 11.8, 15.2, 19.6, 23.1, 27.9};
+    uint64_t next_id = 1;
+    for (size_t i = 0; i < arc_x.size(); ++i) {
+        const double s = arc_x[i];
+        // Distinct non-periodic curve so each section has unique inter-cone geometry
+        // while keeping visible ahead-cones within max_verification_heading_diff (20 deg).
+        const double cy = 0.008 * s * s - 0.05 * s;
+        const double dy_ds = 0.016 * s - 0.05;
+        const double yaw_rad = std::atan(dy_ds);
+        const Eigen::Vector2d normal(-std::sin(yaw_rad), std::cos(yaw_rad));
+        const double half_w = 1.9 + 0.22 * std::sin(static_cast<double>(i) * 1.1);
+        const Eigen::Vector2d center(s, cy);
+
+        const uint64_t created_f = 1 + static_cast<uint64_t>(i);
+        map_landmarks.push_back(make_confirmed_landmark(
+            next_id++,
+            utils::pos2d(center + half_w * normal),
+            perception::ConeColor::Blue,
+            created_f,
+            created_f + 3,
+            yaw_rad
+        ));
+        map_landmarks.push_back(make_confirmed_landmark(
+            next_id++,
+            utils::pos2d(center - half_w * normal),
+            perception::ConeColor::Yellow,
+            created_f,
+            created_f + 3,
+            yaw_rad
+        ));
+    }
+
+    loop_closure::LoopCloser closer;
+
+    // Complete Lap 1 via excursion + start-zone correspondences on frames 1..121.
+    loop_closure::LoopClosureResult lap_res{};
+    for (uint64_t f = 1; f <= 120; ++f) {
+        const double t = static_cast<double>(f - 1) / 119.0;
+        const double theta = 2.0 * std::numbers::pi * t;
+        const geometry::Pose2d loop_pose{
+            .translation = utils::pos2d(7.0 * std::sin(theta), 6.0 * (1.0 - std::cos(theta))),
+            .yaw = utils::angle(0.0)
+        };
+        closer.update_post_association(f, loop_pose, map_landmarks, {}, lap_res);
+    }
+    const std::vector<mapping::FrameLandmarkAssociation> start_assocs = {
+        mapping::FrameLandmarkAssociation{
+            .track_id = utils::TrackId{900},
+            .detection_id = utils::DetectionId{900},
+            .landmark_id = utils::LandmarkId{1},
+            .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+            .mahalanobis_distance = 0.2
+        },
+        mapping::FrameLandmarkAssociation{
+            .track_id = utils::TrackId{901},
+            .detection_id = utils::DetectionId{901},
+            .landmark_id = utils::LandmarkId{2},
+            .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+            .mahalanobis_distance = 0.2
+        }
+    };
+    closer.update_post_association(
+        121,
+        geometry::Pose2d::identity(),
+        map_landmarks,
+        start_assocs,
+        lap_res
+    );
+    EXPECT_TRUE(closer.has_completed_lap());
+    EXPECT_TRUE(closer.completed_lap_count() == 1);
+
+    // Advance past closed_loop_hold_frames (121 + 45 = 166) so the car is genuinely lost (!in_closed_loop).
+    // Inject a massive kidnapped-robot error (+30m, -25m, +135 deg) while driving along s = 4..12m.
+    const geometry::Pose2d kidnap_offset{
+        .translation = utils::pos2d(30.0, -25.0),
+        .yaw = utils::degAngle(135.0)
+    };
+    bool recovered = false;
+    uint64_t recovery_frame = 0;
+    geometry::Pose2d recovered_pose{};
+    geometry::Pose2d recovery_gt_pose{};
+
+    for (uint64_t step = 0; step < 12; ++step) {
+        const uint64_t f = 200 + step;
+        const double s = 3.5 + 0.65 * static_cast<double>(step);
+        const double cy = 0.008 * s * s - 0.05 * s;
+        const double yaw_rad = std::atan(0.016 * s - 0.05);
+        const geometry::Pose2d gt_pose{
+            .translation = utils::pos2d(s, cy),
+            .yaw = utils::angle(yaw_rad)
+        };
+        const geometry::Pose2d kidnapped_pred_pose = kidnap_offset.compose(gt_pose);
+
+        std::vector<tracking::ConeTrack> query_tracks;
+        for (size_t i = 0; i < map_landmarks.size(); ++i) {
+            const utils::Position2d loc =
+                gt_pose.inverse_transform_point(map_landmarks[i].position);
+            const double lx = utils::siValue(loc).x();
+            const double r = utils::siValue(utils::norm(loc));
+            if (lx > 1.5 && r <= 14.5) {
+                query_tracks.push_back(make_test_track(
+                    500 + i,
+                    f,
+                    loc,
+                    map_landmarks[i].color,
+                    0.015
+                ));
+            }
+        }
+
+        const loop_closure::LoopClosureResult res =
+            closer.evaluate(query_tracks, make_test_odom(f, kidnapped_pred_pose), map_landmarks);
+        if (step == 0) {
+            // Single frame must NEVER trigger an unconfirmed global teleport!
+            EXPECT_TRUE(!res.is_verified());
+        }
+        if (res.status == loop_closure::LoopClosureStatus::Verified) {
+            recovered = true;
+            recovery_frame = f;
+            recovered_pose = res.aligned_odometry.current_pose;
+            recovery_gt_pose = gt_pose;
+            break;
+        }
+    }
+
+    EXPECT_TRUE(recovered);
+    EXPECT_TRUE(recovery_frame >= 203); // Required >= 2.0m travel & >= 3 consistent frames.
+    if (recovered) {
+        const double pos_err_m = utils::siValue(
+            utils::distance(recovered_pose.translation, recovery_gt_pose.translation)
+        );
+        const double yaw_err_deg = std::abs(
+            utils::degValue(geometry::wrap_angle(recovered_pose.yaw - recovery_gt_pose.yaw))
+        );
+        EXPECT_TRUE(pos_err_m < 0.10);
+        EXPECT_TRUE(yaw_err_deg < 1.0);
+    }
+}
+
 // 5. End-to-end real video full-lap loop closure and lap completion verification on bcn_trackdrive.
 void test_real_video_full_lap_loop_closure() {
     const std::string video_path =
@@ -836,6 +1322,9 @@ int main() {
     test_rejection_of_repeated_patterns_and_degenerate_arrangements();
     test_closed_loop_reoptimization_and_before_after_correction_snapshot();
     test_verified_lap_completion_requires_excursion_and_correspondence();
+    test_post_lap_map_anchoring_and_sliding_window_relocalization();
+    test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection();
+    test_global_map_relocalization_recovers_from_arbitrary_pose_loss();
     test_real_video_full_lap_loop_closure();
 
     if (g_failures > 0) {
