@@ -1552,7 +1552,10 @@ LoopClosureResult LoopCloser::evaluate(
             this->pending_global_reloc_ = std::move(seed);
         }
 
-        if (result.status == LoopClosureStatus::Inactive) {
+        // Do not publish LoopClosureStatus::Verified until multi-frame/multi-meter temporal
+        // confirmation succeeds; only surface rejection diagnostics when seeding.
+        if (result.status == LoopClosureStatus::Inactive &&
+            attempt.status != LoopClosureStatus::Verified) {
             result.status = attempt.status;
             result.diagnostics.status = attempt.status;
         }
