@@ -222,6 +222,200 @@ struct PoseCluster {
     return query_cones;
 }
 
+// Collects ALL earlier-pass Confirmed landmarks across the entire map for global relocalization
+// without restricting by predicted pose radius or predicted heading.
+[[nodiscard]] std::vector<HistoricalLandmark> collect_all_confirmed_map_landmarks(
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const LoopClosureConfig& config
+) {
+    std::vector<HistoricalLandmark> all_landmarks;
+    all_landmarks.reserve(landmarks.size());
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (lm.status != mapping::LandmarkStatus::Confirmed ||
+            lm.observation_history.empty()) {
+            continue;
+        }
+        if (current_frame < lm.created_frame + config.reobservation_min_frame_gap) {
+            continue;
+        }
+        all_landmarks.push_back(HistoricalLandmark{
+            .landmark = &lm,
+            .world_pos_m = utils::siValue(lm.position),
+            .world_cov_m2 = utils::siValue(lm.marginal_covariance),
+            .color = lm.color,
+            .color_evidence = lm.color_evidence
+        });
+    }
+    return all_landmarks;
+}
+
+// Filters a map landmark pool to those within `radius_m` of `center_pos_m`.
+[[nodiscard]] std::vector<HistoricalLandmark> filter_landmarks_near_pose(
+    std::span<const HistoricalLandmark> all_landmarks,
+    const Eigen::Vector2d& center_pos_m,
+    double radius_m
+) {
+    const double radius_sq = radius_m * radius_m;
+    std::vector<HistoricalLandmark> nearby;
+    nearby.reserve(32);
+    for (const HistoricalLandmark& hlm : all_landmarks) {
+        if ((hlm.world_pos_m - center_pos_m).squaredNorm() <= radius_sq) {
+            nearby.push_back(hlm);
+        }
+    }
+    return nearby;
+}
+
+// Ordered pair of nearby map landmarks indexed by Euclidean baseline distance for fast global matching.
+struct IndexedMapPair {
+    double dist_m{0.0};
+    double ang_w_rad{0.0};
+    size_t j1{0};
+    size_t j2{0};
+    double yaw1_rad{0.0};
+    double yaw2_rad{0.0};
+};
+
+// Generates pose-prior-free SE(2) hypotheses across the entire confirmed map using baseline-distance
+// indexing, color compatibility, and map-intrinsic Pass-1 heading consistency.
+[[nodiscard]] std::vector<RawPoseHypothesis> generate_global_pair_hypotheses(
+    std::span<const QueryCone> query_cones,
+    std::span<const HistoricalLandmark> all_landmarks,
+    const LoopClosureConfig& config
+) {
+    if (query_cones.size() < 2 || all_landmarks.size() < 2) {
+        return {};
+    }
+
+    // Select up to global_reloc_max_query_cones closest cones to keep pairwise search bounded.
+    std::vector<size_t> q_indices(query_cones.size());
+    for (size_t i = 0; i < query_cones.size(); ++i) {
+        q_indices[i] = i;
+    }
+    std::ranges::sort(q_indices, [&](size_t a, size_t b) {
+        return query_cones[a].local_pos_m.squaredNorm() <
+               query_cones[b].local_pos_m.squaredNorm();
+    });
+    const size_t max_q = std::max<size_t>(2, config.global_reloc_max_query_cones);
+    if (q_indices.size() > max_q) {
+        q_indices.resize(max_q);
+    }
+
+    const double min_baseline_m = utils::siValue(config.min_pair_baseline);
+    const double max_dist_mismatch_m =
+        utils::siValue(config.global_reloc_max_pair_distance_mismatch);
+    const double max_heading_diff_rad = utils::siValue(config.max_candidate_heading_diff);
+
+    double max_query_pair_dist_m = 0.0;
+    for (size_t a = 0; a < q_indices.size(); ++a) {
+        for (size_t b = a + 1; b < q_indices.size(); ++b) {
+            const double d =
+                (query_cones[q_indices[b]].local_pos_m - query_cones[q_indices[a]].local_pos_m)
+                    .norm();
+            max_query_pair_dist_m = std::max(max_query_pair_dist_m, d);
+        }
+    }
+    if (max_query_pair_dist_m < min_baseline_m) {
+        return {};
+    }
+
+    const double max_map_pair_dist_m = max_query_pair_dist_m + max_dist_mismatch_m;
+    const double max_map_pair_dist_sq = max_map_pair_dist_m * max_map_pair_dist_m;
+    const double min_map_pair_dist_m = std::max(0.0, min_baseline_m - max_dist_mismatch_m);
+    const double min_map_pair_dist_sq = min_map_pair_dist_m * min_map_pair_dist_m;
+
+    // Precompute nominal Pass-1 travel heading per landmark once.
+    constexpr double nominal_lookup_range_m = 6.0;
+    std::vector<double> lm_pass1_yaws(all_landmarks.size(), 0.0);
+    for (size_t j = 0; j < all_landmarks.size(); ++j) {
+        lm_pass1_yaws[j] = find_pass1_vehicle_yaw_at_range(
+            *all_landmarks[j].landmark,
+            nominal_lookup_range_m,
+            config.reobservation_min_frame_gap
+        );
+    }
+
+    std::vector<IndexedMapPair> map_pairs;
+    map_pairs.reserve(all_landmarks.size() * 16);
+    for (size_t j1 = 0; j1 < all_landmarks.size(); ++j1) {
+        for (size_t j2 = 0; j2 < all_landmarks.size(); ++j2) {
+            if (j1 == j2) {
+                continue;
+            }
+            const Eigen::Vector2d dp_w =
+                all_landmarks[j2].world_pos_m - all_landmarks[j1].world_pos_m;
+            const double d_sq = dp_w.squaredNorm();
+            if (d_sq < min_map_pair_dist_sq || d_sq > max_map_pair_dist_sq) {
+                continue;
+            }
+            map_pairs.push_back(IndexedMapPair{
+                .dist_m = std::sqrt(d_sq),
+                .ang_w_rad = std::atan2(dp_w.y(), dp_w.x()),
+                .j1 = j1,
+                .j2 = j2,
+                .yaw1_rad = lm_pass1_yaws[j1],
+                .yaw2_rad = lm_pass1_yaws[j2]
+            });
+        }
+    }
+    std::ranges::sort(map_pairs, {}, &IndexedMapPair::dist_m);
+
+    std::vector<RawPoseHypothesis> hypotheses;
+    for (size_t a = 0; a < q_indices.size(); ++a) {
+        const QueryCone& qc1 = query_cones[q_indices[a]];
+        for (size_t b = a + 1; b < q_indices.size(); ++b) {
+            const QueryCone& qc2 = query_cones[q_indices[b]];
+            const Eigen::Vector2d dp_loc = qc2.local_pos_m - qc1.local_pos_m;
+            const double d_loc = dp_loc.norm();
+            if (d_loc < min_baseline_m) {
+                continue;
+            }
+            const double ang_loc = std::atan2(dp_loc.y(), dp_loc.x());
+
+            const auto lo = std::ranges::lower_bound(
+                map_pairs,
+                d_loc - max_dist_mismatch_m,
+                {},
+                &IndexedMapPair::dist_m
+            );
+            const auto hi = std::ranges::upper_bound(
+                map_pairs,
+                d_loc + max_dist_mismatch_m,
+                {},
+                &IndexedMapPair::dist_m
+            );
+            for (auto it = lo; it != hi; ++it) {
+                const HistoricalLandmark& h1 = all_landmarks[it->j1];
+                const HistoricalLandmark& h2 = all_landmarks[it->j2];
+                if (!perception::are_cone_colors_compatible(qc1.color, h1.color) ||
+                    !perception::are_cone_colors_compatible(qc2.color, h2.color)) {
+                    continue;
+                }
+                const double cand_yaw =
+                    std::remainder(it->ang_w_rad - ang_loc, 2.0 * std::numbers::pi);
+                if (std::abs(std::remainder(cand_yaw - it->yaw1_rad, 2.0 * std::numbers::pi)) >
+                        max_heading_diff_rad ||
+                    std::abs(std::remainder(cand_yaw - it->yaw2_rad, 2.0 * std::numbers::pi)) >
+                        max_heading_diff_rad) {
+                    continue;
+                }
+                const Eigen::Matrix2d rot =
+                    geometry::Pose2d{.yaw = utils::angle(cand_yaw)}.rotation_matrix();
+                const Eigen::Vector2d cand_t = 0.5 * (
+                    (h1.world_pos_m - rot * qc1.local_pos_m) +
+                    (h2.world_pos_m - rot * qc2.local_pos_m)
+                );
+                hypotheses.push_back(RawPoseHypothesis{
+                    .translation_m = cand_t,
+                    .yaw_rad = cand_yaw
+                });
+            }
+        }
+    }
+    return hypotheses;
+}
+
 // Generates candidate SE(2) vehicle poses from distance- and color-compatible 2-cone baseline pairs.
 [[nodiscard]] std::vector<RawPoseHypothesis> generate_raw_pair_hypotheses(
     std::span<const QueryCone> query_cones,
@@ -490,7 +684,8 @@ void score_pose_cluster(
     std::span<const std::pair<size_t, size_t>> matches,
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> candidate_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    bool constrain_to_prediction = true
 ) noexcept {
     if (matches.size() < 2) {
         return initial_pose;
@@ -541,17 +736,23 @@ void score_pose_cluster(
     const Eigen::Matrix2d r_svd = v_mat * d_mat * u_mat.transpose();
     double refined_yaw = std::atan2(r_svd(1, 0), r_svd(0, 0));
 
-    const double pred_yaw = utils::siValue(predicted_pose.yaw);
-    const double max_yaw_corr = utils::siValue(config.max_pose_yaw_correction);
+    const geometry::Pose2d& ref_pose = constrain_to_prediction ? predicted_pose : initial_pose;
+    const double ref_yaw = utils::siValue(ref_pose.yaw);
+    const double max_yaw_corr = constrain_to_prediction
+        ? utils::siValue(config.max_pose_yaw_correction)
+        : utils::siValue(config.global_reloc_local_refine_yaw_limit);
     const double dyaw =
-        std::clamp(std::remainder(refined_yaw - pred_yaw, 2.0 * std::numbers::pi), -max_yaw_corr, max_yaw_corr);
-    refined_yaw = std::remainder(pred_yaw + dyaw, 2.0 * std::numbers::pi);
+        std::clamp(std::remainder(refined_yaw - ref_yaw, 2.0 * std::numbers::pi), -max_yaw_corr, max_yaw_corr);
+    refined_yaw = std::remainder(ref_yaw + dyaw, 2.0 * std::numbers::pi);
 
     const Eigen::Matrix2d rot =
         geometry::Pose2d{.yaw = utils::angle(refined_yaw)}.rotation_matrix();
     const Eigen::Vector2d refined_t = mean_world - rot * mean_loc;
-    const Eigen::Vector2d pred_t = utils::siValue(predicted_pose.translation);
-    if ((refined_t - pred_t).norm() > utils::siValue(config.max_pose_translation_correction)) {
+    const Eigen::Vector2d ref_t = utils::siValue(ref_pose.translation);
+    const double max_trans_limit_m = constrain_to_prediction
+        ? utils::siValue(config.max_pose_translation_correction)
+        : utils::siValue(config.global_reloc_local_refine_trans_limit);
+    if ((refined_t - ref_t).norm() > max_trans_limit_m) {
         return initial_pose;
     }
 
@@ -567,7 +768,8 @@ void score_pose_cluster(
     const geometry::Pose2d& predicted_pose,
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> candidate_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    bool constrain_to_prediction = true
 ) {
     const geometry::Pose2d seed_pose{
         .translation = utils::pos2d(cluster.mean_translation_m()),
@@ -586,7 +788,8 @@ void score_pose_cluster(
         initial_matches,
         query_cones,
         candidate_landmarks,
-        config
+        config,
+        constrain_to_prediction
     );
     const std::vector<std::pair<size_t, size_t>> final_matches =
         match_one_to_one_correspondences(
@@ -804,6 +1007,258 @@ void score_pose_cluster(
     return LoopClosureStatus::Verified;
 }
 
+// Populates a verified LoopClosureResult from an accepted constellation candidate.
+void populate_accepted_closure_result(
+    LoopClosureResult& result,
+    const LoopClosureCandidate& accepted,
+    uint64_t current_frame
+) {
+    result.status = LoopClosureStatus::Verified;
+    result.diagnostics.status = LoopClosureStatus::Verified;
+    result.aligned_odometry.current_pose = accepted.candidate_pose;
+    result.allow_inter_pass_reobservation = true;
+    result.in_mapped_corridor = true;
+    result.closure_triggered_this_frame = true;
+    result.accepted_candidate = accepted;
+    result.active_correspondences = accepted.correspondences;
+
+    uint64_t earliest_frame = current_frame;
+    std::optional<utils::PoseId> earliest_pose_id{};
+    for (const VerifiedLandmarkCorrespondence& c : accepted.correspondences) {
+        if (c.landmark_created_frame < earliest_frame) {
+            earliest_frame = c.landmark_created_frame;
+            earliest_pose_id = c.landmark_created_pose_id;
+        }
+    }
+    result.earliest_matched_pose_id = earliest_pose_id;
+    result.earliest_matched_frame = earliest_frame;
+
+    result.diagnostics.verified_inlier_count = accepted.inlier_count;
+    result.diagnostics.pose_translation_correction =
+        utils::norm(accepted.pose_correction.translation);
+    result.diagnostics.pose_yaw_correction = accepted.pose_correction.yaw;
+    result.diagnostics.verified_rms_residual = accepted.rms_residual;
+}
+
+// Builds a stricter verification config for pose-prior-free global map relocalization.
+[[nodiscard]] LoopClosureConfig make_global_reloc_config(
+    const LoopClosureConfig& config
+) noexcept {
+    LoopClosureConfig global_cfg = config;
+    global_cfg.min_verified_inliers =
+        std::max(config.min_verified_inliers, config.global_reloc_min_inliers);
+    global_cfg.max_verified_rms_residual =
+        std::min(config.max_verified_rms_residual, config.global_reloc_max_rms_residual);
+    global_cfg.ambiguous_cost_ratio_margin =
+        std::max(config.ambiguous_cost_ratio_margin, config.global_reloc_ambiguous_cost_ratio_margin);
+    return global_cfg;
+}
+
+// Appends unique confirmed landmark IDs from a set of verified correspondences.
+void record_unique_landmark_ids(
+    std::vector<utils::LandmarkId>& unique_ids,
+    std::span<const VerifiedLandmarkCorrespondence> correspondences
+) {
+    for (const VerifiedLandmarkCorrespondence& c : correspondences) {
+        if (std::ranges::find(unique_ids, c.landmark_id) == unique_ids.end()) {
+            unique_ids.push_back(c.landmark_id);
+        }
+    }
+}
+
+// Evaluates a single odometry-propagated global relocalization pose directly against nearby map landmarks.
+[[nodiscard]] std::optional<LoopClosureCandidate> verify_propagated_global_candidate(
+    const geometry::Pose2d& expected_pose,
+    const geometry::Pose2d& predicted_pose,
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const LoopClosureConfig& config
+) {
+    const std::vector<HistoricalLandmark> all_landmarks =
+        collect_all_confirmed_map_landmarks(landmarks, current_frame, config);
+    const double local_eval_radius_m = utils::siValue(config.max_query_cone_range) + 3.0;
+    const std::vector<HistoricalLandmark> nearby = filter_landmarks_near_pose(
+        all_landmarks,
+        utils::siValue(expected_pose.translation),
+        local_eval_radius_m
+    );
+    if (nearby.size() < config.min_constellation_landmarks) {
+        return std::nullopt;
+    }
+
+    const double exp_yaw_rad = utils::siValue(expected_pose.yaw);
+    const PoseCluster seed_cluster{
+        .sum_translation_m = utils::siValue(expected_pose.translation),
+        .sum_cos_yaw = std::cos(exp_yaw_rad),
+        .sum_sin_yaw = std::sin(exp_yaw_rad),
+        .count = 1
+    };
+    LoopClosureCandidate cand = evaluate_and_refine_candidate(
+        seed_cluster,
+        predicted_pose,
+        query_cones,
+        nearby,
+        config,
+        false
+    );
+
+    const LoopClosureConfig global_cfg = make_global_reloc_config(config);
+    const size_t min_req_inliers = std::max(
+        global_cfg.min_verified_inliers,
+        (query_cones.size() * global_cfg.min_inlier_numerator) /
+            std::max<size_t>(1, global_cfg.min_inlier_denominator)
+    );
+    if (cand.inlier_count < min_req_inliers ||
+        !cand.has_cross_track_diversity ||
+        cand.spatial_spread < global_cfg.min_constellation_spread ||
+        cand.lateral_span < global_cfg.min_lateral_span ||
+        cand.rms_residual > global_cfg.max_verified_rms_residual) {
+        return std::nullopt;
+    }
+
+    const utils::Length trans_err =
+        utils::distance(cand.candidate_pose.translation, expected_pose.translation);
+    const utils::Angle yaw_err = utils::abs(
+        geometry::wrap_angle(cand.candidate_pose.yaw - expected_pose.yaw)
+    );
+    if (trans_err > config.global_reloc_temporal_trans_tol ||
+        yaw_err > config.global_reloc_temporal_yaw_tol) {
+        return std::nullopt;
+    }
+
+    cand.accepted = true;
+    cand.status = LoopClosureStatus::Verified;
+    return cand;
+}
+
+// Evaluates global full-map constellation candidates independent of the drifted odometry prediction.
+struct GlobalRelocalizationAttempt {
+    LoopClosureStatus status{LoopClosureStatus::RejectedInsufficientInliers};
+    size_t map_landmarks_count{0};
+    size_t raw_hypotheses_count{0};
+    size_t clusters_count{0};
+    std::vector<LoopClosureCandidate> candidates{};
+};
+
+[[nodiscard]] GlobalRelocalizationAttempt evaluate_global_map_relocalization(
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const geometry::Pose2d& predicted_pose,
+    const LoopClosureConfig& config
+) {
+    GlobalRelocalizationAttempt attempt;
+    const std::vector<HistoricalLandmark> all_landmarks =
+        collect_all_confirmed_map_landmarks(landmarks, current_frame, config);
+    attempt.map_landmarks_count = all_landmarks.size();
+    if (all_landmarks.size() < config.min_constellation_landmarks) {
+        return attempt;
+    }
+
+    const std::vector<RawPoseHypothesis> raw_hypotheses =
+        generate_global_pair_hypotheses(query_cones, all_landmarks, config);
+    attempt.raw_hypotheses_count = raw_hypotheses.size();
+    if (raw_hypotheses.empty()) {
+        return attempt;
+    }
+
+    // Cluster raw global hypotheses using spatial-neighborhood scoring around each cluster center.
+    const double cluster_rad_m = utils::siValue(config.hypothesis_cluster_radius);
+    const double cluster_yaw_rad = utils::siValue(config.hypothesis_cluster_yaw);
+    std::vector<PoseCluster> clusters;
+    for (const RawPoseHypothesis& hyp : raw_hypotheses) {
+        bool merged = false;
+        for (PoseCluster& cl : clusters) {
+            const double dt_m = (hyp.translation_m - cl.mean_translation_m()).norm();
+            const double dyaw_rad = std::abs(
+                std::remainder(hyp.yaw_rad - cl.mean_yaw_rad(), 2.0 * std::numbers::pi)
+            );
+            if (dt_m <= cluster_rad_m && dyaw_rad <= cluster_yaw_rad) {
+                cl.sum_translation_m += hyp.translation_m;
+                cl.sum_cos_yaw += std::cos(hyp.yaw_rad);
+                cl.sum_sin_yaw += std::sin(hyp.yaw_rad);
+                ++cl.count;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            clusters.push_back(PoseCluster{
+                .sum_translation_m = hyp.translation_m,
+                .sum_cos_yaw = std::cos(hyp.yaw_rad),
+                .sum_sin_yaw = std::sin(hyp.yaw_rad),
+                .count = 1
+            });
+        }
+    }
+
+    // Pre-rank by hypothesis vote count before scoring the top clusters against local map neighborhoods.
+    constexpr size_t max_pre_score_clusters = 16;
+    if (clusters.size() > max_pre_score_clusters) {
+        std::ranges::partial_sort(
+            clusters,
+            clusters.begin() + static_cast<std::ptrdiff_t>(max_pre_score_clusters),
+            [](const PoseCluster& a, const PoseCluster& b) { return a.count > b.count; }
+        );
+        clusters.resize(max_pre_score_clusters);
+    }
+
+    const double local_eval_radius_m = utils::siValue(config.max_query_cone_range) + 3.0;
+    for (PoseCluster& cl : clusters) {
+        const std::vector<HistoricalLandmark> nearby =
+            filter_landmarks_near_pose(all_landmarks, cl.mean_translation_m(), local_eval_radius_m);
+        score_pose_cluster(cl, query_cones, nearby, config);
+    }
+    std::ranges::sort(clusters, [](const PoseCluster& a, const PoseCluster& b) {
+        if (a.rough_inliers != b.rough_inliers) {
+            return a.rough_inliers > b.rough_inliers;
+        }
+        if (std::abs(a.rough_cost - b.rough_cost) > 1.0e-6) {
+            return a.rough_cost < b.rough_cost;
+        }
+        return a.count > b.count;
+    });
+
+    attempt.clusters_count = clusters.size();
+    const size_t max_eval =
+        std::min(clusters.size(), std::max<size_t>(2, config.global_reloc_max_clusters));
+    attempt.candidates.reserve(max_eval);
+    for (size_t i = 0; i < max_eval; ++i) {
+        const std::vector<HistoricalLandmark> nearby = filter_landmarks_near_pose(
+            all_landmarks,
+            clusters[i].mean_translation_m(),
+            local_eval_radius_m
+        );
+        attempt.candidates.push_back(evaluate_and_refine_candidate(
+            clusters[i],
+            predicted_pose,
+            query_cones,
+            nearby,
+            config,
+            false
+        ));
+    }
+
+    std::ranges::sort(
+        attempt.candidates,
+        [](const LoopClosureCandidate& a, const LoopClosureCandidate& b) {
+            if (a.inlier_count != b.inlier_count) {
+                return a.inlier_count > b.inlier_count;
+            }
+            return a.total_cost < b.total_cost;
+        }
+    );
+
+    const LoopClosureConfig global_cfg = make_global_reloc_config(config);
+    attempt.status = classify_candidates_and_reject_ambiguity(
+        attempt.candidates,
+        query_cones.size(),
+        global_cfg
+    );
+    return attempt;
+}
+
 } // namespace
 
 const char* loop_closure_status_to_label(LoopClosureStatus status) noexcept {
@@ -843,6 +1298,7 @@ LoopCloser::LoopCloser(const LoopClosureConfig& config)
 
 void LoopCloser::reset() noexcept {
     this->last_inter_pass_match_frame_.reset();
+    this->pending_global_reloc_.reset();
     this->lap_tracking_initialized_ = false;
     this->initial_start_frame_ = 1;
     this->current_lap_start_frame_ = 1;
@@ -961,6 +1417,7 @@ LoopClosureResult LoopCloser::evaluate(
             result.diagnostics.pose_translation_correction = utils::length(shift_m);
         }
 
+        this->pending_global_reloc_.reset();
         result.status = LoopClosureStatus::TrackingClosedLoop;
         result.allow_inter_pass_reobservation = true;
         result.closure_triggered_this_frame = !in_closed_loop;
@@ -975,6 +1432,135 @@ LoopClosureResult LoopCloser::evaluate(
         return result;
     }
 
+    const std::vector<QueryCone> query_cones =
+        collect_query_cones(tracks, this->config_);
+    result.diagnostics.query_cones_count = query_cones.size();
+
+    // Helper running pose-prior-free global full-map relocalization ONLY after a full lap is
+    // completed and closed-loop tracking has genuinely lost lock (!in_closed_loop).
+    // Uses a hypothesize-and-verify state machine: seeds a candidate via full-map constellation
+    // search, then propagates it forward via odometry and verifies locally across >= 2m of travel
+    // and multiple frames/landmarks so visually similar corners cannot trigger false teleports.
+    auto try_global_relocalization = [&]() {
+        const size_t min_global_inliers =
+            std::max(this->config_.min_verified_inliers, this->config_.global_reloc_min_inliers);
+        if (this->completed_lap_count_ == 0 ||
+            in_closed_loop ||
+            query_cones.size() < min_global_inliers) {
+            return;
+        }
+
+        // Step 1: If we already have a pending global hypothesis, propagate it via odometry
+        // and verify directly against the nearby map landmarks in O(1) time.
+        if (this->pending_global_reloc_.has_value()) {
+            PendingGlobalRelocalization& pending = *this->pending_global_reloc_;
+            const bool frame_gap_ok =
+                (current_frame > pending.last_verified_frame) &&
+                (current_frame <=
+                 pending.last_verified_frame + this->config_.global_reloc_temporal_max_frame_gap);
+            if (!frame_gap_ok) {
+                this->pending_global_reloc_.reset();
+            } else {
+                const geometry::Pose2d odom_delta = geometry::Pose2d::between(
+                    pending.last_predicted_pose,
+                    predicted_odometry.current_pose
+                );
+                const geometry::Pose2d expected_pose =
+                    pending.last_candidate_pose.compose(odom_delta);
+                if (std::optional<LoopClosureCandidate> verified =
+                        verify_propagated_global_candidate(
+                            expected_pose,
+                            predicted_odometry.current_pose,
+                            query_cones,
+                            landmarks,
+                            current_frame,
+                            this->config_
+                        )) {
+                    const double step_m = utils::siValue(utils::norm(odom_delta.translation));
+                    if (std::isfinite(step_m) &&
+                        step_m <= utils::siValue(this->config_.max_valid_odometry_step)) {
+                        pending.accumulated_travel_m += step_m;
+                    }
+                    pending.last_verified_frame = current_frame;
+                    pending.last_predicted_pose = predicted_odometry.current_pose;
+                    pending.last_candidate_pose = verified->candidate_pose;
+                    ++pending.consistent_frames;
+                    pending.consecutive_misses = 0;
+                    record_unique_landmark_ids(
+                        pending.confirmed_landmark_ids,
+                        verified->correspondences
+                    );
+
+                    const double min_travel_m =
+                        utils::siValue(this->config_.global_reloc_min_confirmation_travel);
+                    const bool has_enough_frames =
+                        pending.consistent_frames >= this->config_.global_reloc_min_consistent_frames;
+                    const bool has_enough_travel =
+                        pending.accumulated_travel_m >= min_travel_m;
+                    const bool has_enough_landmarks =
+                        pending.confirmed_landmark_ids.size() >=
+                            this->config_.global_reloc_min_unique_landmarks ||
+                        (pending.consistent_frames >=
+                             this->config_.global_reloc_min_consistent_frames + 1 &&
+                         pending.confirmed_landmark_ids.size() >= min_global_inliers);
+
+                    if (has_enough_frames && has_enough_travel && has_enough_landmarks) {
+                        this->pending_global_reloc_.reset();
+                        ++this->total_closures_verified_;
+                        populate_accepted_closure_result(result, *verified, current_frame);
+                        result.candidates = {*verified};
+                    }
+                    return;
+                }
+
+                ++pending.consecutive_misses;
+                if (pending.consecutive_misses <= this->config_.global_reloc_max_consecutive_misses) {
+                    return;
+                }
+                this->pending_global_reloc_.reset();
+            }
+        }
+
+        // Step 2: No active pending hypothesis — run a full-map constellation search to seed one.
+        GlobalRelocalizationAttempt attempt = evaluate_global_map_relocalization(
+            query_cones,
+            landmarks,
+            current_frame,
+            predicted_odometry.current_pose,
+            this->config_
+        );
+        result.diagnostics.candidate_landmarks_count =
+            std::max(result.diagnostics.candidate_landmarks_count, attempt.map_landmarks_count);
+        result.diagnostics.raw_pair_hypotheses_count += attempt.raw_hypotheses_count;
+        result.diagnostics.distinct_candidates_count += attempt.clusters_count;
+        this->total_candidates_evaluated_ += attempt.clusters_count;
+        if (attempt.status == LoopClosureStatus::RejectedAmbiguousPattern) {
+            ++this->total_ambiguous_rejected_;
+        }
+
+        if (attempt.status == LoopClosureStatus::Verified && !attempt.candidates.empty()) {
+            const LoopClosureCandidate& cand = attempt.candidates.front();
+            PendingGlobalRelocalization seed{
+                .last_verified_frame = current_frame,
+                .last_predicted_pose = predicted_odometry.current_pose,
+                .last_candidate_pose = cand.candidate_pose,
+                .accumulated_travel_m = 0.0,
+                .consistent_frames = 1,
+                .consecutive_misses = 0
+            };
+            record_unique_landmark_ids(seed.confirmed_landmark_ids, cand.correspondences);
+            this->pending_global_reloc_ = std::move(seed);
+        }
+
+        if (result.status == LoopClosureStatus::Inactive) {
+            result.status = attempt.status;
+            result.diagnostics.status = attempt.status;
+        }
+        if (result.candidates.empty()) {
+            result.candidates = std::move(attempt.candidates);
+        }
+    };
+
     // For sparse maps (< min_sparse_map_landmarks, e.g. synthetic single-cone unit tests) or once closed-loop
     // tracking is active in a tight corner with < min_constellation_landmarks visible, allow direct association.
     if (candidate_landmarks.size() < this->config_.min_constellation_landmarks) {
@@ -984,16 +1570,14 @@ LoopClosureResult LoopCloser::evaluate(
         result.allow_inter_pass_reobservation =
             in_closed_loop || (landmarks.size() < this->config_.min_sparse_map_landmarks);
         result.diagnostics.status = result.status;
+        try_global_relocalization();
         result.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
         result.diagnostics.total_closures_verified = this->total_closures_verified_;
         result.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
         return result;
     }
 
-    // Phase 1: Constellation candidate generation, 1-to-1 geometric verification, and ambiguity rejection.
-    const std::vector<QueryCone> query_cones =
-        collect_query_cones(tracks, this->config_);
-    result.diagnostics.query_cones_count = query_cones.size();
+    // Phase 1: Local constellation candidate generation, 1-to-1 geometric verification, and ambiguity rejection.
     if (query_cones.size() < this->config_.min_verified_inliers) {
         result.status = in_closed_loop
             ? LoopClosureStatus::TrackingClosedLoop
@@ -1064,36 +1648,18 @@ LoopClosureResult LoopCloser::evaluate(
 
     if (verification_status == LoopClosureStatus::Verified &&
         !evaluated_candidates.empty()) {
+        this->pending_global_reloc_.reset();
         ++this->total_closures_verified_;
-        const LoopClosureCandidate& accepted = evaluated_candidates.front();
-        result.aligned_odometry.current_pose = accepted.candidate_pose;
-        result.allow_inter_pass_reobservation = true;
-        result.in_mapped_corridor = true;
-        result.closure_triggered_this_frame = true;
-        result.accepted_candidate = accepted;
-        result.active_correspondences = accepted.correspondences;
-
-        uint64_t earliest_frame = current_frame;
-        std::optional<utils::PoseId> earliest_pose_id{};
-        for (const VerifiedLandmarkCorrespondence& c : accepted.correspondences) {
-            if (c.landmark_created_frame < earliest_frame) {
-                earliest_frame = c.landmark_created_frame;
-                earliest_pose_id = c.landmark_created_pose_id;
-            }
+        populate_accepted_closure_result(result, evaluated_candidates.front(), current_frame);
+        result.candidates = std::move(evaluated_candidates);
+    } else {
+        if (in_closed_loop) {
+            result.allow_inter_pass_reobservation = true;
         }
-        result.earliest_matched_pose_id = earliest_pose_id;
-        result.earliest_matched_frame = earliest_frame;
-
-        result.diagnostics.verified_inlier_count = accepted.inlier_count;
-        result.diagnostics.pose_translation_correction =
-            utils::norm(accepted.pose_correction.translation);
-        result.diagnostics.pose_yaw_correction = accepted.pose_correction.yaw;
-        result.diagnostics.verified_rms_residual = accepted.rms_residual;
-    } else if (in_closed_loop) {
-        result.allow_inter_pass_reobservation = true;
+        result.candidates = std::move(evaluated_candidates);
+        try_global_relocalization();
     }
 
-    result.candidates = std::move(evaluated_candidates);
     result.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
     result.diagnostics.total_closures_verified = this->total_closures_verified_;
     result.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;

@@ -1758,10 +1758,12 @@ GlobalMapResult GlobalConeMap::update(
 
     // 4. Fuse unambiguous matches and initialize new Tentative landmarks for valid unmatched observations.
     // Once a full lap is completed, only allow initializing new landmarks when the vehicle is
-    // actively verified on the map so unlocalized/coasting frames never pollute the global map.
+    // actively locked onto verified earlier-pass landmarks (not merely coasting on the closed-loop
+    // hold timer with zero active correspondences) so unlocalized frames never pollute the global map.
     const bool allow_new_landmarks_this_frame =
         can_initialize_new_landmarks &&
-        (!loop_res.diagnostics.lap_completed || loop_res.is_verified());
+        (!loop_res.diagnostics.lap_completed ||
+         (loop_res.is_verified() && !loop_res.active_correspondences.empty()));
     std::vector<FrameLandmarkAssociation> associations = apply_landmark_associations(
         this->stored_landmarks,
         this->next_landmark_id,

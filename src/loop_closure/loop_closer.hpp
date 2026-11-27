@@ -62,6 +62,24 @@ struct LoopClosureConfig {
     utils::Angle hypothesis_cluster_yaw{utils::degAngle(6.0)};
     size_t max_published_candidates{6};
 
+    // Global full-map relocalization fallback parameters (active ONLY once a full lap has
+    // completed and local closed-loop tracking has genuinely lost lock).
+    size_t global_reloc_min_inliers{5};
+    utils::Length global_reloc_max_rms_residual{utils::length(0.35)};
+    utils::Length global_reloc_max_pair_distance_mismatch{utils::length(0.40)};
+    double global_reloc_ambiguous_cost_ratio_margin{1.50};
+    size_t global_reloc_max_query_cones{6};
+    size_t global_reloc_max_clusters{6};
+    uint32_t global_reloc_min_consistent_frames{3};
+    utils::Length global_reloc_min_confirmation_travel{utils::length(2.00)};
+    size_t global_reloc_min_unique_landmarks{6};
+    uint32_t global_reloc_max_consecutive_misses{2};
+    uint64_t global_reloc_temporal_max_frame_gap{5};
+    utils::Length global_reloc_temporal_trans_tol{utils::length(1.00)};
+    utils::Angle global_reloc_temporal_yaw_tol{utils::degAngle(10.0)};
+    utils::Length global_reloc_local_refine_trans_limit{utils::length(1.50)};
+    utils::Angle global_reloc_local_refine_yaw_limit{utils::degAngle(12.0)};
+
     // Geometric verification, arrangement diversity, and repeated-pattern ambiguity gates.
     utils::Length verification_inlier_radius{utils::length(0.65)};
     double verification_mahalanobis_gate{3.8};
@@ -230,8 +248,19 @@ public:
     }
 
 private:
+    struct PendingGlobalRelocalization {
+        uint64_t last_verified_frame{0};
+        geometry::Pose2d last_predicted_pose{geometry::Pose2d::identity()};
+        geometry::Pose2d last_candidate_pose{geometry::Pose2d::identity()};
+        double accumulated_travel_m{0.0};
+        uint32_t consistent_frames{0};
+        uint32_t consecutive_misses{0};
+        std::vector<utils::LandmarkId> confirmed_landmark_ids{};
+    };
+
     LoopClosureConfig config_{};
     std::optional<uint64_t> last_inter_pass_match_frame_{};
+    std::optional<PendingGlobalRelocalization> pending_global_reloc_{};
 
     bool lap_tracking_initialized_{false};
     uint64_t initial_start_frame_{1};
