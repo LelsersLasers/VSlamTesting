@@ -678,7 +678,8 @@ void score_pose_cluster(
 }
 
 // Refines a trial vehicle pose over matched 1-to-1 correspondences using inverse-variance weighted Kabsch SVD.
-[[nodiscard]] geometry::Pose2d refine_candidate_pose_weighted_se2(
+// Returns std::nullopt when the refined SE(2) pose violates the configured yaw or translation correction bounds.
+[[nodiscard]] std::optional<geometry::Pose2d> refine_candidate_pose_weighted_se2(
     const geometry::Pose2d& initial_pose,
     const geometry::Pose2d& predicted_pose,
     std::span<const std::pair<size_t, size_t>> matches,
@@ -741,9 +742,11 @@ void score_pose_cluster(
     const double max_yaw_corr = constrain_to_prediction
         ? utils::siValue(config.max_pose_yaw_correction)
         : utils::siValue(config.global_reloc_local_refine_yaw_limit);
-    const double dyaw =
-        std::clamp(std::remainder(refined_yaw - ref_yaw, 2.0 * std::numbers::pi), -max_yaw_corr, max_yaw_corr);
-    refined_yaw = std::remainder(ref_yaw + dyaw, 2.0 * std::numbers::pi);
+    const double raw_dyaw = std::remainder(refined_yaw - ref_yaw, 2.0 * std::numbers::pi);
+    if (std::abs(raw_dyaw) > max_yaw_corr) {
+        return std::nullopt;
+    }
+    refined_yaw = std::remainder(ref_yaw + raw_dyaw, 2.0 * std::numbers::pi);
 
     const Eigen::Matrix2d rot =
         geometry::Pose2d{.yaw = utils::angle(refined_yaw)}.rotation_matrix();
@@ -753,7 +756,7 @@ void score_pose_cluster(
         ? utils::siValue(config.max_pose_translation_correction)
         : utils::siValue(config.global_reloc_local_refine_trans_limit);
     if ((refined_t - ref_t).norm() > max_trans_limit_m) {
-        return initial_pose;
+        return std::nullopt;
     }
 
     return geometry::Pose2d{
@@ -782,7 +785,7 @@ void score_pose_cluster(
             candidate_landmarks,
             config
         );
-    const geometry::Pose2d refined_pose = refine_candidate_pose_weighted_se2(
+    const std::optional<geometry::Pose2d> refined_opt = refine_candidate_pose_weighted_se2(
         seed_pose,
         predicted_pose,
         initial_matches,
@@ -791,6 +794,14 @@ void score_pose_cluster(
         config,
         constrain_to_prediction
     );
+    if (!refined_opt.has_value()) {
+        LoopClosureCandidate rejected;
+        rejected.candidate_pose = seed_pose;
+        rejected.pose_correction = geometry::Pose2d::between(predicted_pose, seed_pose);
+        rejected.status = LoopClosureStatus::RejectedInsufficientInliers;
+        return rejected;
+    }
+    const geometry::Pose2d refined_pose = *refined_opt;
     const std::vector<std::pair<size_t, size_t>> final_matches =
         match_one_to_one_correspondences(
             refined_pose,
@@ -943,10 +954,10 @@ void score_pose_cluster(
         return LoopClosureStatus::RejectedInsufficientInliers;
     }
 
+    const size_t den = std::max<size_t>(1, config.min_inlier_denominator);
     const size_t min_req_inliers = std::max(
         config.min_verified_inliers,
-        (query_cones_count * config.min_inlier_numerator) /
-            std::max<size_t>(1, config.min_inlier_denominator)
+        (query_cones_count * config.min_inlier_numerator + den - 1) / den
     );
 
     for (LoopClosureCandidate& cand : candidates) {
@@ -1104,10 +1115,10 @@ void record_unique_landmark_ids(
     );
 
     const LoopClosureConfig global_cfg = make_global_reloc_config(config);
+    const size_t global_den = std::max<size_t>(1, global_cfg.min_inlier_denominator);
     const size_t min_req_inliers = std::max(
         global_cfg.min_verified_inliers,
-        (query_cones.size() * global_cfg.min_inlier_numerator) /
-            std::max<size_t>(1, global_cfg.min_inlier_denominator)
+        (query_cones.size() * global_cfg.min_inlier_numerator + global_den - 1) / global_den
     );
     if (cand.inlier_count < min_req_inliers ||
         !cand.has_cross_track_diversity ||
