@@ -241,8 +241,10 @@ void SlamBackend::reset() noexcept {
     this->full_lap_closure_optimized_ = false;
     this->closure_trigger_frame_ = 0;
     this->last_closure_opt_frame_ = 0;
+    this->closed_loop_window_min_pose_index_ = 0;
     this->pre_closure_trajectory_poses_.clear();
     this->pre_closure_landmark_positions_.clear();
+    this->anchored_landmark_positions_.clear();
 }
 
 geometry::Pose2d SlamBackend::predict_world_pose(
@@ -311,18 +313,23 @@ SlamBackendResult SlamBackend::update(
         (latest_frame >=
          this->last_closure_opt_frame_ + this->config_.closure_reopt_cooldown_frames);
 
-    // Only treat discrete closure transitions (or long-term landmark reobservations outside steady-state
-    // closed-loop tracking) as emergency out-of-cadence optimization triggers. Once in TrackingClosedLoop,
-    // new Pass-1 cone reobservations along Lap 2+ are optimized smoothly on the regular cadence.
+    // Distinguish pre-lap global loop-closure events (which trigger full-graph reoptimization to close Lap 1)
+    // from post-lap relocalization events (which always stay in anchored sliding-window mode so multi-lap
+    // raw odometry drift can never un-anchor or warp the converged Pass-1 map).
+    const bool is_post_lap_relocalization =
+        this->full_lap_closure_optimized_ &&
+        loop_closure.closure_triggered_this_frame &&
+        (loop_closure.status == loop_closure::LoopClosureStatus::Verified);
+    const bool is_pre_lap_closure_event =
+        !this->full_lap_closure_optimized_ &&
+        (loop_closure.closure_triggered_this_frame ||
+         (reobserved_long_term_landmark &&
+          loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop &&
+          cooldown_elapsed));
     const bool is_discrete_closure_event =
-        (loop_closure.closure_triggered_this_frame &&
-         (!this->full_lap_closure_optimized_ ||
-          loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop)) ||
-        (reobserved_long_term_landmark &&
-         loop_closure.status != loop_closure::LoopClosureStatus::TrackingClosedLoop &&
-         cooldown_elapsed);
+        is_pre_lap_closure_event || is_post_lap_relocalization;
     const bool has_closure_activity =
-        is_discrete_closure_event ||
+        is_pre_lap_closure_event ||
         reobserved_long_term_landmark ||
         loop_closure.is_verified();
 
@@ -373,7 +380,9 @@ SlamBackendResult SlamBackend::update(
             }
         }
     } else if (this->has_active_closure_baseline_) {
-        if (loop_closure.closure_triggered_this_frame && cooldown_elapsed) {
+        if (!this->full_lap_closure_optimized_ &&
+            loop_closure.closure_triggered_this_frame &&
+            cooldown_elapsed) {
             this->closure_trigger_frame_ = latest_frame;
             this->closure_snapshot_finalized_ = false;
         }
@@ -454,40 +463,58 @@ SlamBackendResult SlamBackend::update(
     }
 
     SlamBackendConfig build_cfg = this->config_;
-    if (this->full_lap_closure_optimized_ &&
-        !is_discrete_closure_event &&
-        !this->warm_start_state_.empty()) {
+    if (this->full_lap_closure_optimized_ && !this->warm_start_state_.empty()) {
         build_cfg.fix_historical_poses_outside_window = true;
     }
 
-    if ((loop_closure.closure_triggered_this_frame ||
+    if ((is_post_lap_relocalization ||
+         loop_closure.closure_triggered_this_frame ||
          (loop_closure.is_verified() && !this->full_lap_closure_optimized_)) &&
         loop_closure.aligned_odometry.frame_index == latest_frame &&
         !this->warm_start_state_.empty()) {
+        const geometry::Pose2d& aligned_pose = loop_closure.aligned_odometry.current_pose;
+        if (is_post_lap_relocalization && !this->latest_result_.optimized_trajectory.empty()) {
+            const geometry::Pose2d predicted_pose =
+                this->latest_result_.current_pose.compose(trajectory.back().relative_motion);
+            const utils::Length shift_trans =
+                utils::distance(aligned_pose.translation, predicted_pose.translation);
+            const utils::Angle shift_yaw =
+                utils::abs(geometry::wrap_angle(aligned_pose.yaw - predicted_pose.yaw));
+            if (shift_trans >= this->config_.relocalization_reset_trans_threshold ||
+                shift_yaw >= this->config_.relocalization_reset_yaw_threshold) {
+                // Break the closed-loop sliding window cleanly at the relocalized frame so drifted
+                // open-loop poses prior to relocalization cannot pull the vehicle back off the map.
+                this->closed_loop_window_min_pose_index_ = trajectory.size() - 1;
+            }
+        }
         const utils::VariableId tail_var =
             utils::pose_variable_id(trajectory.back().pose_id);
         if (tail_var.is_valid()) {
-            this->warm_start_state_.set_pose(
-                tail_var,
-                loop_closure.aligned_odometry.current_pose
-            );
+            this->warm_start_state_.set_pose(tail_var, aligned_pose);
         }
+    }
+
+    if (build_cfg.fix_historical_poses_outside_window) {
+        build_cfg.min_active_pose_index = this->closed_loop_window_min_pose_index_;
     }
 
     BuiltSlamProblem problem = build_slam_problem(
         trajectory,
         landmarks,
         build_cfg,
-        this->warm_start_state_.empty() ? nullptr : &this->warm_start_state_
+        this->warm_start_state_.empty() ? nullptr : &this->warm_start_state_,
+        this->anchored_landmark_positions_.empty() ? nullptr : &this->anchored_landmark_positions_
     );
 
     slam::OptimizerConfig solver_config = this->config_.optimizer;
-    if (is_discrete_closure_event && !build_cfg.fix_historical_poses_outside_window) {
+    if (is_discrete_closure_event) {
         this->last_closure_opt_frame_ = latest_frame;
-        solver_config.max_iterations = std::max(
-            solver_config.max_iterations,
-            this->config_.loop_closure_max_iterations
-        );
+        if (!build_cfg.fix_historical_poses_outside_window || is_post_lap_relocalization) {
+            solver_config.max_iterations = std::max(
+                solver_config.max_iterations,
+                this->config_.loop_closure_max_iterations
+            );
+        }
     }
 
     slam::State solved_state = std::move(problem.initial_state);
@@ -688,12 +715,44 @@ SlamBackendResult SlamBackend::update(
             }
         }
         const bool closes_to_start_zone =
-            loop_closure.diagnostics.lap_completed ||
-            (loop_closure.is_verified() &&
-             loop_closure.earliest_matched_frame > 0 &&
-             loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap);
-        if (closes_to_start_zone) {
+            !build_cfg.fix_historical_poses_outside_window &&
+            (loop_closure.diagnostics.lap_completed ||
+             (loop_closure.is_verified() &&
+              loop_closure.diagnostics.active_inter_pass_matches >= 2 &&
+              loop_closure.earliest_matched_frame > 0 &&
+              loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap));
+        if (closes_to_start_zone && !this->full_lap_closure_optimized_) {
             this->full_lap_closure_optimized_ = true;
+            this->anchored_landmark_positions_.clear();
+            for (const slam::State::VariableEntry& entry : this->warm_start_state_.entries()) {
+                if (std::holds_alternative<slam::Landmark2dBlock>(entry.storage)) {
+                    this->anchored_landmark_positions_.emplace(
+                        entry.id,
+                        std::get<slam::Landmark2dBlock>(entry.storage).value()
+                    );
+                }
+            }
+        } else if (this->full_lap_closure_optimized_) {
+            const size_t window = std::max<size_t>(1, this->config_.closed_loop_sliding_pose_window);
+            const uint64_t window_start_frame =
+                (trajectory.size() > window)
+                    ? trajectory[trajectory.size() - window].frame_index
+                    : trajectory.front().frame_index;
+            for (const mapping::GlobalLandmark& lm : landmarks) {
+                if (lm.status != mapping::LandmarkStatus::Confirmed ||
+                    lm.created_frame >= window_start_frame) {
+                    continue;
+                }
+                const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+                if (lm_var.is_valid() &&
+                    !this->anchored_landmark_positions_.contains(lm_var) &&
+                    this->warm_start_state_.contains(lm_var)) {
+                    this->anchored_landmark_positions_.emplace(
+                        lm_var,
+                        this->warm_start_state_.landmark(lm_var)
+                    );
+                }
+            }
         }
     }
 

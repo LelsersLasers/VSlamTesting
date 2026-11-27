@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "mapping/global_cone_map.hpp"
@@ -43,8 +44,14 @@ struct SlamBackendConfig {
     size_t max_historical_keyframes{90};
     size_t max_historical_obs_per_landmark{8};
     bool fix_historical_poses_outside_window{false};
+    size_t min_active_pose_index{0};
     utils::Length anchored_landmark_prior_sigma{utils::length(0.05)};
+    utils::Length anchored_reobs_sigma_floor{utils::length(0.15)};
     utils::AngularVariance closed_loop_max_yaw_var{utils::angularVariance(2.5e-4)};
+    utils::Length closed_loop_window_prior_trans_sigma{utils::length(1.5)};
+    utils::Angle closed_loop_window_prior_yaw_sigma{utils::degAngle(15.0)};
+    utils::Length relocalization_reset_trans_threshold{utils::length(0.75)};
+    utils::Angle relocalization_reset_yaw_threshold{utils::degAngle(4.0)};
 
     // Huber-gated trailing window parameters for synchronizing trajectory velocity/yaw-rate kinematics.
     utils::Speed max_kinematic_sync_dv{utils::speed(3.5)};
@@ -117,7 +124,8 @@ struct BuiltSlamProblem {
     const std::vector<odometry::TrajectoryNode>& trajectory,
     const std::vector<mapping::GlobalLandmark>& landmarks,
     const SlamBackendConfig& config = {},
-    const slam::State* warm_start_state = nullptr
+    const slam::State* warm_start_state = nullptr,
+    const std::unordered_map<utils::VariableId, utils::Position2d>* anchored_landmark_positions = nullptr
 );
 
 } // namespace estimator

@@ -244,8 +244,11 @@ private:
     if (config.fix_historical_poses_outside_window &&
         warm_start_state != nullptr &&
         !warm_start_state->empty()) {
-        const size_t window = std::max<size_t>(16, config.closed_loop_sliding_pose_window);
-        const size_t recent_start = (n > window) ? (n - window) : 0;
+        const size_t window = std::max<size_t>(1, config.closed_loop_sliding_pose_window);
+        size_t recent_start = (n > window) ? (n - window) : 0;
+        if (config.min_active_pose_index > recent_start) {
+            recent_start = std::min(config.min_active_pose_index, n - 1);
+        }
         for (size_t k = recent_start; k < n; ++k) {
             if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
                 mask[k] = 1;
@@ -519,13 +522,15 @@ void collect_valid_landmark_observations(
 }
 
 // Adds active 2D landmark variables, historical LandmarkPriorFactors, and ConeObservationFactors to `problem`.
-void add_landmark_cone_factors(
+// Returns the count of landmarks anchored by fixed historical observations.
+[[nodiscard]] size_t add_landmark_cone_factors(
     const std::vector<mapping::GlobalLandmark>& landmarks,
     const PoseIndexLookup& pose_lookup,
     const std::vector<uint8_t>& active_pose_mask,
     bool need_multiview_summary,
     const SlamBackendConfig& config,
     const slam::State* warm_start_state,
+    const std::unordered_map<utils::VariableId, utils::Position2d>* anchored_landmark_positions,
     BuiltSlamProblem& problem,
     std::vector<PoseMultiviewSummary>& multiview_per_pose
 ) {
@@ -549,6 +554,7 @@ void add_landmark_cone_factors(
     std::vector<size_t> valid_pose_indices;
     valid_records.reserve(64);
     valid_pose_indices.reserve(64);
+    size_t anchored_landmark_count = 0;
 
     for (const mapping::GlobalLandmark& lm : landmarks) {
         const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
@@ -580,15 +586,24 @@ void add_landmark_cone_factors(
         problem.initial_state.set_landmark(lm_var, init_lm_pos);
         ++problem.landmark_variable_count;
 
+        const bool has_fixed_anchor_pos =
+            (anchored_landmark_positions != nullptr) &&
+            anchored_landmark_positions->contains(lm_var);
         const bool anchored_by_fixed_history =
             config.fix_historical_poses_outside_window &&
-            (historical_obs_count > 0) &&
-            (warm_start_state != nullptr) &&
-            warm_start_state->contains(lm_var);
+            (historical_obs_count > 0 || has_fixed_anchor_pos) &&
+            ((warm_start_state != nullptr && warm_start_state->contains(lm_var)) ||
+             has_fixed_anchor_pos);
         if (anchored_by_fixed_history) {
+            const utils::Position2d prior_lm_pos = has_fixed_anchor_pos
+                ? anchored_landmark_positions->at(lm_var)
+                : init_lm_pos;
             const size_t effective_hist_obs = std::max<size_t>(
                 1,
-                std::min<size_t>(historical_obs_count, config.max_historical_obs_per_landmark)
+                std::min<size_t>(
+                    std::max<size_t>(historical_obs_count, 1),
+                    config.max_historical_obs_per_landmark
+                )
             );
             const double scaled_var_m2 =
                 (base_prior_sigma_m * base_prior_sigma_m) /
@@ -597,10 +612,11 @@ void add_landmark_cone_factors(
                 scaled_var_m2 * Eigen::Matrix2d::Identity();
             problem.graph.emplace_factor<slam::LandmarkPriorFactor>(
                 lm_var,
-                init_lm_pos,
+                prior_lm_pos,
                 lm_prior_cov
             );
             ++problem.prior_factor_count;
+            ++anchored_landmark_count;
         }
 
         const ObservationPassPartition partition =
@@ -642,8 +658,14 @@ void add_landmark_cone_factors(
                 const double span_inflate =
                     1.0 + config.excess_range_weight_quad_scale * excess_r * excess_r;
                 if (anchored_by_fixed_history) {
-                    const double iso_var = 0.5 * (obs_cov(0, 0) + obs_cov(1, 1));
-                    obs_cov = (span_inflate * iso_var) * Eigen::Matrix2d::Identity();
+                    // Keep vehicle-frame anisotropic bearing vs. depth noise while adding a physical
+                    // map-to-observation floor in quadrature so tight lateral bearing locks pose onto
+                    // the anchored map without pitch-depth smear or sub-decimeter calibration stiffness.
+                    const double reobs_floor_m =
+                        std::max(0.0, utils::siValue(config.anchored_reobs_sigma_floor));
+                    obs_cov(0, 0) += reobs_floor_m * reobs_floor_m;
+                    obs_cov(1, 1) += reobs_floor_m * reobs_floor_m;
+                    obs_cov *= span_inflate;
                 } else if (is_multipass) {
                     const double pass_weight =
                         config.multi_pass_depth_discount_weight * span_inflate;
@@ -675,6 +697,7 @@ void add_landmark_cone_factors(
             }
         }
     }
+    return anchored_landmark_count;
 }
 
 // Adds planar circular-arc tangent constraints and variable-dt constant-velocity smoothness priors
@@ -909,7 +932,8 @@ BuiltSlamProblem build_slam_problem(
     const std::vector<odometry::TrajectoryNode>& trajectory,
     const std::vector<mapping::GlobalLandmark>& landmarks,
     const SlamBackendConfig& config,
-    const slam::State* warm_start_state
+    const slam::State* warm_start_state,
+    const std::unordered_map<utils::VariableId, utils::Position2d>* anchored_landmark_positions
 ) {
     BuiltSlamProblem problem;
     if (trajectory.empty()) {
@@ -963,11 +987,45 @@ BuiltSlamProblem build_slam_problem(
         return problem;
     }
 
-    // 2. Anchor the first valid world pose $T_0$ with a PosePriorFactor to remove global SE(2) gauge freedom.
-    const double prior_xy_m =
-        std::max(1.0e-7, utils::siValue(config.anchor_prior_trans_sigma));
-    const double prior_yaw_rad =
-        std::max(1.0e-7, utils::siValue(config.anchor_prior_yaw_sigma));
+    // 2. Add active 2D landmark variables and ConeObservationFactors from raw vehicle-frame observations.
+    const bool need_multiview_summary =
+        (config.relative_pose_policy == RelativePoseFactorPolicy::UnconstrainedPosesOnly) &&
+        (!config.use_differential_backbone || config.depth_correlation_rho <= 0.0);
+    std::vector<PoseMultiviewSummary> multiview_per_pose(
+        need_multiview_summary ? trajectory.size() : 0
+    );
+    const size_t anchored_landmark_count = add_landmark_cone_factors(
+        landmarks,
+        pose_lookup,
+        active_pose_mask,
+        need_multiview_summary,
+        config,
+        warm_start_state,
+        anchored_landmark_positions,
+        problem,
+        multiview_per_pose
+    );
+
+    // 3. Anchor the first active pose to remove global SE(2) gauge freedom.
+    // In closed-loop sliding-window mode when >= 2 anchored map landmarks already constrain the
+    // global SE(2) gauge, use a soft regularization prior on the window start pose so the window
+    // can align smoothly to the map without fighting a rigid historical pin.
+    const bool map_anchors_window_gauge =
+        config.fix_historical_poses_outside_window &&
+        (active_pose_indices.front() > 0) &&
+        (anchored_landmark_count >= 2);
+    const double prior_xy_m = std::max(
+        1.0e-7,
+        utils::siValue(map_anchors_window_gauge
+                           ? config.closed_loop_window_prior_trans_sigma
+                           : config.anchor_prior_trans_sigma)
+    );
+    const double prior_yaw_rad = std::max(
+        1.0e-7,
+        utils::siValue(map_anchors_window_gauge
+                           ? config.closed_loop_window_prior_yaw_sigma
+                           : config.anchor_prior_yaw_sigma)
+    );
     Eigen::Matrix3d prior_cov = Eigen::Matrix3d::Zero();
     prior_cov(0, 0) = prior_xy_m * prior_xy_m;
     prior_cov(1, 1) = prior_xy_m * prior_xy_m;
@@ -981,26 +1039,8 @@ BuiltSlamProblem build_slam_problem(
             problem.initial_state.pose(anchor_var),
             prior_cov
         );
-        problem.prior_factor_count = 1;
+        ++problem.prior_factor_count;
     }
-
-    // 3. Add active 2D landmark variables and ConeObservationFactors from raw vehicle-frame observations.
-    const bool need_multiview_summary =
-        (config.relative_pose_policy == RelativePoseFactorPolicy::UnconstrainedPosesOnly) &&
-        (!config.use_differential_backbone || config.depth_correlation_rho <= 0.0);
-    std::vector<PoseMultiviewSummary> multiview_per_pose(
-        need_multiview_summary ? trajectory.size() : 0
-    );
-    add_landmark_cone_factors(
-        landmarks,
-        pose_lookup,
-        active_pose_mask,
-        need_multiview_summary,
-        config,
-        warm_start_state,
-        problem,
-        multiview_per_pose
-    );
 
     // 4. Add trajectory smoothness factors when RelativePoseFactors are disabled.
     add_trajectory_motion_factors(trajectory, active_pose_indices, config, problem);
