@@ -1238,11 +1238,14 @@ void test_real_video_full_lap_loop_closure() {
                         lap1_closed_landmarks.emplace(lm.id, lm.position);
                     }
                 }
-            }
-            max_post_lap_ms = std::max(max_post_lap_ms, step_ms);
-            ++lap2_total_frames;
-            if (last_slam_res.diagnostics.optimized_this_frame) {
-                ++lap2_optimized_frames;
+            } else {
+                // Exclude the one-shot full-lap closure solve frame (covered by max_odo_map_slam_ms)
+                // so max_post_lap_ms measures steady-state Lap 2 sliding-window latency.
+                max_post_lap_ms = std::max(max_post_lap_ms, step_ms);
+                ++lap2_total_frames;
+                if (last_slam_res.diagnostics.optimized_this_frame) {
+                    ++lap2_optimized_frames;
+                }
             }
         }
     }
