@@ -247,9 +247,6 @@ ClassicConeDetector::ClassicConeDetector(
 )
     : ClassicConeDetector([&] {
           config.horizon_y = roi_config.horizon_y;
-          if (roi_config.height > 0) {
-              config.reference_frame_height_px = static_cast<float>(roi_config.height);
-          }
           return config;
       }()) {}
 
@@ -287,8 +284,8 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
 
     std::vector<ConeDetection> detections;
     const int32_t active_h = std::max(1, frame_bgr.rows - this->config.horizon_y);
-    const float res_scale =
-        static_cast<float>(frame_bgr.rows) / this->config.reference_frame_height_px;
+    const float ref_h = std::max(1.0f, this->config.reference_frame_height_px);
+    const float res_scale = static_cast<float>(frame_bgr.rows) / ref_h;
 
     for (const ColorChannel& channel : channels) {
         // Suppress speckle noise with morphological opening, then bridge small vertical gaps.

@@ -124,6 +124,10 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
             (out_data[1 * num_anchors + i] - static_cast<float>(pad_y)) / scale;
         const float w = out_data[2 * num_anchors + i] / scale;
         const float h = out_data[3 * num_anchors + i] / scale;
+        if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(w) ||
+            !std::isfinite(h) || w <= 0.0f || h <= 0.0f) {
+            continue;
+        }
 
         // Preserve unclamped sub-pixel bottom-center coordinates for ground projection:
         // $$ \mathbf{p}_b = \left(c_x,\; c_y + \frac{h}{2}\right) $$
@@ -198,14 +202,35 @@ YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
         static_cast<float>(target_size) / static_cast<float>(frame_bgr.rows)
     );
 
-    const int32_t new_w = static_cast<int32_t>(
-        std::lround(static_cast<float>(frame_bgr.cols) * scale)
+    const int32_t new_w = std::clamp(
+        static_cast<int32_t>(std::lround(static_cast<float>(frame_bgr.cols) * scale)),
+        1,
+        target_size
     );
-    const int32_t new_h = static_cast<int32_t>(
-        std::lround(static_cast<float>(frame_bgr.rows) * scale)
+    const int32_t new_h = std::clamp(
+        static_cast<int32_t>(std::lround(static_cast<float>(frame_bgr.rows) * scale)),
+        1,
+        target_size
     );
     const int32_t pad_x = (target_size - new_w) / 2;
     const int32_t pad_y = (target_size - new_h) / 2;
+
+    // Ensure the input is 3-channel 8-bit BGR so cv::resize writes directly into the letterbox ROI.
+    cv::Mat bgr_u8;
+    if (frame_bgr.type() == CV_8UC3) {
+        bgr_u8 = frame_bgr;
+    } else if (frame_bgr.type() == CV_8UC4) {
+        cv::cvtColor(frame_bgr, bgr_u8, cv::COLOR_BGRA2BGR);
+    } else if (frame_bgr.type() == CV_8UC1) {
+        cv::cvtColor(frame_bgr, bgr_u8, cv::COLOR_GRAY2BGR);
+    } else {
+        frame_bgr.convertTo(bgr_u8, CV_8U);
+        if (bgr_u8.channels() == 4) {
+            cv::cvtColor(bgr_u8, bgr_u8, cv::COLOR_BGRA2BGR);
+        } else if (bgr_u8.channels() == 1) {
+            cv::cvtColor(bgr_u8, bgr_u8, cv::COLOR_GRAY2BGR);
+        }
+    }
 
     // Reset letterbox canvas to neutral gray (114) and resize input into centered ROI.
     this->letterboxed_bgr.setTo(cv::Scalar(114, 114, 114));
@@ -213,7 +238,7 @@ YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
         cv::Rect(pad_x, pad_y, new_w, new_h)
     );
     cv::resize(
-        frame_bgr,
+        bgr_u8,
         roi,
         cv::Size(new_w, new_h),
         0.0,
@@ -291,11 +316,13 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         return {};
     }
 
-    // Validate output tensor dimensions [1, 4 + num_classes, num_anchors].
+    // Validate output tensor element type and dimensions [1, 4 + num_classes, num_anchors].
     const Ort::TensorTypeAndShapeInfo shape_info =
         output_tensors[0].GetTensorTypeAndShapeInfo();
     const std::vector<int64_t> out_shape = shape_info.GetShape();
-    if (out_shape.size() != 3 || out_shape[1] < 5) {
+    if (shape_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+        out_shape.size() != 3 || out_shape[0] != 1 ||
+        out_shape[1] < 5 || out_shape[2] <= 0) {
         return {};
     }
 

@@ -221,7 +221,7 @@ void test_ground_to_pixel_roundtrip() {
         // 3. Check analytical covariance propagation (including radial-unit-vector tangent Jacobian)
         // against central finite differences of (u, v, pitch, roll).
         mapping::UncertaintyConfig unc_cfg;
-        unc_cfg.covariance_regularization_m2 = 0.0;
+        unc_cfg.covariance_regularization = utils::area(0.0);
         const mapping::LocalConeMapper clean_mapper(cal, unc_cfg);
         const mapping::LocalConeObservation big_obs = clean_mapper.project({dets[1]}).front();
 

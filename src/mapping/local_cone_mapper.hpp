@@ -52,7 +52,7 @@ struct UncertaintyConfig {
     double min_pixel_sigma_v_px{2.5};
     double bbox_fraction_sigma{0.08};
     double min_confidence_for_scaling{0.25};
-    double covariance_regularization_m2{1.0e-4};
+    utils::Area covariance_regularization{utils::area(1.0e-4)};
     utils::Angle dynamic_pitch_sigma{utils::degAngle(0.5)};
     utils::Angle dynamic_roll_sigma{utils::degAngle(0.5)};
     utils::Length max_range{utils::length(60.0)};

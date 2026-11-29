@@ -123,16 +123,25 @@ struct GroundRayIntersection {
     const Eigen::Vector3d d_ray_du = r_veh_from_cam.col(0) / calibration.fx_px;
     const Eigen::Vector3d d_ray_dv = r_veh_from_cam.col(1) / calibration.fy_px;
 
-    // Ray partial derivatives with respect to vehicle-frame dynamic pitch $\delta\theta$ (about $+Y_v$) and roll $\delta\phi$ (about $+X_v$):
-    // $$ \frac{\partial \mathbf{r}_v}{\partial \theta} = \mathbf{e}_y \times \mathbf{r}_v = \begin{bmatrix} r_{v,z} \\ 0 \\ -r_{v,x} \end{bmatrix}, \quad \frac{\partial \mathbf{r}_v}{\partial \phi} = \mathbf{e}_x \times \mathbf{r}_v = \begin{bmatrix} 0 \\ -r_{v,z} \\ r_{v,y} \end{bmatrix} $$
+    // Ray and camera-mount lever-arm partial derivatives with respect to rigid-chassis pitch $\delta\theta$
+    // (about $+Y_v$) and roll $\delta\phi$ (about $+X_v$) around the vehicle origin:
+    // $$ \frac{\partial \mathbf{v}}{\partial \theta} = \mathbf{e}_y \times \mathbf{v}, \quad \frac{\partial \mathbf{v}}{\partial \phi} = \mathbf{e}_x \times \mathbf{v} $$
+    const Eigen::Vector3d cam_pos_m = utils::siValue(cam_to_veh.mount_position());
     const Eigen::Vector3d d_ray_dpitch(ray_veh.z(), 0.0, -ray_veh.x());
     const Eigen::Vector3d d_ray_droll(0.0, -ray_veh.z(), ray_veh.y());
+    const Eigen::Vector3d d_cam_dpitch(cam_pos_m.z(), 0.0, -cam_pos_m.x());
+    const Eigen::Vector3d d_cam_droll(0.0, -cam_pos_m.z(), cam_pos_m.y());
+    const Eigen::Vector2d ray_xy_over_rz = ray_veh.head<2>() / ray_veh.z();
 
     Eigen::Matrix<double, 2, 4> jacobian;
     jacobian.col(0) = ground_jacobian_column(ray_veh, d_ray_du, cam_z_m, cone_radius_m);
     jacobian.col(1) = ground_jacobian_column(ray_veh, d_ray_dv, cam_z_m, cone_radius_m);
-    jacobian.col(2) = ground_jacobian_column(ray_veh, d_ray_dpitch, cam_z_m, cone_radius_m);
-    jacobian.col(3) = ground_jacobian_column(ray_veh, d_ray_droll, cam_z_m, cone_radius_m);
+    jacobian.col(2) =
+        ground_jacobian_column(ray_veh, d_ray_dpitch, cam_z_m, cone_radius_m) +
+        d_cam_dpitch.head<2>() - d_cam_dpitch.z() * ray_xy_over_rz;
+    jacobian.col(3) =
+        ground_jacobian_column(ray_veh, d_ray_droll, cam_z_m, cone_radius_m) +
+        d_cam_droll.head<2>() - d_cam_droll.z() * ray_xy_over_rz;
 
     const double sigma_pitch_rad = utils::siValue(uncertainty_config.dynamic_pitch_sigma);
     const double sigma_roll_rad = utils::siValue(uncertainty_config.dynamic_roll_sigma);
@@ -146,7 +155,7 @@ struct GroundRayIntersection {
     // Propagate $J \Sigma_q J^\top$ and add Tikhonov diagonal regularization $\epsilon I_2$.
     Eigen::Matrix2d cov_m2 =
         (jacobian * input_var.asDiagonal() * jacobian.transpose()).eval();
-    cov_m2.diagonal().array() += uncertainty_config.covariance_regularization_m2;
+    cov_m2.diagonal().array() += utils::siValue(uncertainty_config.covariance_regularization);
 
     return utils::cov2d(cov_m2);
 }

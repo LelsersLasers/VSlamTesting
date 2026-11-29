@@ -147,6 +147,18 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+add_executable(perception_local_mapper_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/perception_local_mapper_test.cpp"
+)
+target_include_directories(perception_local_mapper_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(perception_local_mapper_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(perception_local_mapper_test PRIVATE vslam_core)
+add_test(
+    NAME perception_local_mapper_test
+    COMMAND perception_local_mapper_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 add_executable(cone_tracker_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/cone_tracker_test.cpp"
 )
