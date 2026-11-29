@@ -207,39 +207,48 @@ Eigen::Matrix2d invert_2x2_spd(
     const Eigen::Matrix2d& mat,
     double min_diag
 ) noexcept {
-    Eigen::Matrix2d reg = 0.5 * (mat + mat.transpose());
-    reg(0, 0) = std::max(reg(0, 0), min_diag);
-    reg(1, 1) = std::max(reg(1, 1), min_diag);
-
-    const double det = reg(0, 0) * reg(1, 1) - reg(0, 1) * reg(1, 0);
-    if (det <= 1.0e-12) {
-        return (1.0 / min_diag) * Eigen::Matrix2d::Identity();
+    if (!mat.allFinite()) {
+        return Eigen::Matrix2d::Zero();
+    }
+    const double safe_min_diag = std::max(1.0e-12, min_diag);
+    const Eigen::Matrix2d sym = 0.5 * (mat + mat.transpose());
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym);
+    if (solver.info() != Eigen::Success) {
+        return Eigen::Matrix2d::Zero();
     }
 
-    Eigen::Matrix2d inv;
-    inv(0, 0) =  reg(1, 1) / det;
-    inv(1, 1) =  reg(0, 0) / det;
-    inv(0, 1) = -reg(0, 1) / det;
-    inv(1, 0) = -reg(1, 0) / det;
-    return inv;
+    Eigen::Vector2d evals = solver.eigenvalues();
+    evals(0) = std::max(evals(0), safe_min_diag);
+    evals(1) = std::max(evals(1), safe_min_diag);
+
+    const Eigen::Vector2d inv_evals(1.0 / evals(0), 1.0 / evals(1));
+    const Eigen::Matrix2d& evecs = solver.eigenvectors();
+    return (evecs * inv_evals.asDiagonal() * evecs.transpose()).eval();
 }
 
 std::optional<double> mahalanobis_distance_2d(
     const Eigen::Vector2d& residual_m,
     const Eigen::Matrix2d& cov_m2
 ) noexcept {
-    const double det = cov_m2(0, 0) * cov_m2(1, 1) - cov_m2(0, 1) * cov_m2(1, 0);
-    if (det <= 1.0e-12 || cov_m2(0, 0) <= 0.0 || cov_m2(1, 1) <= 0.0) {
+    if (!residual_m.allFinite() || !cov_m2.allFinite()) {
+        return std::nullopt;
+    }
+    const Eigen::Matrix2d sym = 0.5 * (cov_m2 + cov_m2.transpose());
+    const double det = sym(0, 0) * sym(1, 1) - sym(0, 1) * sym(1, 0);
+    if (!std::isfinite(det) || det <= 1.0e-12 || sym(0, 0) <= 0.0 || sym(1, 1) <= 0.0) {
         return std::nullopt;
     }
 
     Eigen::Matrix2d cov_inv;
-    cov_inv(0, 0) =  cov_m2(1, 1) / det;
-    cov_inv(1, 1) =  cov_m2(0, 0) / det;
-    cov_inv(0, 1) = -cov_m2(0, 1) / det;
-    cov_inv(1, 0) = -cov_m2(1, 0) / det;
+    cov_inv(0, 0) =  sym(1, 1) / det;
+    cov_inv(1, 1) =  sym(0, 0) / det;
+    cov_inv(0, 1) = -sym(0, 1) / det;
+    cov_inv(1, 0) = -sym(0, 1) / det;
 
     const double d2 = residual_m.transpose() * cov_inv * residual_m;
+    if (!std::isfinite(d2)) {
+        return std::nullopt;
+    }
     return std::sqrt(std::max(0.0, d2));
 }
 
@@ -297,9 +306,11 @@ Eigen::Matrix2d condition_ray_covariance_2d(
     double radial_variance_scale,
     utils::Length radial_sigma_floor,
     utils::Length bearing_sigma_floor,
-    double uncorrelated_radial_bearing_weight
+    double uncorrelated_radial_bearing_weight,
+    const utils::Position2d& ray_origin
 ) noexcept {
-    const Eigen::Vector2d p_m = utils::siValue(vehicle_position);
+    const Eigen::Vector2d p_m =
+        utils::siValue(vehicle_position) - utils::siValue(ray_origin);
     const double r_m = p_m.norm();
     const Eigen::Vector2d u_ray =
         (r_m > 1.0e-6) ? Eigen::Vector2d(p_m / r_m) : Eigen::Vector2d(1.0, 0.0);
@@ -359,6 +370,16 @@ utils::Length compute_rms_point_spread(
     }
     return utils::length(std::sqrt(sum_sq / static_cast<double>(points_m.size())));
 }
+
+CameraToVehicleTransform::CameraToVehicleTransform() noexcept
+    : mount_pos_veh(utils::pos3d(0.0, 0.0, 0.0)),
+      r_veh_from_cam(
+          build_camera_to_vehicle_rotation(
+              utils::angle(0.0),
+              utils::angle(0.0),
+              utils::angle(0.0)
+          )
+      ) {}
 
 CameraToVehicleTransform::CameraToVehicleTransform(
     const utils::Position3d& mount_position,

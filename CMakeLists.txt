@@ -135,6 +135,18 @@ target_compile_options(camera_calibrator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(camera_calibrator PRIVATE vslam_core)
 
 enable_testing()
+add_executable(geometry_frames_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/geometry_frames_test.cpp"
+)
+target_include_directories(geometry_frames_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(geometry_frames_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(geometry_frames_test PRIVATE vslam_geometry)
+add_test(
+    NAME geometry_frames_test
+    COMMAND geometry_frames_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 add_executable(cone_tracker_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/cone_tracker_test.cpp"
 )

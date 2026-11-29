@@ -80,6 +80,7 @@ template <mp_units::Quantity Q>
 
 // Extracts the Z (index 2) scalar quantity from a 3D vector quantity.
 template <mp_units::Quantity Q>
+    requires (Q::rep::RowsAtCompileTime >= 3 || Q::rep::RowsAtCompileTime == Eigen::Dynamic)
 [[nodiscard]] auto z(const Q& vector) {
     return component(vector, 2);
 }

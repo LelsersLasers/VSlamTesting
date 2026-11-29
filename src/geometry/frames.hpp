@@ -119,15 +119,7 @@ struct PoseCovariance3d {
     Eigen::Matrix3d matrix{Eigen::Matrix3d::Zero()};
 
     constexpr PoseCovariance3d() noexcept = default;
-    constexpr PoseCovariance3d(const Eigen::Matrix3d& m) noexcept : matrix(m) {}
-
-    [[nodiscard]] constexpr operator const Eigen::Matrix3d&() const noexcept {
-        return this->matrix;
-    }
-
-    [[nodiscard]] constexpr operator Eigen::Matrix3d&() noexcept {
-        return this->matrix;
-    }
+    constexpr explicit PoseCovariance3d(const Eigen::Matrix3d& m) noexcept : matrix(m) {}
 
     [[nodiscard]] utils::Covariance2d translation_covariance() const noexcept {
         return utils::cov2d(this->matrix.topLeftCorner<2, 2>());
@@ -172,8 +164,8 @@ using WorldPoseCovariance3d = PoseCovariance3d<struct WorldFrameTag>;
 ) noexcept;
 
 // Conditions a vehicle-frame $2 \times 2$ observation covariance in the orthonormal viewing-ray basis
-// $\hat{\mathbf{u}} = \mathbf{p}_v / \|\mathbf{p}_v\|$, $\hat{\mathbf{n}} = (-u_y, u_x)^\top$ so radial depth
-// inflation never penalizes off-axis bearing residuals:
+// $\hat{\mathbf{u}} = (\mathbf{p}_v - \mathbf{o}_v) / \|\mathbf{p}_v - \mathbf{o}_v\|$, $\hat{\mathbf{n}} = (-u_y, u_x)^\top$
+// so radial depth inflation never penalizes off-axis bearing residuals:
 // $$ \Sigma_{\text{ray}} = \sigma_{r,\text{cond}}^2\,\hat{\mathbf{u}}\hat{\mathbf{u}}^\top + \sigma_{b,\text{cond}}^2\,\hat{\mathbf{n}}\hat{\mathbf{n}}^\top $$
 [[nodiscard]] Eigen::Matrix2d condition_ray_covariance_2d(
     const Eigen::Matrix2d& raw_cov_m2,
@@ -181,7 +173,8 @@ using WorldPoseCovariance3d = PoseCovariance3d<struct WorldFrameTag>;
     double radial_variance_scale,
     utils::Length radial_sigma_floor,
     utils::Length bearing_sigma_floor,
-    double uncorrelated_radial_bearing_weight = 0.0
+    double uncorrelated_radial_bearing_weight = 0.0,
+    const utils::Position2d& ray_origin = utils::pos2d(0.0, 0.0)
 ) noexcept;
 
 // Evaluates the planar circular-arc non-holonomic lateral defect $r = \Delta y - \frac{1}{2}\,\Delta x\,\Delta\psi$
@@ -203,7 +196,8 @@ using WorldPoseCovariance3d = PoseCovariance3d<struct WorldFrameTag>;
 // ($\mathcal{F}_v$: $+X_v$ forward, $+Y_v$ left, $+Z_v$ up, origin on ground below rear axle).
 class CameraToVehicleTransform {
 public:
-    CameraToVehicleTransform() = default;
+    // Constructs the zero-mount, zero-orientation transform ($R_{\text{veh}\leftarrow\text{cam}} = R_{\text{base}}$).
+    CameraToVehicleTransform() noexcept;
 
     // Constructs the SE(3) transform from camera mount translation and roll/pitch/yaw angles in the vehicle frame:
     // $$ R_{\text{veh}\leftarrow\text{cam}} = R_z(\psi)\, R_y(\theta)\, R_x(\phi)\, R_{\text{base}}, \quad R_{\text{base}} = \begin{bmatrix} 0 & 0 & 1 \\ -1 & 0 & 0 \\ 0 & -1 & 0 \end{bmatrix} $$

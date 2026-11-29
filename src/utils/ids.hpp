@@ -26,7 +26,8 @@ struct StrongId {
     friend constexpr auto operator<=>(StrongId, StrongId) = default;
 };
 
-// Distinct identifier types for detections, tracks, map landmarks, trajectory poses, and factor-graph variables.
+// Distinct identifier types for frames, detections, tracks, map landmarks, trajectory poses, and factor-graph variables.
+using FrameIndex  = StrongId<struct FrameIndexTag>;
 using DetectionId = StrongId<struct DetectionIdTag>;
 using TrackId     = StrongId<struct TrackIdTag>;
 using LandmarkId  = StrongId<struct LandmarkIdTag>;
