@@ -568,6 +568,9 @@ std::optional<geometry::Pose2d> solve_kabsch_se2(
         const Eigen::Vector2d dq = utils::siValue(c.prev_observation.position) - mean_q;
         h_cov += w * (dp * dq.transpose());
     }
+    if (!h_cov.allFinite() || h_cov.norm() <= 1.0e-12) {
+        return std::nullopt;
+    }
 
     // 3. Compute SVD $H = U \Sigma V^\top$ and enforce proper rotation $\det(R) = +1$.
     const Eigen::JacobiSVD<Eigen::Matrix2d> svd(
@@ -764,6 +767,10 @@ geometry::Pose2d refine_weighted_se2(
         double cost = 0.0;
         const double delta = config.huber_threshold;
         for (size_t idx : active_indices) {
+            const double w_track =
+                (correspondences[idx].track_state == tracking::TrackState::Tentative)
+                    ? config.tentative_track_weight
+                    : 1.0;
             const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
                 correspondences[idx],
                 pose,
@@ -771,9 +778,9 @@ geometry::Pose2d refine_weighted_se2(
             );
             const double d = eval.mahalanobis_distance;
             if (d <= delta) {
-                cost += 0.5 * d * d;
+                cost += w_track * (0.5 * d * d);
             } else {
-                cost += delta * (d - 0.5 * delta);
+                cost += w_track * (delta * (d - 0.5 * delta));
             }
         }
         const NonHolonomicConstraintEval nh =
@@ -791,13 +798,17 @@ geometry::Pose2d refine_weighted_se2(
         Eigen::Vector3d g_vec = Eigen::Vector3d::Zero();
 
         for (size_t idx : active_indices) {
+            const double w_track =
+                (correspondences[idx].track_state == tracking::TrackState::Tentative)
+                    ? config.tentative_track_weight
+                    : 1.0;
             const Se2ResidualEvaluation eval = evaluate_se2_residual_and_jacobian(
                 correspondences[idx],
                 current_pose,
                 config
             );
             const double gamma =
-                huber_weight(eval.mahalanobis_distance, config.huber_threshold);
+                w_track * huber_weight(eval.mahalanobis_distance, config.huber_threshold);
             const Eigen::Matrix<double, 3, 2> jt_sinv =
                 gamma * eval.jacobian.transpose() * eval.information_inv_m2;
 
@@ -857,6 +868,10 @@ geometry::Pose2d refine_weighted_se2(
             double cost = 0.0;
             const double delta = config.huber_threshold;
             for (size_t idx : active_indices) {
+                const double w_track =
+                    (correspondences[idx].track_state == tracking::TrackState::Tentative)
+                        ? config.tentative_track_weight
+                        : 1.0;
                 const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
                     correspondences[idx],
                     pose,
@@ -864,7 +879,7 @@ geometry::Pose2d refine_weighted_se2(
                     config
                 );
                 const double d = eval.mahalanobis_distance;
-                cost += (d <= delta) ? (0.5 * d * d) : (delta * (d - 0.5 * delta));
+                cost += w_track * ((d <= delta) ? (0.5 * d * d) : (delta * (d - 0.5 * delta)));
             }
             const NonHolonomicConstraintEval nh =
                 evaluate_nonholonomic_constraint(pose, config);
@@ -882,8 +897,12 @@ geometry::Pose2d refine_weighted_se2(
                 pitch_lon.pitch_beta_per_m,
                 config
             );
+            const double w_track =
+                (correspondences[idx].track_state == tracking::TrackState::Tentative)
+                    ? config.tentative_track_weight
+                    : 1.0;
             const double gamma =
-                huber_weight(eval.mahalanobis_distance, config.huber_threshold);
+                w_track * huber_weight(eval.mahalanobis_distance, config.huber_threshold);
             const Eigen::Matrix<double, 3, 2> jt_sinv =
                 gamma * eval.jacobian.transpose() * eval.information_inv_m2;
             h_mat += jt_sinv * eval.jacobian;
@@ -982,8 +1001,12 @@ RegistrationResult estimate_relative_pose(
             result.inlier_track_ids.push_back(correspondences[i].track_id);
             sum_sq_residual_m2 += eval.residual_m.squaredNorm();
 
+            const double w_track =
+                (correspondences[i].track_state == tracking::TrackState::Tentative)
+                    ? config.tentative_track_weight
+                    : 1.0;
             const double gamma =
-                huber_weight(eval.mahalanobis_distance, config.huber_threshold);
+                w_track * huber_weight(eval.mahalanobis_distance, config.huber_threshold);
             const Eigen::Matrix<double, 3, 2> jt_sinv =
                 gamma * eval.jacobian.transpose() * eval.information_inv_m2;
             cone_info_matrix += jt_sinv * eval.jacobian;
@@ -1084,24 +1107,33 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 7. Invert full constrained information matrix and add shared calibration covariance floor.
-    const Eigen::FullPivLU<Eigen::Matrix3d> info_lu(full_info_matrix);
-    if (!info_lu.isInvertible()) {
+    // 7. Invert full constrained SPD information matrix and add shared calibration covariance floor.
+    const Eigen::Matrix3d sym_full_info =
+        0.5 * (full_info_matrix + full_info_matrix.transpose());
+    const Eigen::LDLT<Eigen::Matrix3d> info_ldlt(sym_full_info);
+    if (info_ldlt.info() != Eigen::Success ||
+        !info_ldlt.isPositive() ||
+        (info_ldlt.vectorD().array() <= 1.0e-9).any()) {
+        result.status = RegistrationStatus::DegenerateGeometry;
+        return result;
+    }
+    const Eigen::Matrix3d inv_info = info_ldlt.solve(Eigen::Matrix3d::Identity());
+    if (!inv_info.allFinite()) {
         result.status = RegistrationStatus::DegenerateGeometry;
         return result;
     }
     result.covariance =
-        info_lu.inverse() +
+        0.5 * (inv_info + inv_info.transpose()) +
         compute_shared_calibration_covariance(refined_pose, config);
 
-    // 8. Check physical plausibility of translation speed and yaw rate over dt.
+    // 8. Check physical plausibility of translation speed and yaw rate over clamped dt.
     const double dt_s = std::max(1.0e-3, utils::siValue(dt));
-    const utils::Speed step_speed = utils::norm(refined_pose.translation) / dt;
+    const utils::Duration safe_dt = utils::duration(dt_s);
+    const utils::Speed step_speed = utils::norm(refined_pose.translation) / safe_dt;
     const utils::AngularSpeed step_yaw_rate =
-        utils::angle(std::abs(utils::siValue(refined_pose.yaw))) / dt;
-    if (dt_s > 0.0 &&
-        (step_speed > config.max_plausible_speed ||
-         step_yaw_rate > config.max_plausible_yaw_rate)) {
+        utils::angle(std::abs(utils::siValue(refined_pose.yaw))) / safe_dt;
+    if (step_speed > config.max_plausible_speed ||
+        step_yaw_rate > config.max_plausible_yaw_rate) {
         result.status = RegistrationStatus::UnrealisticMotion;
         return result;
     }

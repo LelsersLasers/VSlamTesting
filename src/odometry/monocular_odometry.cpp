@@ -7,23 +7,31 @@ namespace odometry {
 
 namespace {
 
-// Computes signed forward planar speed from a relative translation $(\Delta x, \Delta y)$ over $\Delta t$:
-// $$ v = \text{sign}(\Delta x)\, \frac{\sqrt{\Delta x^2 + \Delta y^2}}{\Delta t} $$
+// Computes signed forward planar speed from a relative translation $(\Delta x, \Delta y)$ over $\Delta t$,
+// avoiding discontinuous sign chattering at standstill ($|\Delta x| < 1\text{ mm}$).
 [[nodiscard]] utils::Speed compute_signed_planar_speed(
     const geometry::Pose2d& relative_pose,
     utils::Duration dt
 ) noexcept {
     const double dx_m = utils::siValue(relative_pose.x());
+    if (std::abs(dx_m) < 1.0e-3) {
+        return utils::length(dx_m) / dt;
+    }
     const double sign = (dx_m >= 0.0) ? 1.0 : -1.0;
     return sign * (utils::norm(relative_pose.translation) / dt);
 }
 
-// Builds a diagonal $3 \times 3$ relative pose covariance matrix for a coasting frame.
+// Builds a diagonal $3 \times 3$ relative pose covariance matrix for a coasting frame,
+// capping the per-frame multiplier at `max_degraded_frames + 1` so prolonged `Lost` covariance grows linearly.
 [[nodiscard]] Eigen::Matrix3d build_coasting_covariance(
     uint32_t consecutive_failures,
     const OdometryConfig& config
 ) noexcept {
-    const double scale = static_cast<double>(std::max(1u, consecutive_failures));
+    const uint32_t capped_failures = std::min(
+        std::max(1u, consecutive_failures),
+        config.max_degraded_frames + 1u
+    );
+    const double scale = static_cast<double>(capped_failures);
     const double sigma_xy_m =
         scale * utils::siValue(config.coasting_trans_sigma_per_frame);
     const double sigma_psi_rad =
@@ -224,13 +232,11 @@ OdometryResult MonocularOdometry::update(
         this->last_valid_timestamp = this->elapsed_time;
         pose_observable = true;
 
+        this->has_received_valid_update = true;
         if (reg_res.status == RegistrationStatus::Success) {
-            this->has_received_valid_update = true;
             this->current_state = EstimatorState::Tracking;
         } else {
-            this->current_state = this->has_received_valid_update
-                ? EstimatorState::Degraded
-                : EstimatorState::Initializing;
+            this->current_state = EstimatorState::Degraded;
         }
 
         step_motion = reg_res.relative_pose;
@@ -276,7 +282,25 @@ OdometryResult MonocularOdometry::update(
             this->latest_yaw_rate_sigma = step_yaw_rate_sigma;
             this->velocity_filter_initialized = true;
         } else {
-            const double gamma_a = std::clamp(this->config.accel_damping, 0.0, 1.0);
+            // Scale alpha-beta gains and acceleration damping to be invariant to video frame rate
+            // relative to nominal 30 Hz ($\Delta t_{\text{ref}} = 1/30\text{ s}$), with $\beta \propto \Delta t^2$.
+            constexpr double nominal_dt_s = 1.0 / 30.0;
+            const double dt_ratio = clamped_dt_s / nominal_dt_s;
+            const double gamma_a = std::pow(
+                std::clamp(this->config.accel_damping, 1.0e-3, 1.0),
+                dt_ratio
+            );
+            const double base_alpha = std::clamp(
+                1.0 - std::pow(1.0 - std::clamp(this->config.speed_filter_alpha, 1.0e-3, 0.999), dt_ratio),
+                1.0e-3,
+                0.999
+            );
+            const double base_beta = std::clamp(
+                this->config.speed_filter_beta * dt_ratio * dt_ratio,
+                0.0,
+                0.999
+            );
+
             const double prev_v_mps = utils::siValue(this->filtered_speed);
             const double prev_a_mps2 = utils::siValue(this->filtered_longitudinal_accel);
             const double a_pred_mps2 = gamma_a * prev_a_mps2;
@@ -292,14 +316,14 @@ OdometryResult MonocularOdometry::update(
                 : (huber_thresh_mps / abs_innov);
 
             const double eff_alpha = std::clamp(
-                quality_weight * huber_w * this->config.speed_filter_alpha,
+                quality_weight * huber_w * base_alpha,
                 1.0e-3,
-                1.0
+                0.999
             );
             const double eff_beta = std::clamp(
-                quality_weight * huber_w * huber_w * this->config.speed_filter_beta,
+                quality_weight * huber_w * huber_w * base_beta,
                 0.0,
-                1.0
+                0.999
             );
             const double max_a_mps2 =
                 std::max(0.1, utils::siValue(this->config.max_longitudinal_accel));
@@ -315,8 +339,21 @@ OdometryResult MonocularOdometry::update(
             this->filtered_longitudinal_accel = utils::acceleration(updated_a_mps2);
             this->filtered_yaw_rate =
                 (1.0 - alpha_w) * this->filtered_yaw_rate + alpha_w * inst_yaw_rate;
+
+            // Exact 2nd-order alpha-beta steady-state noise gain, inflated when Huber/quality downweights the measurement:
+            // $$ g_{\alpha\beta} = \sqrt{\frac{2\alpha^2 + \beta(2 - 3\alpha)}{\alpha(4 - 2\alpha - \beta)}} $$
+            const double ab_num = std::max(
+                1.0e-6,
+                2.0 * base_alpha * base_alpha + base_beta * (2.0 - 3.0 * base_alpha)
+            );
+            const double ab_den = std::max(
+                1.0e-6,
+                base_alpha * (4.0 - 2.0 * base_alpha - base_beta)
+            );
+            const double outlier_inflation =
+                1.0 / std::sqrt(std::max(1.0e-3, quality_weight * huber_w));
             this->latest_speed_sigma =
-                std::sqrt(eff_alpha / (2.0 - eff_alpha)) * step_speed_sigma;
+                std::sqrt(ab_num / ab_den) * outlier_inflation * step_speed_sigma;
             this->latest_yaw_rate_sigma =
                 std::sqrt(alpha_w / (2.0 - alpha_w)) * step_yaw_rate_sigma;
         }

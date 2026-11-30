@@ -40,7 +40,6 @@ struct OdometryConfig {
     utils::Length coasting_trans_sigma_per_frame{utils::length(0.25)};
     utils::Angle coasting_yaw_sigma_per_frame{utils::degAngle(3.5)};
 
-    utils::Duration speed_smoothing_tau{utils::duration(0.20)};
     utils::Duration yaw_rate_smoothing_tau{utils::duration(0.15)};
     double weak_geometry_smoothing_factor{0.45};
 

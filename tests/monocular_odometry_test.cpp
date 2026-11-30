@@ -724,6 +724,69 @@ void test_video_sequence_odometry() {
     EXPECT_TRUE(max_abs_yaw_rate_rads > 0.15);
 }
 
+void test_odometry_safety_and_filter_invariants() {
+    // 1. Non-positive dt must be safely clamped (producing UnrealisticMotion for a 0.3 m step over 1 ms, not Inf/NaN bypass).
+    const std::vector<odometry::ConeCorrespondence> corrs = {
+        make_correspondence(1, utils::pos2d(6.3,  1.8), utils::pos2d(6.0,  1.8)),
+        make_correspondence(2, utils::pos2d(6.3, -1.8), utils::pos2d(6.0, -1.8)),
+        make_correspondence(3, utils::pos2d(10.3, 1.8), utils::pos2d(10.0, 1.8)),
+        make_correspondence(4, utils::pos2d(10.3,-1.8), utils::pos2d(10.0,-1.8))
+    };
+    const odometry::RegistrationResult neg_dt_res =
+        odometry::estimate_relative_pose(corrs, utils::duration(-0.04));
+    EXPECT_TRUE(neg_dt_res.status == odometry::RegistrationStatus::UnrealisticMotion);
+    const odometry::RegistrationResult zero_dt_res =
+        odometry::estimate_relative_pose(corrs, utils::duration(0.0));
+    EXPECT_TRUE(zero_dt_res.status == odometry::RegistrationStatus::UnrealisticMotion);
+
+    // 2. Lost-state covariance must grow linearly (constant step increment), not cubically.
+    const mapping::CameraCalibration cal = make_test_calibration();
+    tracking::ConeTracker tracker(cal);
+    odometry::OdometryConfig cfg;
+    cfg.max_degraded_frames = 2;
+    odometry::MonocularOdometry odom(cal, cfg);
+    const utils::Duration dt = utils::duration(1.0 / 30.0);
+
+    const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
+    const auto tr0 = tracker.update(
+        {
+            make_obs(1, utils::pos2d(6.0,  1.8), cov, perception::ConeColor::Blue),
+            make_obs(2, utils::pos2d(6.0, -1.8), cov, perception::ConeColor::Yellow),
+            make_obs(3, utils::pos2d(10.0, 1.8), cov, perception::ConeColor::Blue),
+            make_obs(4, utils::pos2d(10.0,-1.8), cov, perception::ConeColor::Yellow)
+        },
+        dt
+    );
+    (void)odom.update(tr0.tracks, dt);
+    const auto tr1 = tracker.update(
+        {
+            make_obs(1, utils::pos2d(5.8,  1.8), cov, perception::ConeColor::Blue),
+            make_obs(2, utils::pos2d(5.8, -1.8), cov, perception::ConeColor::Yellow),
+            make_obs(3, utils::pos2d(9.8,  1.8), cov, perception::ConeColor::Blue),
+            make_obs(4, utils::pos2d(9.8, -1.8), cov, perception::ConeColor::Yellow)
+        },
+        dt
+    );
+    const auto r_track = odom.update(tr1.tracks, dt);
+    EXPECT_TRUE(r_track.estimator_state == odometry::EstimatorState::Tracking);
+
+    // Trigger Lost state (> max_degraded_frames empty updates) and verify constant per-frame variance increment.
+    double prev_trace = 0.0;
+    double inc_a = 0.0;
+    double inc_b = 0.0;
+    for (int i = 0; i < 6; ++i) {
+        const auto r = odom.update({}, dt);
+        const double tr = r.current_pose_covariance.trace();
+        if (i == 4) {
+            inc_a = tr - prev_trace;
+        } else if (i == 5) {
+            inc_b = tr - prev_trace;
+        }
+        prev_trace = tr;
+    }
+    EXPECT_TRUE(inc_a > 0.0 && std::abs(inc_b - inc_a) < 1.0e-9);
+}
+
 } // namespace
 
 int main() {
@@ -734,6 +797,7 @@ int main() {
     test_degeneracy_and_observability_policies();
     test_pitch_decoupled_registration_rejects_braking_dive_bias();
     test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection();
+    test_odometry_safety_and_filter_invariants();
     test_video_sequence_odometry();
 
     if (g_failures > 0) {
