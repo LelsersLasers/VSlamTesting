@@ -239,10 +239,11 @@ void test_ground_to_pixel_roundtrip() {
             const Eigen::Vector3d omega(droll_rad, dpitch_rad, 0.0);
             ray_veh += omega.cross(ray_veh);
 
-            const double cam_z_m =
-                utils::siValue(utils::z(mapper.camera_to_vehicle().mount_position()));
+            Eigen::Vector3d cam_pos_m =
+                utils::siValue(mapper.camera_to_vehicle().mount_position());
+            cam_pos_m += omega.cross(cam_pos_m);
             const Eigen::Vector2d front_m =
-                cam_xy_m - (cam_z_m / ray_veh.z()) * ray_veh.head<2>();
+                cam_pos_m.head<2>() - (cam_pos_m.z() / ray_veh.z()) * ray_veh.head<2>();
             const double r_m = utils::siValue(perception::BIG_ORANGE_CONE_BASE_RADIUS);
             return (front_m + r_m * ray_veh.head<2>().normalized()).eval();
         };
@@ -612,6 +613,63 @@ void test_video_sequence_tracking() {
     EXPECT_TRUE(corner_match_ratio > 0.70);
 }
 
+void test_dwna_process_noise_and_nan_gating() {
+    mapping::CameraCalibration cal;
+    cal.fx_px = 800.0;
+    cal.fy_px = 800.0;
+    cal.cx_px = 640.0;
+    cal.cy_px = 360.0;
+    cal.hfov = utils::degAngle(90.0);
+    cal.position = utils::pos3d(1.0, 0.0, 1.0);
+    cal.pitch = utils::degAngle(10.0);
+
+    tracking::ConeTrackerConfig cfg;
+    cfg.position_process_variance_floor = utils::area(0.0);
+    cfg.longitudinal_accel_sigma = utils::acceleration(10.0);
+    cfg.lateral_accel_sigma = utils::acceleration(10.0);
+    cfg.yaw_accel_sigma = utils::angularAcceleration(0.0);
+    cfg.initial_velocity_sigma = utils::speed(0.0);
+
+    // Compare velocity variance growth after 1 missed frame at dt = 0.05 s vs dt = 0.10 s:
+    // DWNA scales velocity variance as sigma_a^2 * dt^2 (4x ratio for 2x dt), not sigma_a^2 * dt (2x).
+    auto run_one_predict = [&](utils::Duration dt) -> double {
+        tracking::ConeTracker tracker(cal, cfg);
+        mapping::LocalConeObservation obs;
+        obs.detection_id = utils::DetectionId{1};
+        obs.position = utils::pos2d(8.0, 0.0);
+        obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
+        obs.color = perception::ConeColor::Blue;
+        obs.confidence = 0.9f;
+        (void)tracker.update({obs}, dt);
+        const tracking::TrackingResult pred = tracker.update({}, dt);
+        EXPECT_TRUE(pred.tracks.size() == size_t{1});
+        return pred.tracks.empty() ? 0.0 : pred.tracks[0].state_covariance(2, 2);
+    };
+
+    const double var_v_005 = run_one_predict(utils::duration(0.05));
+    const double var_v_010 = run_one_predict(utils::duration(0.10));
+    EXPECT_TRUE(std::abs(var_v_005 - (100.0 * 0.05 * 0.05)) < 1.0e-9);
+    EXPECT_TRUE(std::abs(var_v_010 - (100.0 * 0.10 * 0.10)) < 1.0e-9);
+
+    // NaN observation covariance must not pass Mahalanobis gating.
+    tracking::ConeTracker nan_tracker(cal, cfg);
+    mapping::LocalConeObservation good_obs;
+    good_obs.detection_id = utils::DetectionId{1};
+    good_obs.position = utils::pos2d(8.0, 0.0);
+    good_obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
+    good_obs.color = perception::ConeColor::Blue;
+    good_obs.confidence = 0.9f;
+    (void)nan_tracker.update({good_obs}, utils::duration(0.04));
+
+    mapping::LocalConeObservation nan_obs = good_obs;
+    nan_obs.detection_id = utils::DetectionId{2};
+    Eigen::Matrix2d nan_cov = Eigen::Matrix2d::Identity();
+    nan_cov(0, 0) = std::numeric_limits<double>::quiet_NaN();
+    nan_obs.covariance = utils::cov2d(nan_cov);
+    const tracking::TrackingResult nan_res = nan_tracker.update({nan_obs}, utils::duration(0.04));
+    EXPECT_TRUE(nan_res.diagnostics.matched_count == size_t{0});
+}
+
 } // namespace
 
 int main() {
@@ -622,6 +680,7 @@ int main() {
     test_color_and_covariance_gating();
     test_ambiguous_match_rejection();
     test_occlusion_recovery_and_fov_exit();
+    test_dwna_process_noise_and_nan_gating();
     test_video_sequence_tracking();
 
     if (g_failures > 0) {

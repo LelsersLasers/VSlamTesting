@@ -79,6 +79,9 @@ std::vector<AssignmentPair> solve_hungarian(
     const double slack_cost = (bounds->max_cost - cost_offset) + 1.0;
     const double forbidden_cost =
         (static_cast<double>(num_rows) + 2.0) * slack_cost + 1.0;
+    if (!std::isfinite(slack_cost) || !std::isfinite(forbidden_cost)) {
+        return {};
+    }
 
     Eigen::MatrixXd aug_cost = Eigen::MatrixXd::Constant(
         static_cast<Eigen::Index>(num_rows),
@@ -359,14 +362,19 @@ GatedAssociationResult classify_gated_associations(
             result.col_ambiguous_row[c].has_value()) {
             continue;
         }
+        std::optional<size_t> best_r;
+        double best_maha = std::numeric_limits<double>::infinity();
         for (size_t r = 0; r < num_rows; ++r) {
             const double d_maha =
                 maha_matrix(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c));
-            if (d_maha <= config.mahalanobis_gate) {
-                result.col_ambiguous_row[c] = r;
-                result.col_mahalanobis[c] = d_maha;
-                break;
+            if (d_maha <= config.mahalanobis_gate && d_maha < best_maha) {
+                best_maha = d_maha;
+                best_r = r;
             }
+        }
+        if (best_r.has_value()) {
+            result.col_ambiguous_row[c] = *best_r;
+            result.col_mahalanobis[c] = best_maha;
         }
     }
 

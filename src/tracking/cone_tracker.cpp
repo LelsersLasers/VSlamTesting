@@ -72,27 +72,35 @@ struct AssociationMatrices {
     f_mat(0, 2) = dt_s;
     f_mat(1, 3) = dt_s;
 
-    // Range-dependent lateral acceleration variance models unmeasured ego yaw acceleration $\sigma_{\ddot{\psi}} r$.
-    const double range_m = std::max(1.0, pos_m.norm());
-    const double sigma_ax = utils::siValue(config.longitudinal_accel_sigma);
+    // Apparent acceleration from unmeasured ego yaw acceleration $\ddot{\psi}$ is $(-\ddot{\psi} p_y,\; \ddot{\psi} p_x)^\top$.
+    const double yaw_accel = utils::siValue(config.yaw_accel_sigma);
+    const double sigma_ax = std::hypot(
+        utils::siValue(config.longitudinal_accel_sigma),
+        yaw_accel * std::abs(pos_m.y())
+    );
     const double sigma_ay = std::hypot(
         utils::siValue(config.lateral_accel_sigma),
-        utils::siValue(config.yaw_accel_sigma) * range_m
+        yaw_accel * std::abs(pos_m.x())
     );
 
+    // Discrete White-Noise Acceleration (DWNA) process covariance for piecewise-constant acceleration $\sigma_a$ [m/s^2]:
+    // $$ Q_{\text{DWNA}} = \sigma_a^2 \begin{bmatrix} \frac{1}{4}\Delta t^4 & \frac{1}{2}\Delta t^3 \\ \frac{1}{2}\Delta t^3 & \Delta t^2 \end{bmatrix} $$
     const double dt2 = dt_s * dt_s;
     const double dt3 = dt2 * dt_s;
+    const double dt4 = dt2 * dt2;
+    const double var_ax = sigma_ax * sigma_ax;
+    const double var_ay = sigma_ay * sigma_ay;
     const double floor_m2 = utils::siValue(config.position_process_variance_floor);
 
     Eigen::Matrix4d q_mat = Eigen::Matrix4d::Zero();
-    q_mat(0, 0) = (1.0 / 3.0) * dt3 * sigma_ax * sigma_ax + floor_m2;
-    q_mat(1, 1) = (1.0 / 3.0) * dt3 * sigma_ay * sigma_ay + floor_m2;
-    q_mat(0, 2) = 0.5 * dt2 * sigma_ax * sigma_ax;
+    q_mat(0, 0) = 0.25 * dt4 * var_ax + floor_m2;
+    q_mat(1, 1) = 0.25 * dt4 * var_ay + floor_m2;
+    q_mat(0, 2) = 0.5 * dt3 * var_ax;
     q_mat(2, 0) = q_mat(0, 2);
-    q_mat(1, 3) = 0.5 * dt2 * sigma_ay * sigma_ay;
+    q_mat(1, 3) = 0.5 * dt3 * var_ay;
     q_mat(3, 1) = q_mat(1, 3);
-    q_mat(2, 2) = dt_s * sigma_ax * sigma_ax;
-    q_mat(3, 3) = dt_s * sigma_ay * sigma_ay;
+    q_mat(2, 2) = dt2 * var_ax;
+    q_mat(3, 3) = dt2 * var_ay;
 
     predicted.state_covariance =
         (f_mat * track.state_covariance * f_mat.transpose() + q_mat).eval();
@@ -424,10 +432,16 @@ TrackingResult ConeTracker::update(
     // 2. Build gated Mahalanobis and assignment cost matrices and solve global bipartite matching.
     const AssociationMatrices matrices =
         build_association_matrices(predicted_tracks, observations, this->config);
+    const double max_color_penalty = std::max(
+        this->config.unknown_color_penalty,
+        this->config.low_confidence_color_mismatch_penalty
+    );
+    const double max_state_bias = std::max(
+        this->config.tentative_state_cost_bias,
+        this->config.lost_state_cost_bias
+    );
     const double max_valid_cost =
-        this->config.mahalanobis_gate +
-        this->config.low_confidence_color_mismatch_penalty +
-        this->config.lost_state_cost_bias;
+        this->config.mahalanobis_gate + max_color_penalty + max_state_bias;
     const std::vector<AssignmentPair> candidate_matches =
         solve_hungarian(matrices.cost_matrix, max_valid_cost);
 
