@@ -102,7 +102,8 @@ struct AnalyzedPatternCache {
     const Eigen::VectorXd& rhs
 ) {
     ldlt.factorize(matrix);
-    if (ldlt.info() == Eigen::Success) {
+    if (ldlt.info() == Eigen::Success &&
+        (ldlt.vectorD().array() > 1.0e-15).all()) {
         Eigen::VectorXd sol = ldlt.solve(rhs);
         if (sol.allFinite()) {
             return sol;
@@ -181,10 +182,10 @@ struct AnalyzedPatternCache {
         ++summary.accepted_steps;
 
         const double updated_cost = graph.evaluate_cost(state);
-        const double rel_change =
-            std::abs(sys.cost - updated_cost) / std::max(1.0, sys.cost);
+        const double decrease = sys.cost - updated_cost;
+        const double rel_change = decrease / std::max(1.0, sys.cost);
         summary.final_cost = updated_cost;
-        if (rel_change <= config.relative_cost_tol) {
+        if (decrease >= 0.0 && rel_change <= config.relative_cost_tol) {
             summary.status = OptimizationStatus::ConvergedRelativeCost;
             LinearizedSystem final_sys = assemble_linear_system(graph, state);
             summary.final_cost = final_sys.cost;
@@ -268,7 +269,10 @@ struct AnalyzedPatternCache {
 
             summary.final_step_norm = step->norm();
             if (summary.final_step_norm <= config.step_norm_tol) {
-                if (trial == 0) {
+                const bool lambda_not_inflated =
+                    (lambda <= std::max(1.0, config.initial_lambda * 100.0)) ||
+                    (summary.final_gradient_inf_norm <= config.gradient_inf_tol);
+                if (trial == 0 && lambda_not_inflated) {
                     ++summary.iterations;
                     summary.status = OptimizationStatus::ConvergedStepNorm;
                     publish_final_system(std::move(sys));

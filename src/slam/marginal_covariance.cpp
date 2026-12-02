@@ -227,7 +227,8 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
     } else {
         ldlt.compute(sys.hessian);
     }
-    if (ldlt.info() != Eigen::Success) {
+    if (ldlt.info() != Eigen::Success ||
+        (ldlt.vectorD().array() <= 1.0e-15).any()) {
         return std::nullopt;
     }
 
