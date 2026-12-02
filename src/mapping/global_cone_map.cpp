@@ -74,14 +74,19 @@ struct LandmarkAssociationMatrices {
     const GlobalMapConfig& config
 ) noexcept {
     if (odometry.latest_node.has_value()) {
+        // `relative_covariance` is expressed in the previous vehicle frame $v_{k-1}$; rotate using $\psi_{k-1}$.
+        const geometry::Pose2d prev_pose =
+            odometry.current_pose.compose(odometry.latest_node->relative_motion.inverse());
         return geometry::rotate_pose_covariance_to_world(
-            odometry.current_pose,
+            prev_pose,
             bound_pose_covariance(odometry.latest_node->relative_covariance, config)
         );
     }
     if (odometry.latest_registration.is_accepted()) {
+        const geometry::Pose2d prev_pose =
+            odometry.current_pose.compose(odometry.latest_registration.relative_pose.inverse());
         return geometry::rotate_pose_covariance_to_world(
-            odometry.current_pose,
+            prev_pose,
             bound_pose_covariance(odometry.latest_registration.covariance, config)
         );
     }
@@ -338,7 +343,7 @@ void enforce_symmetric_track_ownership_and_handoff(
 
         for (size_t r = 0; !handoff_target_row.has_value() && r < mats.active_landmark_indices.size(); ++r) {
             if (r == r_owned ||
-                (landmarks.size() >= config.loop_closure.min_sparse_map_landmarks &&
+                (mats.active_landmark_indices.size() >= config.loop_closure.min_sparse_map_landmarks &&
                  local_range_m > max_reobs_range_m)) {
                 continue;
             }
@@ -999,8 +1004,10 @@ void merge_duplicate_into_primary(
 
     primary.observation_count =
         static_cast<uint32_t>(primary.observation_history.size());
-    primary.created_frame =
-        std::min(primary.created_frame, duplicate.created_frame);
+    if (duplicate.created_frame < primary.created_frame) {
+        primary.created_frame = duplicate.created_frame;
+        primary.created_pose_id = duplicate.created_pose_id;
+    }
     if (duplicate.last_observed_frame >= primary.last_observed_frame) {
         primary.last_observed_frame = duplicate.last_observed_frame;
         primary.last_observed_pose_id = duplicate.last_observed_pose_id;
@@ -1619,6 +1626,9 @@ void GlobalConeMap::sync_optimized_landmarks(
         ).trace();
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
+        // Re-sync local_information with the SLAM posterior covariance so subsequent incremental
+        // fusions preserve the joint marginal uncertainty instead of clobbering it with stale sums.
+        lm.local_information = geometry::invert_2x2_spd(opt_cov_m2);
         if (!optimized_trajectory.empty()) {
             for (LandmarkObservationRecord& rec : lm.observation_history) {
                 if (const geometry::Pose2d* opt_pose =
@@ -1626,6 +1636,8 @@ void GlobalConeMap::sync_optimized_landmarks(
                     rec.vehicle_yaw = opt_pose->yaw;
                     rec.world_position =
                         opt_pose->transform_point(rec.local_observation.position);
+                    rec.world_observation_covariance =
+                        opt_pose->transform_covariance(rec.local_observation.covariance);
                 }
             }
         } else if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {

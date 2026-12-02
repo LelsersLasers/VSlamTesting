@@ -999,13 +999,15 @@ void score_pose_cluster(
         LoopClosureCandidate& alt = candidates[i];
         if (!alt.has_cross_track_diversity ||
             alt.rms_residual > config.max_verified_rms_residual ||
-            alt.inlier_count < config.min_verified_inliers) {
+            alt.inlier_count < config.min_verified_inliers ||
+            alt.spatial_spread < config.min_constellation_spread ||
+            alt.lateral_span < config.min_lateral_span) {
             continue;
         }
         if (!are_distinct_competing_candidates(best, alt, config)) {
             continue;
         }
-        const bool comparable_inliers = (alt.inlier_count >= best.inlier_count);
+        const bool comparable_inliers = (alt.inlier_count + 1 >= best.inlier_count);
         if (comparable_inliers && alt.total_cost <= max_competing_cost) {
             best.status = LoopClosureStatus::RejectedAmbiguousPattern;
             alt.status = LoopClosureStatus::RejectedAmbiguousPattern;
@@ -1047,7 +1049,7 @@ void populate_accepted_closure_result(
     result.diagnostics.verified_inlier_count = accepted.inlier_count;
     result.diagnostics.pose_translation_correction =
         utils::norm(accepted.pose_correction.translation);
-    result.diagnostics.pose_yaw_correction = accepted.pose_correction.yaw;
+    result.diagnostics.pose_yaw_correction = utils::abs(accepted.pose_correction.yaw);
     result.diagnostics.verified_rms_residual = accepted.rms_residual;
 }
 
@@ -1395,6 +1397,7 @@ LoopClosureResult LoopCloser::evaluate(
         mean_world /= static_cast<double>(active_mp_locks);
 
         double aligned_yaw_rad = pred_yaw_rad;
+        double yaw_corr_abs_rad = 0.0;
         if (active_mp_locks >= 2) {
             double cross_sum = 0.0;
             double dot_sum = 0.0;
@@ -1413,19 +1416,27 @@ LoopClosureResult LoopCloser::evaluate(
                     std::remainder(kabsch_yaw - pred_yaw_rad, 2.0 * std::numbers::pi);
                 if (std::abs(dyaw) <= utils::siValue(this->config_.max_pose_yaw_correction)) {
                     aligned_yaw_rad = kabsch_yaw;
-                    result.aligned_odometry.current_pose.yaw = utils::angle(aligned_yaw_rad);
-                    result.diagnostics.pose_yaw_correction = utils::angle(std::abs(dyaw));
+                    yaw_corr_abs_rad = std::abs(dyaw);
                 }
             }
         }
 
-        const Eigen::Matrix2d r_pred =
+        // Validate BOTH yaw and translation bounds before applying the rigid SE(2) update atomically.
+        const Eigen::Matrix2d r_aligned =
             geometry::Pose2d{.yaw = utils::angle(aligned_yaw_rad)}.rotation_matrix();
-        const Eigen::Vector2d aligned_t = mean_world - r_pred * mean_loc;
+        const Eigen::Vector2d aligned_t = mean_world - r_aligned * mean_loc;
         const double shift_m = (aligned_t - pred_pos_m).norm();
         if (shift_m <= utils::siValue(this->config_.max_track_lock_translation_correction)) {
+            result.aligned_odometry.current_pose.yaw = utils::angle(aligned_yaw_rad);
             result.aligned_odometry.current_pose.translation = utils::pos2d(aligned_t);
+            result.diagnostics.pose_yaw_correction = utils::angle(yaw_corr_abs_rad);
             result.diagnostics.pose_translation_correction = utils::length(shift_m);
+            for (VerifiedLandmarkCorrespondence& c : locked_corrs) {
+                c.projected_world_position =
+                    result.aligned_odometry.current_pose.transform_point(c.local_position);
+                c.residual_distance =
+                    utils::distance(c.projected_world_position, c.world_landmark_position);
+            }
         }
 
         this->pending_global_reloc_.reset();
@@ -1686,7 +1697,7 @@ void LoopCloser::update_post_association(
     std::span<const mapping::GlobalLandmark> landmarks,
     std::span<const mapping::FrameLandmarkAssociation> associations,
     LoopClosureResult& result
-) noexcept {
+) {
     // 1. Initialize or advance cumulative trajectory distance and excursion from lap start.
     if (!this->lap_tracking_initialized_) {
         this->lap_tracking_initialized_ = true;
@@ -1697,7 +1708,11 @@ void LoopCloser::update_post_association(
     } else {
         const double step_m =
             utils::siValue(utils::distance(this->prev_pose_.translation, current_pose.translation));
-        if (std::isfinite(step_m) &&
+        const bool is_reloc_snap =
+            result.closure_triggered_this_frame &&
+            result.diagnostics.pose_translation_correction > utils::length(0.5);
+        if (!is_reloc_snap &&
+            std::isfinite(step_m) &&
             step_m <= utils::siValue(this->config_.max_valid_odometry_step)) {
             this->total_arc_length_m_ += step_m;
             this->current_lap_arc_length_m_ += step_m;

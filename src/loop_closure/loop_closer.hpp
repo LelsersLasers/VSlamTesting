@@ -233,7 +233,7 @@ public:
         std::span<const mapping::GlobalLandmark> landmarks,
         std::span<const mapping::FrameLandmarkAssociation> associations,
         LoopClosureResult& result
-    ) noexcept;
+    );
 
     [[nodiscard]] const LoopClosureConfig& config() const noexcept {
         return this->config_;
