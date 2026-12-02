@@ -583,8 +583,14 @@ void collect_valid_landmark_observations(
         if (warm_start_state != nullptr && warm_start_state->contains(lm_var)) {
             init_lm_pos = warm_start_state->landmark(lm_var);
         }
-        problem.initial_state.set_landmark(lm_var, init_lm_pos);
-        ++problem.landmark_variable_count;
+        bool landmark_registered = false;
+        auto ensure_landmark_registered = [&]() {
+            if (!landmark_registered) {
+                problem.initial_state.set_landmark(lm_var, init_lm_pos);
+                ++problem.landmark_variable_count;
+                landmark_registered = true;
+            }
+        };
 
         const bool has_fixed_anchor_pos =
             (anchored_landmark_positions != nullptr) &&
@@ -595,6 +601,7 @@ void collect_valid_landmark_observations(
             ((warm_start_state != nullptr && warm_start_state->contains(lm_var)) ||
              has_fixed_anchor_pos);
         if (anchored_by_fixed_history) {
+            ensure_landmark_registered();
             const utils::Position2d prior_lm_pos = has_fixed_anchor_pos
                 ? anchored_landmark_positions->at(lm_var)
                 : init_lm_pos;
@@ -680,6 +687,7 @@ void collect_valid_landmark_observations(
                 (use_physical_depth_discount && is_multipass && !anchored_by_fixed_history)
                     ? multipass_loss
                     : cone_loss;
+            ensure_landmark_registered();
             problem.graph.emplace_factor<slam::ConeObservationFactor>(
                 pose_var,
                 lm_var,
@@ -779,7 +787,8 @@ void add_trajectory_motion_factors(
     const odometry::TrajectoryNode& curr_node,
     const SlamBackendConfig& config
 ) noexcept {
-    if (!curr_node.relative_covariance.allFinite() ||
+    if (!curr_node.pose_observable ||
+        !curr_node.relative_covariance.allFinite() ||
         curr_node.relative_covariance.isZero(1.0e-12)) {
         return build_fallback_relative_covariance(config);
     }
@@ -792,20 +801,26 @@ void add_trajectory_motion_factors(
     const double max_yaw_var = config.fix_historical_poses_outside_window
         ? std::max(base_max_yaw_var_rad2, utils::siValue(config.closed_loop_max_yaw_var))
         : base_max_yaw_var_rad2;
-    Eigen::Matrix3d rel_cov = Eigen::Matrix3d::Zero();
-    rel_cov(0, 0) = std::max(
-        min_trans_var_m2,
-        curr_node.relative_covariance(0, 0)
+
+    const Eigen::Matrix3d raw_sym =
+        0.5 * (curr_node.relative_covariance + curr_node.relative_covariance.transpose());
+    const double raw_vx = std::max(1.0e-12, raw_sym(0, 0));
+    const double raw_vy = std::max(1.0e-12, raw_sym(1, 1));
+    const double raw_vpsi = std::max(1.0e-12, raw_sym(2, 2));
+
+    const double target_vx = std::max(min_trans_var_m2, raw_vx);
+    const double target_vy = std::max(min_trans_var_m2, raw_vy);
+    const double target_vpsi = std::clamp(raw_vpsi, min_yaw_var_rad2, max_yaw_var);
+
+    // Rescale symmetrically $S \Sigma S$ to preserve valid off-diagonal $(x, y, \psi)$ correlations and SPDness.
+    const Eigen::Vector3d scale(
+        std::sqrt(target_vx / raw_vx),
+        std::sqrt(target_vy / raw_vy),
+        std::sqrt(target_vpsi / raw_vpsi)
     );
-    rel_cov(1, 1) = std::max(
-        min_trans_var_m2,
-        curr_node.relative_covariance(1, 1)
-    );
-    rel_cov(2, 2) = std::clamp(
-        curr_node.relative_covariance(2, 2),
-        min_yaw_var_rad2,
-        max_yaw_var
-    );
+    Eigen::Matrix3d rel_cov =
+        (scale.asDiagonal() * raw_sym * scale.asDiagonal()).eval();
+    rel_cov = 0.5 * (rel_cov + rel_cov.transpose());
     return rel_cov;
 }
 
@@ -967,10 +982,8 @@ BuiltSlamProblem build_slam_problem(
         } else if (warm_start_state != nullptr && pose_var.is_valid() &&
                    warm_start_state->contains(pose_var)) {
             rolling_pose = warm_start_state->pose(pose_var);
-        } else if (k > 0) {
-            rolling_pose = rolling_pose.compose(node.relative_motion);
         } else {
-            rolling_pose = node.world_from_vehicle;
+            rolling_pose = rolling_pose.compose(node.relative_motion);
         }
 
         if (active_pose_mask[k] == 0 || !pose_var.is_valid()) {

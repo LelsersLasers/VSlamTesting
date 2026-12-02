@@ -193,7 +193,7 @@ void synchronize_optimized_trajectory_kinematics(
         ? std::max(graph_trans_shift, loop_closure.diagnostics.pose_translation_correction)
         : graph_trans_shift;
     snap.pose_yaw_correction = loop_closure.is_verified()
-        ? std::max(graph_yaw_shift, loop_closure.diagnostics.pose_yaw_correction)
+        ? std::max(graph_yaw_shift, utils::abs(loop_closure.diagnostics.pose_yaw_correction))
         : graph_yaw_shift;
 
     std::vector<double> landmark_shifts_m;
@@ -253,7 +253,7 @@ geometry::Pose2d SlamBackend::predict_world_pose(
     if (this->latest_result_.optimized_trajectory.empty() ||
         odometry_result.frame_index <= 1 ||
         !odometry_result.latest_node.has_value() ||
-        this->latest_result_.optimized_trajectory.back().frame_index + 1 !=
+        this->latest_result_.optimized_trajectory.back().frame_index >=
             odometry_result.frame_index) {
         return odometry_result.current_pose;
     }
@@ -269,7 +269,7 @@ odometry::OdometryResult SlamBackend::predict_odometry(
     if (this->latest_result_.optimized_trajectory.empty() ||
         raw_odometry.frame_index <= 1 ||
         !raw_odometry.latest_node.has_value() ||
-        this->latest_result_.optimized_trajectory.back().frame_index + 1 !=
+        this->latest_result_.optimized_trajectory.back().frame_index >=
             raw_odometry.frame_index) {
         return raw_odometry;
     }
