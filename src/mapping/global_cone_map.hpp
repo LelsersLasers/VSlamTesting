@@ -71,6 +71,15 @@ struct GlobalMapConfig {
     utils::Length expected_visibility_max_range{utils::length(14.0)};
     utils::Angle expected_visibility_fov_margin{utils::degAngle(-4.0)};
 
+    // Negative-visibility verification for low-observation or far-only Confirmed landmarks.
+    uint32_t max_observations_for_visibility_pruning{4};
+    utils::Length close_verification_max_range{utils::length(8.5)};
+    utils::Length far_only_landmark_min_range{utils::length(9.5)};
+    uint32_t max_unverified_close_fov_misses{5};
+    utils::Length swept_chassis_min_x{utils::length(-0.5)};
+    utils::Length swept_chassis_max_x{utils::length(6.5)};
+    utils::Length swept_chassis_half_width{utils::length(1.25)};
+
     // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
     // narrow-baseline ray-triangulation overshoot and overconfident covariance collapse.
     double repeated_observation_information_gain{0.65};
