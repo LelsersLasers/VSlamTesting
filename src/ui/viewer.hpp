@@ -35,11 +35,8 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    // Publishes an immutable per-frame VisionSnapshot to the render thread.
-    void publish_vision_snapshot(VisionSnapshot snapshot);
-
-    // Publishes an immutable SlamSnapshot to the render thread.
-    void publish_slam_snapshot(SlamSnapshot snapshot);
+    // Atomically publishes paired immutable VisionSnapshot and SlamSnapshot for the same frame.
+    void publish_frame_snapshots(VisionSnapshot vision_snapshot, SlamSnapshot slam_snapshot);
 
     // Returns the index of the currently selected cone detector from the UI radio buttons.
     [[nodiscard]] size_t active_detector_index() const noexcept;

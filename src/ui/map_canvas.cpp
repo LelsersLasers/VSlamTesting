@@ -64,7 +64,11 @@ sample_covariance_ellipse_points(
     const Eigen::Matrix2d& cov_m2,
     double sigma_scale
 ) noexcept {
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(cov_m2);
+    if (!cov_m2.allFinite() || !std::isfinite(sigma_scale) || sigma_scale < 0.0) {
+        return std::nullopt;
+    }
+    const Eigen::Matrix2d sym_cov = 0.5 * (cov_m2 + cov_m2.transpose());
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(sym_cov);
     if (solver.info() != Eigen::Success) {
         return std::nullopt;
     }
@@ -111,6 +115,18 @@ void draw_covariance_ellipse(
     std::array<ImVec2, DEFAULT_ELLIPSE_SEGMENTS> pts{};
     for (size_t i = 0; i < world_pts->size(); ++i) {
         pts[i] = viewport.to_screen((*world_pts)[i]);
+    }
+
+    // ImGui::AddConvexPolyFilled requires clockwise screen-space winding (positive signed area in Y-down screen coordinates)
+    // so anti-aliased fringe normals point outward.
+    float signed_area2 = 0.0f;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        const ImVec2& p0 = pts[i];
+        const ImVec2& p1 = pts[(i + 1) % pts.size()];
+        signed_area2 += (p0.x * p1.y - p1.x * p0.y);
+    }
+    if (signed_area2 < 0.0f) {
+        std::ranges::reverse(pts);
     }
 
     draw_list->AddConvexPolyFilled(

@@ -1176,10 +1176,11 @@ void draw_global_map_panel(
     const char* panel_id,
     const char* title,
     const SlamSnapshot& slam_snapshot,
-    ImVec2 panel_size
+    ImVec2 panel_size,
+    GlobalMapDisplayOptions& options
 ) {
-    static bool use_spline_boundaries = true;
-    static bool show_raw_chords = false;
+    bool& use_spline_boundaries = options.use_spline_boundaries;
+    bool& show_raw_chords = options.show_raw_chords;
 
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         const estimator::SlamOptimizationDiagnostics& sdiag = slam_snapshot.slam_diagnostics;

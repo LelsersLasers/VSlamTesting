@@ -58,6 +58,7 @@ static void draw_workspace(
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
     CameraOverlayOptions& camera_overlay_options,
+    GlobalMapDisplayOptions& global_map_options,
     Track3dDisplayOptions& track_3d_options
 ) {
     ImGui_ImplOpenGL3_NewFrame();
@@ -152,7 +153,8 @@ static void draw_workspace(
             "GlobalMapPanel",
             "4. Factor-Graph SLAM Global Map & Optimized Trajectory",
             slam_snapshot,
-            ImVec2(bottom_col_width, 0.0f)
+            ImVec2(bottom_col_width, 0.0f),
+            global_map_options
         );
         ImGui::SameLine();
         draw_track_3d_panel(
@@ -190,21 +192,16 @@ Viewer::~Viewer() {
     this->stop();
 }
 
-void Viewer::publish_vision_snapshot(VisionSnapshot snapshot) {
-    if (snapshot.original_bgr.empty() ||
-        snapshot.detections_bgr.empty()) {
-        return;
+void Viewer::publish_frame_snapshots(VisionSnapshot vision_snapshot, SlamSnapshot slam_snapshot) {
+    std::scoped_lock lock(this->snapshot_mutex);
+    if (!vision_snapshot.original_bgr.empty() && !vision_snapshot.detections_bgr.empty()) {
+        vision_snapshot.sequence = this->next_vision_sequence++;
+        this->latest_vision_snapshot =
+            std::make_shared<const VisionSnapshot>(std::move(vision_snapshot));
     }
-
-    std::scoped_lock lock(this->snapshot_mutex);
-    snapshot.sequence = this->next_vision_sequence++;
-    this->latest_vision_snapshot = std::make_shared<const VisionSnapshot>(std::move(snapshot));
-}
-
-void Viewer::publish_slam_snapshot(SlamSnapshot snapshot) {
-    std::scoped_lock lock(this->snapshot_mutex);
-    snapshot.sequence = this->next_slam_sequence++;
-    this->latest_slam_snapshot = std::make_shared<const SlamSnapshot>(std::move(snapshot));
+    slam_snapshot.sequence = this->next_slam_sequence++;
+    this->latest_slam_snapshot =
+        std::make_shared<const SlamSnapshot>(std::move(slam_snapshot));
 }
 
 size_t Viewer::active_detector_index() const noexcept {
@@ -272,6 +269,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     std::shared_ptr<const SlamSnapshot> active_slam_snapshot =
         std::make_shared<const SlamSnapshot>();
     CameraOverlayOptions camera_overlay_options{};
+    GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
 
     // Poll events, upload new video frames, and render UI until stopped or closed.
@@ -293,6 +291,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             this->paused,
             this->detector_index,
             camera_overlay_options,
+            global_map_options,
             track_3d_options
         );
         present_frame(window);

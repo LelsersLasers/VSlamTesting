@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <print>
 #include <string>
@@ -38,23 +39,30 @@ int main(int argc, char** argv) {
         (argc > 2) ? argv[2] : "input/chalmers_fsg24_trackdrive/camera_config.yaml";
 
     // Parse camera configuration YAML once for ROI masking, camera projection, tracking, odometry, and SLAM.
-    const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    YAML::Node config_root;
+    perception::RoiConfig roi_config;
+    mapping::CameraCalibration camera_cal;
+    std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors;
+    try {
+        config_root = YAML::LoadFile(config_path);
+        roi_config = perception::load_roi_config(config_root);
+        camera_cal = mapping::load_camera_calibration(config_root);
+        detectors = {
+            std::make_unique<perception::YoloConeDetector>(),
+            std::make_unique<perception::ClassicConeDetector>(roi_config)
+        };
+    } catch (const std::exception& ex) {
+        std::println(stderr, "Startup initialization failed ({}): {}", config_path, ex.what());
+        return 1;
+    }
+
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::CameraCalibration camera_cal =
-        mapping::load_camera_calibration(config_root);
     const mapping::LocalConeMapper local_mapper(camera_cal);
     tracking::ConeTracker cone_tracker(camera_cal);
     odometry::MonocularOdometry monocular_odometry(camera_cal);
     mapping::GlobalConeMap global_cone_map(camera_cal);
     estimator::SlamBackend slam_backend;
     planning::TrackReconstructor track_reconstructor;
-
-    // Instantiate both YOLO (ONNX Runtime) and Classic CV detectors behind IConeDetector.
-    std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors = {
-        std::make_unique<perception::YoloConeDetector>(),
-        std::make_unique<perception::ClassicConeDetector>(roi_config)
-    };
 
     std::vector<std::string> detector_names;
     detector_names.reserve(detectors.size());
@@ -88,8 +96,15 @@ int main(int argc, char** argv) {
     // Start the dedicated UI viewer thread.
     ui::Viewer viewer(std::move(detector_names), camera_cal);
 
+    auto reset_pipeline = [&]() {
+        cone_tracker.reset();
+        monocular_odometry.reset();
+        global_cone_map.reset();
+        slam_backend.reset();
+        track_reconstructor.reset();
+    };
+
     cv::Mat frame;
-    uint64_t frame_index = 0;
     size_t last_det_idx = detectors.size();
     bool video_eof = false;
     auto next_frame_time = std::chrono::steady_clock::now();
@@ -108,13 +123,8 @@ int main(int argc, char** argv) {
             cv::Mat next_frame;
             if (cap.read(next_frame)) {
                 frame = std::move(next_frame);
-                ++frame_index;
                 if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
-                    cone_tracker.reset();
-                    monocular_odometry.reset();
-                    global_cone_map.reset();
-                    slam_backend.reset();
-                    track_reconstructor.reset();
+                    reset_pipeline();
                 }
                 should_process = true;
             } else {
@@ -125,11 +135,7 @@ int main(int argc, char** argv) {
             }
         } else if (!frame.empty() && det_idx != last_det_idx) {
             // Reset temporal tracker, odometry, global map, and SLAM backend when switching detectors while paused or at EOF.
-            cone_tracker.reset();
-            monocular_odometry.reset();
-            global_cone_map.reset();
-            slam_backend.reset();
-            track_reconstructor.reset();
+            reset_pipeline();
             should_process = true;
         }
 
@@ -176,8 +182,10 @@ int main(int argc, char** argv) {
                     slam_res.optimized_trajectory
                 );
                 map_res.landmarks = global_cone_map.landmarks();
-                slam_res.optimized_landmarks.clear();
             }
+            // Clear cached optimized_landmarks after sync (and on non-optimized frames) so build_slam_snapshot
+            // always displays GlobalConeMap's latest synced/fused positions rather than stale cached estimates.
+            slam_res.optimized_landmarks.clear();
             const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : monocular_odometry.trajectory();
@@ -207,8 +215,11 @@ int main(int argc, char** argv) {
             const double slam_ms =
                 std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
 
+            // Use MonocularOdometry's authoritative frame index so mid-run detector switches stay synchronized
+            // with GlobalConeMap::last_observed_frame and SlamBackend::closure_frame_index.
+            const uint64_t pipeline_frame_index = predicted_odom_res.frame_index;
             ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
-                frame_index,
+                pipeline_frame_index,
                 slam_ms,
                 predicted_odom_res,
                 tracking_res.tracks,
@@ -230,18 +241,20 @@ int main(int argc, char** argv) {
             const double total_ms =
                 std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
 
-            // Publish immutable VisionSnapshot and SlamSnapshot to the UI thread.
-            viewer.publish_vision_snapshot(ui::VisionSnapshot{
-                .frame_index = frame_index,
-                .compute_ms = vision_ms,
-                .total_ms = total_ms,
-                .original_bgr = std::move(original_bgr),
-                .detections_bgr = std::move(detections_frame),
-                .tracks = std::move(tracking_res.tracks),
-                .associations = std::move(tracking_res.observation_associations),
-                .diagnostics = tracking_res.diagnostics
-            });
-            viewer.publish_slam_snapshot(std::move(slam_snapshot));
+            // Atomically publish paired immutable VisionSnapshot and SlamSnapshot to the UI thread.
+            viewer.publish_frame_snapshots(
+                ui::VisionSnapshot{
+                    .frame_index = pipeline_frame_index,
+                    .compute_ms = vision_ms,
+                    .total_ms = total_ms,
+                    .original_bgr = std::move(original_bgr),
+                    .detections_bgr = std::move(detections_frame),
+                    .tracks = std::move(tracking_res.tracks),
+                    .associations = std::move(tracking_res.observation_associations),
+                    .diagnostics = tracking_res.diagnostics
+                },
+                std::move(slam_snapshot)
+            );
             last_det_idx = det_idx;
         }
 
