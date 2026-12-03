@@ -849,7 +849,7 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         beam.push_back(std::move(st));
     }
 
-    const size_t max_steps = std::min<size_t>(gates.size(), 60);
+    const size_t max_steps = std::min<size_t>(gates.size(), 256);
     for (size_t step = 0; step < max_steps; ++step) {
         std::vector<BeamState> next_beam;
         next_beam.reserve(beam.size() * 4);

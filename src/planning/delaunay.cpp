@@ -23,8 +23,6 @@ inline constexpr double SUPER_TRIANGLE_SPAN_SCALE = 20.0;
 // Internal working triangle representation caching raw meter coordinates of circumcenter and circumradius squared.
 struct WorkingTriangle {
     std::array<size_t, 3> v{0, 0, 0};
-    Eigen::Vector2d center_m{Eigen::Vector2d::Zero()};
-    double radius_sq_m2{0.0};
 };
 
 // Undirected edge between two vertex indices $(a, b)$ canonicalized so $u = \min(a, b)$ and $v = \max(a, b)$.
@@ -49,7 +47,7 @@ struct IndexedEdge {
            (b.y() - a.y()) * (c.x() - a.x());
 }
 
-// Constructs a CCW-oriented WorkingTriangle and computes its circumcircle, or returns std::nullopt if collinear.
+// Constructs a CCW-oriented WorkingTriangle, or returns std::nullopt if the 3 vertices are collinear.
 [[nodiscard]] std::optional<WorkingTriangle> make_working_triangle(
     size_t i0,
     size_t i1,
@@ -60,7 +58,7 @@ struct IndexedEdge {
     const Eigen::Vector2d& b = coords_m[i1];
     const Eigen::Vector2d& c = coords_m[i2];
 
-    double area2 = twice_signed_triangle_area_m2(a, b, c);
+    const double area2 = twice_signed_triangle_area_m2(a, b, c);
     if (std::abs(area2) <= MIN_TRIANGLE_TWICE_AREA_M2) {
         return std::nullopt;
     }
@@ -68,46 +66,31 @@ struct IndexedEdge {
     // Orient vertices counter-clockwise so $area2 > 0$.
     if (area2 < 0.0) {
         std::swap(i1, i2);
-        area2 = -area2;
     }
 
-    const Eigen::Vector2d& p0 = coords_m[i0];
-    const Eigen::Vector2d d1 = coords_m[i1] - p0;
-    const Eigen::Vector2d d2 = coords_m[i2] - p0;
-
-    const double denom = 2.0 * (d1.x() * d2.y() - d1.y() * d2.x());
-    if (std::abs(denom) <= MIN_TRIANGLE_TWICE_AREA_M2) {
-        return std::nullopt;
-    }
-
-    const double d1_sq = d1.squaredNorm();
-    const double d2_sq = d2.squaredNorm();
-    const Eigen::Vector2d rel_center(
-        (d2.y() * d1_sq - d1.y() * d2_sq) / denom,
-        (d1.x() * d2_sq - d2.x() * d1_sq) / denom
-    );
-
-    const Eigen::Vector2d center_m = p0 + rel_center;
-    const double radius_sq_m2 = rel_center.squaredNorm();
-    if (!center_m.allFinite() || !std::isfinite(radius_sq_m2)) {
-        return std::nullopt;
-    }
-
-    return WorkingTriangle{
-        .v = {i0, i1, i2},
-        .center_m = center_m,
-        .radius_sq_m2 = radius_sq_m2
-    };
+    return WorkingTriangle{.v = {i0, i1, i2}};
 }
 
-// Returns true when point_m lies inside or on the boundary of tri's circumcircle (within relative tolerance).
+// Returns true when point_m lies strictly inside the circumcircle of CCW triangle (a, b, c)
+// using the 3x3 shifted incircle determinant (avoids explicit super-triangle circumcenter cancellation).
 [[nodiscard]] bool is_point_in_working_circumcircle(
     const Eigen::Vector2d& point_m,
-    const WorkingTriangle& tri
+    const WorkingTriangle& tri,
+    std::span<const Eigen::Vector2d> coords_m
 ) noexcept {
-    const double dist_sq = (point_m - tri.center_m).squaredNorm();
-    const double tol = 1.0e-10 * std::max(1.0, tri.radius_sq_m2);
-    return dist_sq <= (tri.radius_sq_m2 + tol);
+    const Eigen::Vector2d ad = coords_m[tri.v[0]] - point_m;
+    const Eigen::Vector2d bd = coords_m[tri.v[1]] - point_m;
+    const Eigen::Vector2d cd = coords_m[tri.v[2]] - point_m;
+
+    const double ad_sq = ad.squaredNorm();
+    const double bd_sq = bd.squaredNorm();
+    const double cd_sq = cd.squaredNorm();
+
+    const double det =
+        ad.x() * (bd.y() * cd_sq - bd_sq * cd.y()) -
+        ad.y() * (bd.x() * cd_sq - bd_sq * cd.x()) +
+        ad_sq  * (bd.x() * cd.y() - bd.y() * cd.x());
+    return det > 0.0;
 }
 
 // Extracts unique undirected edges and their incident triangle indices from a list of DelaunayTriangles.
@@ -183,14 +166,29 @@ struct IndexedEdge {
         return {};
     }
 
+    // Compute principal axis direction from the 2x2 point scatter matrix so vertical/diagonal lines sort cleanly.
+    Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+    for (size_t idx : valid_indices) {
+        mean += coords_m[idx];
+    }
+    mean /= static_cast<double>(valid_indices.size());
+    double sxx = 0.0;
+    double sxy = 0.0;
+    double syy = 0.0;
+    for (size_t idx : valid_indices) {
+        const Eigen::Vector2d d = coords_m[idx] - mean;
+        sxx += d.x() * d.x();
+        sxy += d.x() * d.y();
+        syy += d.y() * d.y();
+    }
+    const double theta = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
+    const Eigen::Vector2d axis(std::cos(theta), std::sin(theta));
+
     std::vector<size_t> sorted_idx(valid_indices.begin(), valid_indices.end());
     std::ranges::sort(sorted_idx, [&](size_t a, size_t b) {
-        const Eigen::Vector2d& pa = coords_m[a];
-        const Eigen::Vector2d& pb = coords_m[b];
-        if (std::abs(pa.x() - pb.x()) > 1.0e-6) {
-            return pa.x() < pb.x();
-        }
-        return pa.y() < pb.y();
+        const double pa = (coords_m[a] - mean).dot(axis);
+        const double pb = (coords_m[b] - mean).dot(axis);
+        return pa < pb;
     });
 
     std::vector<DelaunayEdge> edges;
@@ -312,7 +310,7 @@ DelaunayMesh compute_delaunay_triangulation(
         surviving_tris.reserve(working_tris.size() + 6);
 
         for (const WorkingTriangle& tri : working_tris) {
-            if (is_point_in_working_circumcircle(pt_m, tri)) {
+            if (is_point_in_working_circumcircle(pt_m, tri, coords_m)) {
                 polygon_edges.emplace_back(tri.v[0], tri.v[1]);
                 polygon_edges.emplace_back(tri.v[1], tri.v[2]);
                 polygon_edges.emplace_back(tri.v[2], tri.v[0]);
@@ -346,16 +344,34 @@ DelaunayMesh compute_delaunay_triangulation(
         working_tris = std::move(surviving_tris);
     }
 
-    // Discard triangles incident to the artificial super-triangle vertices.
+    // Discard triangles incident to the artificial super-triangle vertices and compute circumcircles on final triangles only.
     mesh.triangles.reserve(working_tris.size());
     for (const WorkingTriangle& tri : working_tris) {
         if (tri.v[0] >= n || tri.v[1] >= n || tri.v[2] >= n) {
             continue;
         }
+        const Eigen::Vector2d& p0 = coords_m[tri.v[0]];
+        const Eigen::Vector2d d1 = coords_m[tri.v[1]] - p0;
+        const Eigen::Vector2d d2 = coords_m[tri.v[2]] - p0;
+        const double denom = 2.0 * (d1.x() * d2.y() - d1.y() * d2.x());
+        Eigen::Vector2d center_m = p0;
+        double radius_m = 0.0;
+        if (std::abs(denom) > MIN_TRIANGLE_TWICE_AREA_M2) {
+            const double d1_sq = d1.squaredNorm();
+            const double d2_sq = d2.squaredNorm();
+            const Eigen::Vector2d rel_center(
+                (d2.y() * d1_sq - d1.y() * d2_sq) / denom,
+                (d1.x() * d2_sq - d2.x() * d1_sq) / denom
+            );
+            if (rel_center.allFinite()) {
+                center_m = p0 + rel_center;
+                radius_m = rel_center.norm();
+            }
+        }
         mesh.triangles.push_back(DelaunayTriangle{
             .vertices = tri.v,
-            .circumcenter = utils::pos2d(tri.center_m),
-            .circumradius = utils::length(std::sqrt(std::max(0.0, tri.radius_sq_m2)))
+            .circumcenter = utils::pos2d(center_m),
+            .circumradius = utils::length(radius_m)
         });
     }
 

@@ -678,40 +678,47 @@ CubicSpline2d fit_nonperiodic_cubic_spline(
         u[k + 1] = u[k] + h[k];
     }
 
-    // Solve for half-second-derivatives $M_k = \frac{1}{2} S''(u_k)$ with natural boundary conditions $M_0 = M_{n-1} = \mathbf{0}$.
+    // Solve symmetric tridiagonal SPD system for $M_k = \frac{1}{2} S''(u_k)$ in $O(m)$ via Thomas algorithm.
     std::vector<Eigen::Vector2d> moments(n_pts, Eigen::Vector2d::Zero());
     if (n_pts >= 3) {
         const size_t m = n_pts - 2;
-        Eigen::MatrixXd tri = Eigen::MatrixXd::Zero(
-            static_cast<Eigen::Index>(m),
-            static_cast<Eigen::Index>(m)
-        );
-        Eigen::Matrix<double, Eigen::Dynamic, 2> rhs(
-            static_cast<Eigen::Index>(m),
-            2
-        );
+        std::vector<double> sub(m, 0.0);
+        std::vector<double> diag(m, 0.0);
+        std::vector<double> sup(m, 0.0);
+        std::vector<Eigen::Vector2d> rhs(m, Eigen::Vector2d::Zero());
 
         for (size_t i = 0; i < m; ++i) {
             const size_t k = i + 1;
-            const auto idx = static_cast<Eigen::Index>(i);
-            tri(idx, idx) = 2.0 * (h[k - 1] + h[k]);
+            diag[i] = 2.0 * (h[k - 1] + h[k]);
             if (i > 0) {
-                tri(idx, idx - 1) = h[k - 1];
+                sub[i] = h[k - 1];
             }
             if (i + 1 < m) {
-                tri(idx, idx + 1) = h[k];
+                sup[i] = h[k];
             }
-
             const Eigen::Vector2d diff_next =
                 (cleaned.pts[k + 1] - cleaned.pts[k]) / h[k];
             const Eigen::Vector2d diff_prev =
                 (cleaned.pts[k] - cleaned.pts[k - 1]) / h[k - 1];
-            rhs.row(idx) = 3.0 * (diff_next - diff_prev).transpose();
+            rhs[i] = 3.0 * (diff_next - diff_prev);
         }
 
-        const Eigen::Matrix<double, Eigen::Dynamic, 2> sol = tri.llt().solve(rhs);
+        // Forward elimination.
+        for (size_t i = 1; i < m; ++i) {
+            const double w = sub[i] / diag[i - 1];
+            diag[i] -= w * sup[i - 1];
+            rhs[i] -= w * rhs[i - 1];
+        }
+        // Back substitution.
+        std::vector<Eigen::Vector2d> sol(m, Eigen::Vector2d::Zero());
+        sol[m - 1] = rhs[m - 1] / diag[m - 1];
+        for (size_t i = m - 1; i-- > 0;) {
+            sol[i] = (rhs[i] - sup[i] * sol[i + 1]) / diag[i];
+        }
         for (size_t i = 0; i < m; ++i) {
-            moments[i + 1] = sol.row(static_cast<Eigen::Index>(i)).transpose();
+            if (sol[i].allFinite()) {
+                moments[i + 1] = sol[i];
+            }
         }
     }
 
@@ -751,7 +758,12 @@ CubicSpline2d fit_periodic_cubic_spline(
     const CleanedKnots cleaned = clean_control_points(control_points, knot_widths, true);
     const size_t m = cleaned.pts.size();
     if (m < 3) {
-        return fit_nonperiodic_cubic_spline(control_points, knot_widths, sample_step);
+        std::vector<utils::Position2d> fallback_pts;
+        fallback_pts.reserve(m);
+        for (const Eigen::Vector2d& p : cleaned.pts) {
+            fallback_pts.push_back(utils::pos2d(p));
+        }
+        return fit_nonperiodic_cubic_spline(fallback_pts, cleaned.widths, sample_step);
     }
 
     CubicSpline2d spline;
@@ -765,36 +777,84 @@ CubicSpline2d fit_periodic_cubic_spline(
         u[k + 1] = u[k] + h[k];
     }
 
-    // Assemble cyclic SPD system for $M_0, \dots, M_{m-1}$ enforcing $C^0, C^1, C^2$ continuity at $u_0 \equiv u_m$.
-    const auto dim = static_cast<Eigen::Index>(m);
-    Eigen::MatrixXd cyclic_mat = Eigen::MatrixXd::Zero(dim, dim);
-    Eigen::Matrix<double, Eigen::Dynamic, 2> rhs(dim, 2);
-
+    // Solve cyclic symmetric tridiagonal SPD system for $M_0, \dots, M_{m-1}$ in $O(m)$ via Sherman-Morrison:
+    // $$ A = T + \mathbf{u}_{\text{sm}} \mathbf{v}_{\text{sm}}^\top, \quad \gamma = -d_0, \quad \mathbf{u}_{\text{sm}} = (\gamma, 0, \dots, 0, \alpha)^\top, \quad \mathbf{v}_{\text{sm}} = (1, 0, \dots, 0, \beta/\gamma)^\top $$
+    std::vector<double> sub(m, 0.0);
+    std::vector<double> diag(m, 0.0);
+    std::vector<double> sup(m, 0.0);
+    std::vector<Eigen::Vector2d> rhs(m, Eigen::Vector2d::Zero());
     for (size_t k = 0; k < m; ++k) {
         const size_t prev_k = (k + m - 1) % m;
         const size_t next_k = (k + 1) % m;
-        const auto row = static_cast<Eigen::Index>(k);
-        const auto col_prev = static_cast<Eigen::Index>(prev_k);
-        const auto col_next = static_cast<Eigen::Index>(next_k);
-
-        cyclic_mat(row, row) += 2.0 * (h[prev_k] + h[k]);
-        cyclic_mat(row, col_prev) += h[prev_k];
-        cyclic_mat(row, col_next) += h[k];
-
+        diag[k] = 2.0 * (h[prev_k] + h[k]);
+        sub[k] = h[prev_k];
+        sup[k] = h[k];
         const Eigen::Vector2d diff_next =
             (cleaned.pts[next_k] - cleaned.pts[k]) / h[k];
         const Eigen::Vector2d diff_prev =
             (cleaned.pts[k] - cleaned.pts[prev_k]) / h[prev_k];
-        rhs.row(row) = 3.0 * (diff_next - diff_prev).transpose();
+        rhs[k] = 3.0 * (diff_next - diff_prev);
     }
 
-    const Eigen::Matrix<double, Eigen::Dynamic, 2> moments = cyclic_mat.ldlt().solve(rhs);
+    const double corner = h[m - 1];
+    const double gamma = -diag[0];
+    std::vector<double> t_diag = diag;
+    t_diag[0] -= gamma;
+    t_diag[m - 1] -= (corner * corner) / gamma;
+
+    auto solve_tri_vec2 = [&](const std::vector<Eigen::Vector2d>& b_in) {
+        std::vector<double> d = t_diag;
+        std::vector<Eigen::Vector2d> b = b_in;
+        for (size_t i = 1; i < m; ++i) {
+            const double w = sub[i] / d[i - 1];
+            d[i] -= w * sup[i - 1];
+            b[i] -= w * b[i - 1];
+        }
+        std::vector<Eigen::Vector2d> x(m, Eigen::Vector2d::Zero());
+        x[m - 1] = b[m - 1] / d[m - 1];
+        for (size_t i = m - 1; i-- > 0;) {
+            x[i] = (b[i] - sup[i] * x[i + 1]) / d[i];
+        }
+        return x;
+    };
+
+    std::vector<double> u_sm(m, 0.0);
+    u_sm[0] = gamma;
+    u_sm[m - 1] = corner;
+    std::vector<double> z_d = t_diag;
+    std::vector<double> z_rhs = u_sm;
+    for (size_t i = 1; i < m; ++i) {
+        const double w = sub[i] / z_d[i - 1];
+        z_d[i] -= w * sup[i - 1];
+        z_rhs[i] -= w * z_rhs[i - 1];
+    }
+    std::vector<double> z_vec(m, 0.0);
+    z_vec[m - 1] = z_rhs[m - 1] / z_d[m - 1];
+    for (size_t i = m - 1; i-- > 0;) {
+        z_vec[i] = (z_rhs[i] - sup[i] * z_vec[i + 1]) / z_d[i];
+    }
+
+    const std::vector<Eigen::Vector2d> y_vec = solve_tri_vec2(rhs);
+    const double v_dot_z = z_vec[0] + (corner / gamma) * z_vec[m - 1];
+    const Eigen::Vector2d v_dot_y = y_vec[0] + (corner / gamma) * y_vec[m - 1];
+    const double sm_denom = 1.0 + v_dot_z;
+
+    std::vector<Eigen::Vector2d> moments(m, Eigen::Vector2d::Zero());
+    if (std::abs(sm_denom) > 1.0e-12) {
+        const Eigen::Vector2d factor = v_dot_y / sm_denom;
+        for (size_t k = 0; k < m; ++k) {
+            const Eigen::Vector2d mk = y_vec[k] - factor * z_vec[k];
+            if (mk.allFinite()) {
+                moments[k] = mk;
+            }
+        }
+    }
 
     spline.segments.reserve(m);
     for (size_t k = 0; k < m; ++k) {
         const size_t next_k = (k + 1) % m;
-        const Eigen::Vector2d m0 = moments.row(static_cast<Eigen::Index>(k)).transpose();
-        const Eigen::Vector2d m1 = moments.row(static_cast<Eigen::Index>(next_k)).transpose();
+        const Eigen::Vector2d& m0 = moments[k];
+        const Eigen::Vector2d& m1 = moments[next_k];
 
         spline.segments.push_back(CubicSplineSegment2d{
             .knot_u0 = u[k],

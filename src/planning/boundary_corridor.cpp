@@ -154,7 +154,11 @@ struct SampleFrameSchedule {
 
     // Map each centerline sample to the nearest monotonic waypoint anchor frame in $O(N + M)$.
     const double total_m = utils::siValue(centerline.total_arc_length);
-    const double wp_span_m = std::max(1.0e-3, cum_s_m);
+    const double closing_seg_m = (centerline.periodic && n_wp >= 2)
+        ? (utils::siValue(selected_waypoints.front().position) -
+           utils::siValue(selected_waypoints.back().position)).norm()
+        : 0.0;
+    const double wp_span_m = std::max(1.0e-3, cum_s_m + closing_seg_m);
     const double scale = total_m / wp_span_m;
 
     size_t anchor_idx = 0;
