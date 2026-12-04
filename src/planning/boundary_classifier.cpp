@@ -52,11 +52,16 @@ inline constexpr double PROB_EPS = 1.0e-4;
     return 0.5;
 }
 
-// Computes spatial position-based Left boundary probability $P_{\text{pos}}(\text{Left})$ from local observation
-// history and/or the nearest vehicle trajectory pose when the vehicle is longitudinally close ($|x_v| \le 4.5\text{ m}$).
-// Distant lookahead observations ($x_v > 4.5\text{ m}$) are excluded because upcoming track curvature shifts
-// both rails laterally by $\Delta y \approx x_v^2 / (2 R)$.
-[[nodiscard]] std::optional<double> compute_position_left_probability(
+// Geometric side evidence from vehicle trajectory / observation history, distinguishing
+// curvature-immune abeam poses from curvature-biased forward-looking observations.
+struct PositionSideEvidence {
+    double left_probability{0.5};
+    bool is_abeam{false};
+};
+
+// Computes spatial position-based Left boundary probability $P_{\text{pos}}(\text{Left})$ from abeam
+// trajectory poses when available, falling back to close-range forward vehicle-frame observations.
+[[nodiscard]] std::optional<PositionSideEvidence> compute_position_left_probability(
     const mapping::GlobalLandmark& lm,
     std::span<const odometry::TrajectoryNode> trajectory,
     const TrackReconstructorConfig& config
@@ -96,7 +101,10 @@ inline constexpr double PROB_EPS = 1.0e-4;
         }
 
         if (found_abeam_pose) {
-            return sigmoid(best_y_v / lat_scale_m);
+            return PositionSideEvidence{
+                .left_probability = sigmoid(best_y_v / lat_scale_m),
+                .is_abeam = true
+            };
         }
     }
 
@@ -118,7 +126,10 @@ inline constexpr double PROB_EPS = 1.0e-4;
             }
         }
         if (sum_w > 1.0e-6) {
-            return sigmoid((sum_y_m / sum_w) / lat_scale_m);
+            return PositionSideEvidence{
+                .left_probability = sigmoid((sum_y_m / sum_w) / lat_scale_m),
+                .is_abeam = false
+            };
         }
     }
 
@@ -131,7 +142,7 @@ inline constexpr double PROB_EPS = 1.0e-4;
     size_t cone_idx,
     std::span<const Eigen::Vector2d> coords_m,
     std::span<const double> raw_color_left_probs,
-    std::span<const std::optional<double>> pos_left_probs
+    std::span<const std::optional<PositionSideEvidence>> pos_evidences
 ) noexcept {
     const size_t n = coords_m.size();
     if (n < 4) {
@@ -160,8 +171,9 @@ inline constexpr double PROB_EPS = 1.0e-4;
             continue;
         }
         double prior = raw_color_left_probs[j];
-        if (pos_left_probs[j].has_value()) {
-            prior = sigmoid(0.6 * logit(prior) + 0.6 * logit(*pos_left_probs[j]));
+        // Only fuse curvature-immune abeam position evidence into neighbor priors.
+        if (pos_evidences[j].has_value() && pos_evidences[j]->is_abeam) {
+            prior = sigmoid(0.6 * logit(prior) + 0.6 * logit(pos_evidences[j]->left_probability));
         }
         neighbors.push_back(Neighbor{
             .idx = j,
@@ -425,13 +437,13 @@ std::vector<BoundaryCone> separate_boundary_cones(
     const size_t n = selected_lms.size();
     std::vector<Eigen::Vector2d> coords_m(n);
     std::vector<double> raw_color_left_probs(n, 0.5);
-    std::vector<std::optional<double>> pos_left_probs(n);
+    std::vector<std::optional<PositionSideEvidence>> pos_evidences(n);
 
     for (size_t i = 0; i < n; ++i) {
         const mapping::GlobalLandmark& lm = *selected_lms[i];
         coords_m[i] = utils::siValue(lm.position);
         raw_color_left_probs[i] = compute_color_left_probability(lm, config);
-        pos_left_probs[i] = compute_position_left_probability(lm, trajectory, config);
+        pos_evidences[i] = compute_position_left_probability(lm, trajectory, config);
     }
 
     std::vector<BoundaryCone> out;
@@ -440,33 +452,44 @@ std::vector<BoundaryCone> separate_boundary_cones(
     for (size_t i = 0; i < n; ++i) {
         const mapping::GlobalLandmark& lm = *selected_lms[i];
         const double p_col = raw_color_left_probs[i];
-        const std::optional<double> p_pos = pos_left_probs[i];
+        const bool has_confident_color = (p_col > 0.7 || p_col < 0.3);
+        const std::optional<PositionSideEvidence>& pos_ev = pos_evidences[i];
+        const bool has_abeam_pos = pos_ev.has_value() && pos_ev->is_abeam;
         const std::optional<double> p_neigh = compute_neighborhood_left_probability(
             i,
             coords_m,
             raw_color_left_probs,
-            pos_left_probs
+            pos_evidences
         );
 
         double log_odds = config.color_logit_weight * logit(p_col);
-        if (p_pos.has_value()) {
-            log_odds += config.position_logit_weight * logit(*p_pos);
+        if (has_abeam_pos) {
+            log_odds += config.position_logit_weight * logit(pos_ev->left_probability);
+        } else if (pos_ev.has_value() && !has_confident_color) {
+            // Forward-looking (pre-abeam) vehicle-frame y is curvature-biased in corners;
+            // use it only to resolve Unknown/Orange cones, never to contradict Blue/Yellow cones.
+            log_odds += 0.5 * config.position_logit_weight * logit(pos_ev->left_probability);
         }
+
         if (p_neigh.has_value()) {
-            // If neighborhood geometry strongly contradicts raw color, let geometric rail evidence dominate
-            // unless direct trajectory-abeam position evidence corroborates the raw color.
+            // Allow neighborhood geometry to override a confident raw color ONLY when either:
+            //  - the cone has been passed abeam (full 2D neighborhood mapped, not a one-sided frontier), OR
+            //  - no trajectory is provided (static map-only classification).
+            const bool allow_color_reclassification = has_abeam_pos || trajectory.empty();
             const bool pos_corroborates_color =
-                p_pos.has_value() &&
-                ((p_col > 0.7 && *p_pos > 0.55) || (p_col < 0.3 && *p_pos < 0.45));
+                has_abeam_pos &&
+                ((p_col > 0.7 && pos_ev->left_probability > 0.55) ||
+                 (p_col < 0.3 && pos_ev->left_probability < 0.45));
             const bool strong_neigh_conflict =
+                allow_color_reclassification &&
                 !pos_corroborates_color &&
                 ((p_col > 0.7 && *p_neigh < 0.25) ||
                  (p_col < 0.3 && *p_neigh > 0.75));
             if (strong_neigh_conflict) {
                 log_odds = 0.25 * logit(p_col) +
                            1.85 * config.neighborhood_logit_weight * logit(*p_neigh) +
-                           (p_pos.has_value() ? config.position_logit_weight * logit(*p_pos) : 0.0);
-            } else {
+                           (has_abeam_pos ? config.position_logit_weight * logit(pos_ev->left_probability) : 0.0);
+            } else if (allow_color_reclassification || !has_confident_color) {
                 log_odds += config.neighborhood_logit_weight * logit(*p_neigh);
             }
         }
