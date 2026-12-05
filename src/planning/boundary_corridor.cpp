@@ -38,6 +38,45 @@ inline constexpr double DUPLICATE_RECLASSIFIED_RADIUS_M = 1.20;
     return w;
 }
 
+// Enforces a smooth Lipschitz slope bound $|dw/ds| \le m_{\max}$ via a periodic-aware inward envelope.
+// Because updates only take $\min(\cdot)$, the output strictly preserves the non-cusping curvature bound
+// $1 - \sigma \kappa w \ge \epsilon$ while preventing sharp V-notches around local curvature peaks.
+void apply_curvature_safe_slope_envelope(
+    std::vector<double>& widths_m,
+    std::span<const SplineSamplePoint> samples,
+    double total_len_m,
+    bool periodic,
+    double max_width_slope = 0.35
+) noexcept {
+    const size_t n = widths_m.size();
+    if (n < 2 || samples.size() != n) {
+        return;
+    }
+    const size_t passes = periodic ? 2 : 1;
+    const size_t seg_count = periodic ? n : (n - 1);
+    for (size_t pass = 0; pass < passes; ++pass) {
+        // Forward envelope propagation.
+        for (size_t i = 0; i < seg_count; ++i) {
+            const size_t next = (i + 1) % n;
+            const double ds = (next > i)
+                ? std::max(0.0, utils::siValue(samples[next].arc_length - samples[i].arc_length))
+                : std::max(0.0, total_len_m - utils::siValue(samples[i].arc_length) +
+                                    utils::siValue(samples[next].arc_length));
+            widths_m[next] = std::min(widths_m[next], widths_m[i] + max_width_slope * ds);
+        }
+        // Backward envelope propagation.
+        for (size_t k = seg_count; k-- > 0;) {
+            const size_t i = k;
+            const size_t next = (i + 1) % n;
+            const double ds = (next > i)
+                ? std::max(0.0, utils::siValue(samples[next].arc_length - samples[i].arc_length))
+                : std::max(0.0, total_len_m - utils::siValue(samples[i].arc_length) +
+                                    utils::siValue(samples[next].arc_length));
+            widths_m[i] = std::min(widths_m[i], widths_m[next] + max_width_slope * ds);
+        }
+    }
+}
+
 // Evaluates $\mathbf{B}_L(s) = \mathbf{S}(s) + w_L(s)\,\mathbf{n}_L(s)$ and $\mathbf{B}_R(s) = \mathbf{S}(s) - w_R(s)\,\mathbf{n}_L(s)$.
 [[nodiscard]] CorridorSamplePoint make_corridor_sample(
     const SplineSamplePoint& center_sp,
@@ -699,9 +738,11 @@ BoundaryCorridorFitResult fit_boundary_corridor(
 
     const double gap_thresh_m =
         utils::siValue(config.boundary_corridor.gap_bridge_support_threshold);
-    res.corridor.samples.reserve(centerline_spline.samples.size());
-    size_t bridged_sides = 0;
-    for (const SplineSamplePoint& sp : centerline_spline.samples) {
+    const size_t n_samples = centerline_spline.samples.size();
+    std::vector<double> safe_w_l(n_samples, nominal_half_w_m);
+    std::vector<double> safe_w_r(n_samples, nominal_half_w_m);
+    for (size_t i = 0; i < n_samples; ++i) {
+        const SplineSamplePoint& sp = centerline_spline.samples[i];
         const double s_m = utils::siValue(sp.arc_length);
         const double raw_l = res.corridor.left_width_spline.valid()
             ? res.corridor.left_width_spline.eval(s_m)
@@ -709,6 +750,38 @@ BoundaryCorridorFitResult fit_boundary_corridor(
         const double raw_r = res.corridor.right_width_spline.valid()
             ? res.corridor.right_width_spline.eval(s_m)
             : nominal_half_w_m;
+        const double kappa = utils::siValue(sp.curvature);
+        safe_w_l[i] = clamp_half_width_for_curvature(
+            raw_l,
+            kappa,
+            +1.0,
+            config.boundary_corridor.min_curvature_clearance_ratio
+        );
+        safe_w_r[i] = clamp_half_width_for_curvature(
+            raw_r,
+            kappa,
+            -1.0,
+            config.boundary_corridor.min_curvature_clearance_ratio
+        );
+    }
+    apply_curvature_safe_slope_envelope(
+        safe_w_l,
+        centerline_spline.samples,
+        domain_len_m,
+        centerline_spline.periodic
+    );
+    apply_curvature_safe_slope_envelope(
+        safe_w_r,
+        centerline_spline.samples,
+        domain_len_m,
+        centerline_spline.periodic
+    );
+
+    res.corridor.samples.reserve(n_samples);
+    size_t bridged_sides = 0;
+    for (size_t i = 0; i < n_samples; ++i) {
+        const SplineSamplePoint& sp = centerline_spline.samples[i];
+        const double s_m = utils::siValue(sp.arc_length);
         const double left_sup = nearest_station_distance_m(
             s_m,
             left_fit.inlier_stations_m,
@@ -723,8 +796,8 @@ BoundaryCorridorFitResult fit_boundary_corridor(
         );
         const CorridorSamplePoint csp = make_corridor_sample(
             sp,
-            raw_l,
-            raw_r,
+            safe_w_l[i],
+            safe_w_r[i],
             config.boundary_corridor.min_curvature_clearance_ratio,
             left_sup,
             right_sup,

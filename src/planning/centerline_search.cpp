@@ -1161,10 +1161,14 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             continue;
         }
 
+        const size_t next_wp_idx = (best_seg + 1) % n_wp;
         const Eigen::Vector2d a = utils::siValue(waypoints[best_seg].position);
-        const Eigen::Vector2d b = utils::siValue(waypoints[(best_seg + 1) % n_wp].position);
+        const Eigen::Vector2d b = utils::siValue(waypoints[next_wp_idx].position);
         const double seg_len_m = (b - a).norm();
-        if (best_proj_t >= 0.12 && best_proj_t <= 0.88 && seg_len_m >= 2.2) {
+        // Only insert interior virtual bridges across genuine missing-cone gaps (not normal 2.2-3.5m gate spacing),
+        // and offset inward using the locally interpolated gate width so bridges never introduce lateral steps.
+        const double min_gap_to_bridge_m = std::max(4.0, 1.15 * utils::siValue(nominal_width));
+        if (best_proj_t >= 0.12 && best_proj_t <= 0.88 && seg_len_m >= min_gap_to_bridge_m) {
             const Eigen::Vector2d left_normal(-best_tangent.y(), best_tangent.x());
             const double signed_lat_m = (p_c - a).dot(left_normal);
             const bool is_left = (signed_lat_m >= 0.0);
@@ -1172,16 +1176,23 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             if (cone.assigned_side != geom_side) {
                 continue;
             }
+            const double clamped_t = std::clamp(best_proj_t, 0.15, 0.85);
+            const double w_a = utils::siValue(waypoints[best_seg].track_width);
+            const double w_b = utils::siValue(waypoints[next_wp_idx].track_width);
+            const double local_w_m = (w_a > 0.5 && w_b > 0.5)
+                ? ((1.0 - clamped_t) * w_a + clamped_t * w_b)
+                : utils::siValue(nominal_width);
+            const double local_half_w_m = 0.5 * local_w_m;
             const Eigen::Vector2d inward_offset = is_left
-                ? (-half_w_m * left_normal)
-                : ( half_w_m * left_normal);
+                ? (-local_half_w_m * left_normal)
+                : ( local_half_w_m * left_normal);
             const Eigen::Vector2d virt_mid =
                 0.65 * (p_c + inward_offset) +
-                0.35 * (a + std::clamp(best_proj_t, 0.15, 0.85) * (b - a));
+                0.35 * (a + clamped_t * (b - a));
 
             CenterlineWaypoint virt_wp{
                 .position = utils::pos2d(virt_mid),
-                .track_width = nominal_width,
+                .track_width = utils::length(local_w_m),
                 .left_landmark_id = is_left ? std::optional(cone.landmark_id) : std::nullopt,
                 .right_landmark_id = is_left ? std::nullopt : std::optional(cone.landmark_id),
                 .left_cone_position = is_left ? std::optional(cone.position) : std::nullopt,
