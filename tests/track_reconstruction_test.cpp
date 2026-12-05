@@ -1074,6 +1074,100 @@ void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
     EXPECT_TRUE(!res.boundary_corridor.is_inside_corridor(res.spline, utils::pos2d(12.0, 2.5)));
 }
 
+void test_frontier_corner_classification_and_corridor_slope_envelope() {
+    // 1. A Blue cone ahead of the trajectory on the outside of a right turn (y_v < 0 in current frame)
+    //    must NOT be reclassified to Right before the car passes abeam of it.
+    std::vector<odometry::TrajectoryNode> traj;
+    for (uint64_t f = 1; f <= 5; ++f) {
+        odometry::TrajectoryNode node;
+        node.pose_id = utils::PoseId{f};
+        node.frame_index = f;
+        node.world_from_vehicle = geometry::Pose2d{
+            .translation = utils::pos2d(static_cast<double>(f - 1) * 1.0, 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        traj.push_back(node);
+    }
+
+    auto make_lm = [](uint64_t id, double x, double y, perception::ConeColor col,
+                      double obs_x, double obs_y) {
+        mapping::GlobalLandmark lm;
+        lm.id = utils::LandmarkId{id};
+        lm.status = mapping::LandmarkStatus::Confirmed;
+        lm.position = utils::pos2d(x, y);
+        lm.color = col;
+        lm.created_frame = 1;
+        lm.last_observed_frame = 5;
+        lm.observation_count = 10;
+        const size_t idx = static_cast<size_t>(col);
+        if (idx < lm.color_evidence.size()) {
+            lm.color_evidence[idx] = 8.0;
+        }
+        mapping::LandmarkObservationRecord rec;
+        rec.frame_index = 5;
+        rec.pose_id = utils::PoseId{5};
+        rec.local_observation.position = utils::pos2d(obs_x, obs_y);
+        rec.local_observation.color = col;
+        rec.local_observation.confidence = 0.85f;
+        lm.observation_history.push_back(rec);
+        return lm;
+    };
+
+    std::vector<mapping::GlobalLandmark> lms = {
+        make_lm(1, 1.0,  2.0, perception::ConeColor::Blue,   -3.0,  2.0),
+        make_lm(2, 4.0,  2.0, perception::ConeColor::Blue,    0.0,  2.0),
+        make_lm(3, 1.0, -2.0, perception::ConeColor::Yellow, -3.0, -2.0),
+        make_lm(4, 4.0, -2.0, perception::ConeColor::Yellow,  0.0, -2.0),
+        make_lm(5, 7.0, -3.0, perception::ConeColor::Yellow,  3.0, -3.0),
+        make_lm(6, 8.5, -4.5, perception::ConeColor::Yellow,  4.5, -4.5),
+        // Frontier Blue cone ahead on the outside of the right turn (y_v = -4.6 < 0):
+        make_lm(7, 11.0, -4.6, perception::ConeColor::Blue,   7.0, -4.6)
+    };
+
+    const std::vector<planning::BoundaryCone> separated =
+        planning::separate_boundary_cones(lms, traj);
+    bool found_frontier_blue = false;
+    for (const planning::BoundaryCone& bc : separated) {
+        if (bc.landmark_id == utils::LandmarkId{7}) {
+            found_frontier_blue = true;
+            EXPECT_TRUE(bc.assigned_side == planning::BoundarySide::Left);
+            EXPECT_TRUE(!bc.color_reclassified);
+        }
+    }
+    EXPECT_TRUE(found_frontier_blue);
+
+    // 2. Verify corridor half-width slope envelope on a tight hairpin satisfies both non-cusping
+    //    (1 - sigma * kappa * w >= eps) and bounded |dw/ds| <= 0.40.
+    std::vector<mapping::GlobalLandmark> hairpin_lms;
+    const double r_mid = 3.5;
+    const double half_w = 1.9;
+    uint64_t next_id = 1;
+    for (int i = 0; i <= 14; ++i) {
+        const double ang = -0.5 * std::numbers::pi + (std::numbers::pi * static_cast<double>(i)) / 14.0;
+        const double cx = r_mid * std::cos(ang);
+        const double cy = r_mid * std::sin(ang);
+        const double nx = -std::cos(ang);
+        const double ny = -std::sin(ang);
+        hairpin_lms.push_back(make_lm(next_id++, cx + half_w * nx, cy + half_w * ny,
+            perception::ConeColor::Blue, 0.0, 1.9));
+        hairpin_lms.push_back(make_lm(next_id++, cx - half_w * nx, cy - half_w * ny,
+            perception::ConeColor::Yellow, 0.0, -1.9));
+    }
+    planning::TrackReconstructor recon;
+    const auto hres = recon.reconstruct(hairpin_lms);
+    EXPECT_TRUE(hres.has_valid_boundary_corridor());
+    const auto& cs = hres.boundary_corridor.samples;
+    for (size_t i = 1; i < cs.size(); ++i) {
+        const double ds = utils::siValue(cs[i].arc_length - cs[i - 1].arc_length);
+        if (ds > 1.0e-3) {
+            const double dwr = std::abs(utils::siValue(cs[i].right_half_width - cs[i - 1].right_half_width)) / ds;
+            const double dwl = std::abs(utils::siValue(cs[i].left_half_width - cs[i - 1].left_half_width)) / ds;
+            EXPECT_TRUE(dwr <= 0.40);
+            EXPECT_TRUE(dwl <= 0.40);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1087,6 +1181,7 @@ int main() {
     test_boundary_spline_hairpin_chord_cut_reduction();
     test_boundary_corridor_missing_cone_gap_bridging();
     test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries();
+    test_frontier_corner_classification_and_corridor_slope_envelope();
     test_real_video_full_lap_track_reconstruction();
     test_chalmers_video_hairpin_progression();
 

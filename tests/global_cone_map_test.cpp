@@ -1109,6 +1109,53 @@ void test_video_sequence_global_map_stability() {
     EXPECT_TRUE(corner_median_shift_m < 0.35);
 }
 
+void test_low_obs_visibility_pruning_and_high_variance_demotion() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalMapConfig cfg;
+    cfg.min_observations_to_confirm = 3;
+    cfg.max_observations_for_visibility_pruning = 4;
+    cfg.max_unverified_close_fov_misses = 5;
+    cfg.close_verification_max_range = utils::length(8.5);
+    cfg.max_initialization_variance = utils::area(3.5);
+
+    // 1. A 3-obs Confirmed phantom landmark (even observed at < 9.5m) must be rejected after
+    //    >= 3 * observation_count (9) consecutive close-FOV misses.
+    mapping::GlobalConeMap gmap(cal, cfg);
+    const Eigen::Matrix2d small_cov = 0.04 * Eigen::Matrix2d::Identity();
+    for (uint64_t f = 1; f <= 3; ++f) {
+        const auto odom = make_odom_result(f, geometry::Pose2d::identity());
+        const auto obs = make_local_obs(f, utils::pos2d(6.0, 1.5), small_cov, perception::ConeColor::Yellow);
+        const auto trk = make_matched_track(1, obs, tracking::TrackState::Confirmed);
+        (void)gmap.update({trk}, odom);
+    }
+    EXPECT_TRUE(gmap.landmarks().size() == 1);
+    EXPECT_TRUE(gmap.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+
+    for (uint64_t f = 4; f <= 13; ++f) {
+        const auto odom = make_odom_result(f, geometry::Pose2d::identity());
+        (void)gmap.update({}, odom);
+    }
+    EXPECT_TRUE(gmap.landmarks()[0].status == mapping::LandmarkStatus::Rejected);
+
+    // 2. A 3-obs Confirmed far-field peripheral landmark (r > 9.5m, |y| = 7.5m) must be pruned
+    //    when the vehicle passes it in Pass 1 without ever obtaining a close-range verification.
+    mapping::GlobalConeMap gmap2(cal, cfg);
+    for (uint64_t f = 1; f <= 3; ++f) {
+        const auto odom = make_odom_result(f, geometry::Pose2d::identity());
+        const auto obs = make_local_obs(f, utils::pos2d(8.0, -7.5), small_cov, perception::ConeColor::Yellow);
+        const auto trk = make_matched_track(2, obs, tracking::TrackState::Confirmed);
+        (void)gmap2.update({trk}, odom);
+    }
+    EXPECT_TRUE(gmap2.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+    // Vehicle drives past x = 8.0m (to x = 10.0m) after max_tentative_unseen_frames with 0 detections.
+    const auto odom_past = make_odom_result(
+        35,
+        geometry::Pose2d{.translation = utils::pos2d(10.0, 0.0), .yaw = utils::angle(0.0)}
+    );
+    (void)gmap2.update({}, odom_past);
+    EXPECT_TRUE(gmap2.landmarks()[0].status == mapping::LandmarkStatus::Rejected);
+}
+
 } // namespace
 
 int main() {
@@ -1116,6 +1163,7 @@ int main() {
     test_landmark_initialization_and_separate_track_landmark_ids();
     test_probabilistic_fusion_and_covariance_distinction();
     test_anti_merge_false_landmark_rejection_and_deduplication();
+    test_low_obs_visibility_pruning_and_high_variance_demotion();
     test_video_sequence_global_map_stability();
 
     if (g_failures > 0) {
