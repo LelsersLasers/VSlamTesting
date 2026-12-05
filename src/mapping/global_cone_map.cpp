@@ -901,11 +901,13 @@ void prune_unverified_landmarks(
             continue;
         }
 
-        // Low-observation Confirmed landmarks (<= max_observations_for_visibility_pruning) have not
-        // yet been persistently tracked through an approach; keep verifying them via negative visibility
-        // whenever the vehicle approaches within close FOV or drives over their estimated position.
-        // Higher-observation far-field-only landmarks in Pass 1 are also verified on first approach.
-        if (config.min_observations_to_confirm > 1 && !lm.observation_history.empty()) {
+        // Within the same pass / local drift frame (before open-loop drift can invalidate
+        // negative-visibility checks on a future lap), verify:
+        //  1. Low-observation Confirmed landmarks (<= max_observations_for_visibility_pruning), and
+        //  2. Far-field-only Confirmed landmarks (min_obs_r > far_only_landmark_min_range).
+        if (config.min_observations_to_confirm > 1 &&
+            current_frame < lm.created_frame + config.reobservation_min_frame_gap &&
+            !lm.observation_history.empty()) {
             const bool is_low_obs =
                 lm.observation_count <= config.max_observations_for_visibility_pruning;
             double min_obs_r = std::numeric_limits<double>::infinity();
@@ -913,11 +915,9 @@ void prune_unverified_landmarks(
                 const double r = utils::siValue(utils::norm(rec.local_observation.position));
                 min_obs_r = std::min(min_obs_r, r);
             }
-            const bool is_pass1_far_only =
-                (current_frame < lm.created_frame + config.reobservation_min_frame_gap) &&
-                (min_obs_r > far_only_min_range_m);
+            const bool is_far_only = (min_obs_r > far_only_min_range_m);
 
-            if (is_low_obs || is_pass1_far_only) {
+            if (is_low_obs || is_far_only) {
                 const double xv = utils::siValue(utils::x(pos_veh));
                 const double yv = utils::siValue(utils::y(pos_veh));
                 const bool in_close_fov =
@@ -925,15 +925,22 @@ void prune_unverified_landmarks(
                 const bool in_swept_chassis_corridor =
                     (xv >= chassis_min_x_m && xv <= chassis_max_x_m &&
                      std::abs(yv) <= chassis_half_w_m);
+                const double pass_lat_limit_m = is_low_obs ? 12.0 : 6.5;
                 const bool passed_without_close_verification =
-                    is_pass1_far_only &&
-                    (xv < 1.0 && std::abs(yv) <= 6.5) &&
+                    is_far_only &&
+                    (xv < 1.0 && std::abs(yv) <= pass_lat_limit_m) &&
                     (current_frame > lm.last_observed_frame + config.max_tentative_unseen_frames);
                 if (passed_without_close_verification) {
                     reject_landmark(lm);
                 } else if (in_close_fov || in_swept_chassis_corridor) {
                     ++lm.expected_in_fov_misses;
-                    if (lm.expected_in_fov_misses >= config.max_unverified_close_fov_misses) {
+                    // Far-only landmarks are rejected quickly on close-FOV miss; closer low-obs
+                    // Confirmed landmarks require an evidence ratio of >= 3x misses vs observations
+                    // so brief 5-frame occlusions in tight corners never prune real cones.
+                    const uint32_t miss_limit = is_far_only
+                        ? config.max_unverified_close_fov_misses
+                        : std::max(config.max_unverified_close_fov_misses, 3u * lm.observation_count);
+                    if (lm.expected_in_fov_misses >= miss_limit) {
                         reject_landmark(lm);
                     }
                 }
@@ -1635,15 +1642,6 @@ void GlobalConeMap::sync_optimized_landmarks(
         // Re-sync local_information with the SLAM posterior covariance so subsequent incremental
         // fusions preserve the joint marginal uncertainty instead of clobbering it with stale sums.
         lm.local_information = geometry::invert_2x2_spd(opt_cov_m2);
-        // If SLAM reveals that a low-observation Confirmed landmark is actually poorly constrained
-        // (e.g., 3 correlated peripheral observations whose true joint variance exceeds max_initialization_variance),
-        // demote it back to Tentative so it must earn confirmation with closer-range evidence.
-        if (lm.status == LandmarkStatus::Confirmed &&
-            this->config.min_observations_to_confirm > 1 &&
-            lm.observation_count <= this->config.max_observations_for_visibility_pruning &&
-            opt_cov_m2.trace() > utils::siValue(this->config.max_initialization_variance)) {
-            lm.status = LandmarkStatus::Tentative;
-        }
         if (!optimized_trajectory.empty()) {
             for (LandmarkObservationRecord& rec : lm.observation_history) {
                 if (const geometry::Pose2d* opt_pose =

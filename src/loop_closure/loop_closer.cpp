@@ -1615,13 +1615,36 @@ LoopClosureResult LoopCloser::evaluate(
         return result;
     }
 
+    // Scale the open-loop translation and yaw search bounds with accumulated arc length
+    // (~3.5% translation drift, ~0.045 deg/m yaw drift) so long-lap drift does not clip the
+    // true pose while leaving closer 1-cone-shifted aliases uncontested.
+    LoopClosureConfig phase1_cfg = this->config_;
+    if (!in_closed_loop) {
+        const double drift_scaled_trans_m = std::min(
+            0.65 * utils::siValue(this->config_.candidate_search_radius),
+            0.035 * this->total_arc_length_m_
+        );
+        phase1_cfg.max_pose_translation_correction = std::max(
+            this->config_.max_pose_translation_correction,
+            utils::length(drift_scaled_trans_m)
+        );
+        const double drift_scaled_yaw_deg = std::min(
+            utils::degValue(this->config_.max_verification_heading_diff),
+            0.045 * this->total_arc_length_m_
+        );
+        phase1_cfg.max_pose_yaw_correction = std::max(
+            this->config_.max_pose_yaw_correction,
+            utils::Angle{utils::degAngle(drift_scaled_yaw_deg)}
+        );
+    }
+
     const std::vector<RawPoseHypothesis> raw_hypotheses =
         generate_raw_pair_hypotheses(
             query_cones,
             candidate_landmarks,
             pred_pos_m,
             pred_yaw_rad,
-            this->config_
+            phase1_cfg
         );
     result.diagnostics.raw_pair_hypotheses_count = raw_hypotheses.size();
 
@@ -1629,13 +1652,13 @@ LoopClosureResult LoopCloser::evaluate(
         raw_hypotheses,
         query_cones,
         candidate_landmarks,
-        this->config_
+        phase1_cfg
     );
     result.diagnostics.distinct_candidates_count = clusters.size();
     this->total_candidates_evaluated_ += clusters.size();
 
     const size_t max_eval =
-        std::min(clusters.size(), std::max<size_t>(2, this->config_.max_published_candidates));
+        std::min(clusters.size(), std::max<size_t>(2, phase1_cfg.max_published_candidates));
     std::vector<LoopClosureCandidate> evaluated_candidates;
     evaluated_candidates.reserve(max_eval);
     for (size_t i = 0; i < max_eval; ++i) {
@@ -1644,7 +1667,7 @@ LoopClosureResult LoopCloser::evaluate(
             predicted_odometry.current_pose,
             query_cones,
             candidate_landmarks,
-            this->config_
+            phase1_cfg
         ));
     }
 
@@ -1662,7 +1685,7 @@ LoopClosureResult LoopCloser::evaluate(
         classify_candidates_and_reject_ambiguity(
             evaluated_candidates,
             query_cones.size(),
-            this->config_
+            phase1_cfg
         );
     if (verification_status == LoopClosureStatus::RejectedAmbiguousPattern) {
         ++this->total_ambiguous_rejected_;
