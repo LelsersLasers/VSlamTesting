@@ -12,20 +12,24 @@
 
 namespace perception {
 
-// Maps FSOCO ONNX model class indices to ConeColor enum values.
-static ConeColor map_fsoco_class_id(int32_t class_id) noexcept {
-    switch (class_id) {
-        case 0:
-            return ConeColor::Blue;
-        case 1:
-            return ConeColor::BigOrange;
-        case 2:
-            return ConeColor::Orange;
-        case 4:
-            return ConeColor::Yellow;
-        default:
-            return ConeColor::Unknown;
+// Maps ONNX model class indices to ConeColor enum values using configured class IDs.
+static ConeColor map_model_class_id(
+    int32_t class_id,
+    const YoloConeDetectorConfig& config
+) noexcept {
+    if (class_id == config.blue_class_id) {
+        return ConeColor::Blue;
     }
+    if (class_id == config.big_orange_class_id) {
+        return ConeColor::BigOrange;
+    }
+    if (class_id == config.orange_class_id) {
+        return ConeColor::Orange;
+    }
+    if (class_id == config.yellow_class_id) {
+        return ConeColor::Yellow;
+    }
+    return ConeColor::Unknown;
 }
 
 // Computes the Intersection-over-Union ratio:
@@ -96,7 +100,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
     int32_t pad_x,
     int32_t pad_y,
     cv::Size frame_size,
-    float confidence_threshold
+    const YoloConeDetectorConfig& config
 ) {
     std::vector<ConeDetection> candidates;
     candidates.reserve(64);
@@ -112,7 +116,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
             }
         }
 
-        if (best_score < confidence_threshold) {
+        if (best_score < config.confidence_threshold) {
             continue;
         }
 
@@ -149,7 +153,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
         candidates.push_back(ConeDetection{
             .bbox = clamped_box,
             .base_uv = base_uv,
-            .color = map_fsoco_class_id(best_class),
+            .color = map_model_class_id(best_class, config),
             .confidence = best_score
         });
     }
@@ -184,7 +188,11 @@ YoloConeDetector::YoloConeDetector(const YoloConeDetectorConfig& config)
           config.input_size,
           config.input_size,
           CV_8UC3,
-          cv::Scalar(114, 114, 114)
+          cv::Scalar(
+              config.letterbox_fill_gray,
+              config.letterbox_fill_gray,
+              config.letterbox_fill_gray
+          )
       ),
       input_tensor_values(
           static_cast<size_t>(3 * config.input_size * config.input_size),
@@ -232,8 +240,12 @@ YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
         }
     }
 
-    // Reset letterbox canvas to neutral gray (114) and resize input into centered ROI.
-    this->letterboxed_bgr.setTo(cv::Scalar(114, 114, 114));
+    // Reset letterbox canvas to configured neutral gray and resize input into centered ROI.
+    this->letterboxed_bgr.setTo(cv::Scalar(
+        this->config.letterbox_fill_gray,
+        this->config.letterbox_fill_gray,
+        this->config.letterbox_fill_gray
+    ));
     cv::Mat roi = this->letterboxed_bgr(
         cv::Rect(pad_x, pad_y, new_w, new_h)
     );
@@ -300,8 +312,8 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     );
 
     // Execute ONNX Runtime forward pass.
-    constexpr std::array<const char*, 1> input_names = {"images"};
-    constexpr std::array<const char*, 1> output_names = {"output0"};
+    const std::array<const char*, 1> input_names = {this->config.input_tensor_name.c_str()};
+    const std::array<const char*, 1> output_names = {this->config.output_tensor_name.c_str()};
 
     std::vector<Ort::Value> output_tensors = this->session.Run(
         Ort::RunOptions{nullptr},
@@ -339,7 +351,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         letterbox.pad_x,
         letterbox.pad_y,
         frame_bgr.size(),
-        this->config.confidence_threshold
+        this->config
     );
 
     std::vector<ConeDetection> detections = suppress_non_maxima(

@@ -29,6 +29,26 @@ inline constexpr utils::Length SMALL_CONE_BASE_RADIUS = utils::length(0.114);
 inline constexpr utils::Length BIG_ORANGE_CONE_HEIGHT = utils::length(0.505);
 inline constexpr utils::Length BIG_ORANGE_CONE_BASE_RADIUS = utils::length(0.1425);
 
+// Configurable physical cone dimensions (defaulting to FSG/FSS standard dimensions).
+struct ConeGeometryConfig {
+    utils::Length small_height{SMALL_CONE_HEIGHT};
+    utils::Length small_base_radius{SMALL_CONE_BASE_RADIUS};
+    utils::Length big_orange_height{BIG_ORANGE_CONE_HEIGHT};
+    utils::Length big_orange_base_radius{BIG_ORANGE_CONE_BASE_RADIUS};
+
+    [[nodiscard]] constexpr utils::Length height_for(ConeColor color) const noexcept {
+        return (color == ConeColor::BigOrange)
+            ? this->big_orange_height
+            : this->small_height;
+    }
+
+    [[nodiscard]] constexpr utils::Length base_radius_for(ConeColor color) const noexcept {
+        return (color == ConeColor::BigOrange)
+            ? this->big_orange_base_radius
+            : this->small_base_radius;
+    }
+};
+
 // Returns the physical height of a cone class (0.505 m for BigOrange, 0.325 m otherwise).
 [[nodiscard]] constexpr utils::Length cone_height(ConeColor color) noexcept {
     return (color == ConeColor::BigOrange)

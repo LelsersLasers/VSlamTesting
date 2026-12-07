@@ -90,7 +90,7 @@ struct ColorBlob {
         if (vertical_gap >= config.min_stripe_vertical_overlap_px &&
             vertical_gap <= max_gap &&
             dx <= max_dx &&
-            cand.width >= last_segment_width) {
+            cand.width + config.stripe_min_width_tolerance_px >= last_segment_width) {
             const int32_t dist = std::max(0, vertical_gap) + dx;
             if (dist < best_dist) {
                 best_dist = dist;
@@ -231,13 +231,19 @@ ClassicConeDetector::ClassicConeDetector(const ClassicConeDetectorConfig& config
       kernel_open(
           cv::getStructuringElement(
               cv::MORPH_ELLIPSE,
-              cv::Size(3, 3)
+              cv::Size(
+                  std::max(1, config.morph_open_kernel_size_px),
+                  std::max(1, config.morph_open_kernel_size_px)
+              )
           )
       ),
       kernel_close(
           cv::getStructuringElement(
               cv::MORPH_RECT,
-              cv::Size(5, 11)
+              cv::Size(
+                  std::max(1, config.morph_close_kernel_width_px),
+                  std::max(1, config.morph_close_kernel_height_px)
+              )
           )
       ) {}
 
@@ -260,16 +266,25 @@ std::vector<ConeDetection> ClassicConeDetector::detect(const cv::Mat& frame_bgr)
     cv::cvtColor(frame_bgr, hsv, cv::COLOR_BGR2HSV);
 
     // Threshold blue, yellow, and dual-range orange cone hue/saturation/value bands.
+    const auto threshold_hsv = [&hsv](const HsvRange& band, cv::Mat& out_mask) {
+        cv::inRange(
+            hsv,
+            cv::Scalar(band.h_min, band.s_min, band.v_min),
+            cv::Scalar(band.h_max, band.s_max, band.v_max),
+            out_mask
+        );
+    };
+
     cv::Mat mask_blue;
-    cv::inRange(hsv, cv::Scalar(98, 75, 45), cv::Scalar(135, 255, 255), mask_blue);
+    threshold_hsv(this->config.hsv_blue, mask_blue);
 
     cv::Mat mask_yellow;
-    cv::inRange(hsv, cv::Scalar(18, 95, 70), cv::Scalar(36, 255, 255), mask_yellow);
+    threshold_hsv(this->config.hsv_yellow, mask_yellow);
 
     cv::Mat mask_orange_low;
     cv::Mat mask_orange_high;
-    cv::inRange(hsv, cv::Scalar(2, 150, 100), cv::Scalar(15, 255, 255), mask_orange_low);
-    cv::inRange(hsv, cv::Scalar(170, 150, 100), cv::Scalar(179, 255, 255), mask_orange_high);
+    threshold_hsv(this->config.hsv_orange_low, mask_orange_low);
+    threshold_hsv(this->config.hsv_orange_high, mask_orange_high);
     cv::Mat mask_orange = mask_orange_low | mask_orange_high;
 
     struct ColorChannel {

@@ -26,7 +26,8 @@ struct GroundRayIntersection {
     double v_px,
     utils::Length cone_radius,
     const geometry::CameraToVehicleTransform& cam_to_veh,
-    const CameraCalibration& calibration
+    const CameraCalibration& calibration,
+    double horizon_ray_z_cutoff
 ) noexcept {
     if (!calibration.has_observable_metric_scale()) {
         return std::nullopt;
@@ -44,7 +45,7 @@ struct GroundRayIntersection {
 
     // Reject rays pointing at or above the horizon (non-negative $Z_v$ component) or vertically degenerate rays.
     const double ray_xy_norm = std::hypot(ray_veh.x(), ray_veh.y());
-    if (ray_veh.z() >= -1.0e-4 || ray_xy_norm <= 1.0e-9) {
+    if (ray_veh.z() >= horizon_ray_z_cutoff || ray_xy_norm <= 1.0e-9) {
         return std::nullopt;
     }
 
@@ -170,14 +171,16 @@ struct GroundRayIntersection {
 ) {
     const utils::DetectionId det_id = det.id.is_valid() ? det.id : fallback_id;
     const cv::Point2f base_pt = det.base_center();
-    const utils::Length cone_radius = perception::cone_base_radius(det.color);
+    const utils::Length cone_radius =
+        uncertainty_config.cone_geometry.base_radius_for(det.color);
 
     const std::optional<GroundRayIntersection> hit = intersect_pixel_ray_with_ground(
         static_cast<double>(base_pt.x),
         static_cast<double>(base_pt.y),
         cone_radius,
         cam_to_veh,
-        calibration
+        calibration,
+        uncertainty_config.horizon_ray_z_cutoff
     );
     if (!hit.has_value()) {
         return std::nullopt;

@@ -56,6 +56,8 @@ struct UncertaintyConfig {
     utils::Angle dynamic_pitch_sigma{utils::degAngle(0.5)};
     utils::Angle dynamic_roll_sigma{utils::degAngle(0.5)};
     utils::Length max_range{utils::length(60.0)};
+    double horizon_ray_z_cutoff{-1.0e-4};
+    perception::ConeGeometryConfig cone_geometry{};
 };
 
 // Single cone observation in the local vehicle ground frame ($Z_v = 0$) with $2 \times 2$ covariance
@@ -110,14 +112,14 @@ public:
     ) const noexcept;
 
     // Back-projects a 2D cone ground center ($Z_v = 0$) into its front-base-edge pixel $(u_b, v_b)$
-    // using the canonical physical base radius for the specified ConeColor.
+    // using the configured physical base radius for the specified ConeColor.
     [[nodiscard]] std::optional<cv::Point2f> project_ground_to_pixel(
         const utils::Position2d& ground_pos,
         perception::ConeColor color
     ) const noexcept {
         return this->project_ground_to_pixel(
             ground_pos,
-            perception::cone_base_radius(color)
+            this->uncertainty_config.cone_geometry.base_radius_for(color)
         );
     }
 

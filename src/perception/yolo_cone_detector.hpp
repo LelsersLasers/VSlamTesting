@@ -18,6 +18,13 @@ struct YoloConeDetectorConfig {
     int32_t num_threads{4};
     float confidence_threshold{0.35f};
     float nms_iou_threshold{0.45f};
+    uint8_t letterbox_fill_gray{114};
+    std::string input_tensor_name{"images"};
+    std::string output_tensor_name{"output0"};
+    int32_t blue_class_id{0};
+    int32_t big_orange_class_id{1};
+    int32_t orange_class_id{2};
+    int32_t yellow_class_id{4};
 };
 
 // Deep-learning cone detector running an Ultralytics YOLO ONNX model via ONNX Runtime.
