@@ -70,15 +70,25 @@ struct RegistrationConfig {
     utils::Curvature pitch_coupling_sigma{utils::curvature(0.0012)};
     utils::Length min_pitch_decoupling_depth_span{utils::length(2.0)};
     utils::Length pitch_decoupling_huber_threshold{utils::length(0.08)};
+    utils::Length pitch_decoupling_min_depth{utils::length(1.5)};
+    double pitch_decoupling_depth_noise_scale{0.60};
+    size_t pitch_decoupling_min_correspondences{3};
+    uint32_t pitch_decoupling_irls_iterations{4};
+    double pitch_polish_dx_anchor_info{1.0e6};
 
     double consensus_mahalanobis_gate{3.2};
     double inlier_mahalanobis_gate{3.0};
     double huber_threshold{1.8};
     double min_inlier_ratio{0.35};
+    size_t min_candidates_for_inlier_ratio_check{4};
 
     uint32_t max_iterations{12};
     double convergence_step_tol{1.0e-6};
     double lm_initial_damping{1.0e-3};
+    double lm_min_damping{1.0e-7};
+    double lm_max_damping{1.0e4};
+    double lm_damping_decrease_factor{0.5};
+    double lm_damping_increase_factor{4.0};
 
     double max_condition_number{1.0e5};
     double weak_condition_number{2.5e3};
@@ -87,9 +97,11 @@ struct RegistrationConfig {
     utils::AngularSpeed max_plausible_yaw_rate{utils::angularSpeed(4.5)};
 
     double shared_trans_fraction_sigma{0.035};
+    double shared_lateral_step_fraction{0.25};
     utils::Length shared_trans_floor_sigma{utils::length(0.012)};
     utils::Angle shared_yaw_floor_sigma{utils::degAngle(0.18)};
     double tentative_track_weight{0.65};
+    uint32_t min_track_consecutive_hits{2};
 };
 
 // Analytical residual, combined observation covariance, and Jacobian for one correspondence.

@@ -200,13 +200,16 @@ struct PitchDecoupledLongitudinal {
             ? 1.0
             : config.tentative_track_weight;
 
-        const double xm = std::max(1.5, 0.5 * (p_m.x() + q_m.x()));
+        const double min_depth_m =
+            std::max(0.1, utils::siValue(config.pitch_decoupling_min_depth));
+        const double xm = std::max(min_depth_m, 0.5 * (p_m.x() + q_m.x()));
         const double x2 = xm * xm;
         const double dx_i = q_m.x() - (cs * p_m.x() - sn * p_m.y());
 
         // Pixel quantization and range projection noise scale quadratically with depth:
-        // $\sigma_{\text{range}}(\bar{x}) = 0.60\,\sigma_{x,\text{floor}}\,(1 + \bar{x}^2 / x_0^2)$.
-        const double sigma_range_m = 0.60 * floor_x_m * (1.0 + x2 / depth_scale_sq);
+        // $\sigma_{\text{range}}(\bar{x}) = s_{\text{depth}}\,\sigma_{x,\text{floor}}\,(1 + \bar{x}^2 / x_0^2)$.
+        const double sigma_range_m =
+            config.pitch_decoupling_depth_noise_scale * floor_x_m * (1.0 + x2 / depth_scale_sq);
         const double w_base = state_factor / (sigma_range_m * sigma_range_m);
 
         samples.push_back(LongitudinalSample{
@@ -241,9 +244,11 @@ struct PitchDecoupledLongitudinal {
     const double huber_m =
         std::max(1.0e-3, utils::siValue(config.pitch_decoupling_huber_threshold));
 
-    if (samples.size() >= 3 && (max_x_m - min_x_m) >= min_span_m && sigma_beta > 0.0) {
+    if (samples.size() >= config.pitch_decoupling_min_correspondences &&
+        (max_x_m - min_x_m) >= min_span_m &&
+        sigma_beta > 0.0) {
         const double prior_info = 1.0 / (sigma_beta * sigma_beta);
-        for (int32_t iter = 0; iter < 4; ++iter) {
+        for (uint32_t iter = 0; iter < config.pitch_decoupling_irls_iterations; ++iter) {
             double a00 = 0.0;
             double a01 = 0.0;
             double a11 = prior_info;
@@ -290,7 +295,9 @@ struct PitchDecoupledLongitudinal {
     if (std::abs(pitch_beta_per_m) > 1.0e-9) {
         const Eigen::Vector2d p_m = utils::siValue(corr.curr_observation.position);
         const Eigen::Vector2d q_m = utils::siValue(corr.prev_observation.position);
-        const double xm = std::max(1.5, 0.5 * (p_m.x() + q_m.x()));
+        const double min_depth_m =
+            std::max(0.1, utils::siValue(config.pitch_decoupling_min_depth));
+        const double xm = std::max(min_depth_m, 0.5 * (p_m.x() + q_m.x()));
         eval.residual_m.x() += pitch_beta_per_m * xm * xm;
         const double d2 =
             eval.residual_m.transpose() * eval.information_inv_m2 * eval.residual_m;
@@ -408,7 +415,8 @@ struct ConsensusHypothesis {
                 utils::siValue(full_pose->yaw),
                 config
             );
-        if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && ranked_indices.size() >= 3) {
+        if (utils::siValue(config.pitch_coupling_sigma) > 0.0 &&
+            ranked_indices.size() >= config.pitch_decoupling_min_correspondences) {
             const double yaw_rad = utils::siValue(full_pose->yaw);
             full_pose->translation = utils::pos2d(
                 full_pitch.delta_x_m,
@@ -450,7 +458,8 @@ struct ConsensusHypothesis {
     );
     const double sigma_y = std::hypot(
         trans_floor_m,
-        config.shared_trans_fraction_sigma * std::max(0.25 * step_norm_m, std::abs(disp_m.y()))
+        config.shared_trans_fraction_sigma *
+            std::max(config.shared_lateral_step_fraction * step_norm_m, std::abs(disp_m.y()))
     );
     const double sigma_psi = std::hypot(
         yaw_floor_rad,
@@ -496,8 +505,9 @@ ExtractedCorrespondences extract_correspondences(
         if (track.missed_frames > 0 || !track.prev_matched_observation.has_value()) {
             continue;
         }
-        // Only use Confirmed tracks or Tentative tracks with at least 2 consecutive matches.
-        if (track.state == tracking::TrackState::Lost || track.consecutive_hits < 2) {
+        // Only use Confirmed tracks or Tentative tracks meeting the consecutive match requirement.
+        if (track.state == tracking::TrackState::Lost ||
+            track.consecutive_hits < config.min_track_consecutive_hits) {
             continue;
         }
 
@@ -842,15 +852,22 @@ geometry::Pose2d refine_weighted_se2(
         if (candidate_cost < current_cost) {
             current_pose = candidate_pose;
             current_cost = candidate_cost;
-            damping = std::max(1.0e-7, damping * 0.5);
+            damping = std::max(
+                config.lm_min_damping,
+                damping * config.lm_damping_decrease_factor
+            );
         } else {
-            damping = std::min(1.0e4, damping * 4.0);
+            damping = std::min(
+                config.lm_max_damping,
+                damping * config.lm_damping_increase_factor
+            );
         }
     }
 
     // Apply the final pitch-decoupled longitudinal displacement at the refined yaw angle,
     // followed by a brief pitch-compensated Gauss-Newton polish so (dx, dy, dyaw) remain jointly stationary.
-    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && active_indices.size() >= 3) {
+    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 &&
+        active_indices.size() >= config.pitch_decoupling_min_correspondences) {
         const PitchDecoupledLongitudinal pitch_lon = solve_pitch_decoupled_longitudinal(
             correspondences,
             active_indices,
@@ -913,7 +930,7 @@ geometry::Pose2d refine_weighted_se2(
         h_mat += nh.information_inv_m2 * (nh.jacobian * nh.jacobian.transpose());
         g_vec += nh.information_inv_m2 * nh.jacobian * nh.residual_m;
         // Anchor dx to the pitch-decoupled estimate while allowing dy and dyaw to adjust consistently.
-        h_mat(0, 0) += 1.0e6;
+        h_mat(0, 0) += config.pitch_polish_dx_anchor_info;
         const Eigen::FullPivLU<Eigen::Matrix3d> lu(h_mat);
         if (lu.isInvertible()) {
             const Eigen::Vector3d step = lu.solve(-g_vec);
@@ -1015,7 +1032,9 @@ RegistrationResult estimate_relative_pose(
                 utils::siValue(correspondences[i].curr_observation.position);
             const Eigen::Vector2d q_m =
                 utils::siValue(correspondences[i].prev_observation.position);
-            const double xm = std::max(1.5, 0.5 * (p_m.x() + q_m.x()));
+            const double min_depth_m =
+            std::max(0.1, utils::siValue(config.pitch_decoupling_min_depth));
+        const double xm = std::max(min_depth_m, 0.5 * (p_m.x() + q_m.x()));
             const Eigen::Vector2d j_beta(xm * xm, 0.0);
             pose_pitch_cross_info += jt_sinv * j_beta;
             pitch_self_info +=
@@ -1032,11 +1051,12 @@ RegistrationResult estimate_relative_pose(
         return result;
     }
 
-    // 5. Reject outlier-dominated frames when candidate count is >= 4.
+    // 5. Reject outlier-dominated frames when candidate count meets threshold.
     const double inlier_ratio =
         static_cast<double>(final_inliers.size()) /
         static_cast<double>(correspondences.size());
-    if (correspondences.size() >= 4 && inlier_ratio < config.min_inlier_ratio) {
+    if (correspondences.size() >= config.min_candidates_for_inlier_ratio_check &&
+        inlier_ratio < config.min_inlier_ratio) {
         result.status = RegistrationStatus::OutlierDominated;
         return result;
     }
@@ -1062,7 +1082,8 @@ RegistrationResult estimate_relative_pose(
     const NonHolonomicConstraintEval nh =
         evaluate_nonholonomic_constraint(refined_pose, config);
     Eigen::Matrix3d marginalized_cone_info = cone_info_matrix;
-    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 && final_inliers.size() >= 3) {
+    if (utils::siValue(config.pitch_coupling_sigma) > 0.0 &&
+        final_inliers.size() >= config.pitch_decoupling_min_correspondences) {
         const double sigma_beta = utils::siValue(config.pitch_coupling_sigma);
         const double prior_beta_info = 1.0 / (sigma_beta * sigma_beta);
         const double total_beta_info = prior_beta_info + pitch_self_info;

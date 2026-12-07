@@ -11,10 +11,11 @@ namespace {
 // avoiding discontinuous sign chattering at standstill ($|\Delta x| < 1\text{ mm}$).
 [[nodiscard]] utils::Speed compute_signed_planar_speed(
     const geometry::Pose2d& relative_pose,
-    utils::Duration dt
+    utils::Duration dt,
+    utils::Length standstill_deadband
 ) noexcept {
     const double dx_m = utils::siValue(relative_pose.x());
-    if (std::abs(dx_m) < 1.0e-3) {
+    if (std::abs(dx_m) < utils::siValue(standstill_deadband)) {
         return utils::length(dx_m) / dt;
     }
     const double sign = (dx_m >= 0.0) ? 1.0 : -1.0;
@@ -251,7 +252,11 @@ OdometryResult MonocularOdometry::update(
 
         this->accumulated_distance += utils::norm(step_motion.translation);
 
-        inst_speed = compute_signed_planar_speed(step_motion, step_dt);
+        inst_speed = compute_signed_planar_speed(
+            step_motion,
+            step_dt,
+            this->config.standstill_deadband
+        );
         inst_yaw_rate = step_motion.yaw / step_dt;
 
         const double sigma_x_m = std::sqrt(std::max(0.0, step_cov(0, 0)));
@@ -283,8 +288,8 @@ OdometryResult MonocularOdometry::update(
             this->velocity_filter_initialized = true;
         } else {
             // Scale alpha-beta gains and acceleration damping to be invariant to video frame rate
-            // relative to nominal 30 Hz ($\Delta t_{\text{ref}} = 1/30\text{ s}$), with $\beta \propto \Delta t^2$.
-            constexpr double nominal_dt_s = 1.0 / 30.0;
+            // relative to nominal frame rate ($\Delta t_{\text{ref}} = 1/f_{\text{nom}}$), with $\beta \propto \Delta t^2$.
+            const double nominal_dt_s = 1.0 / std::max(1.0, this->config.nominal_frame_rate_hz);
             const double dt_ratio = clamped_dt_s / nominal_dt_s;
             const double gamma_a = std::pow(
                 std::clamp(this->config.accel_damping, 1.0e-3, 1.0),

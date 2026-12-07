@@ -52,6 +52,8 @@ struct OdometryConfig {
 
     utils::Duration min_step_dt{utils::duration(1.0e-3)};
     utils::Duration max_step_dt{utils::duration(0.5)};
+    utils::Length standstill_deadband{utils::length(1.0e-3)};
+    double nominal_frame_rate_hz{30.0};
 };
 
 // Single timestamped pose node along the vehicle trajectory in the world frame $\mathcal{F}_w$.
