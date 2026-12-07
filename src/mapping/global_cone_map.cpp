@@ -925,21 +925,28 @@ void prune_unverified_landmarks(
                 const bool in_swept_chassis_corridor =
                     (xv >= chassis_min_x_m && xv <= chassis_max_x_m &&
                      std::abs(yv) <= chassis_half_w_m);
-                const double pass_lat_limit_m = is_low_obs ? 12.0 : 6.5;
+                const double pass_lat_limit_m = is_low_obs
+                    ? utils::siValue(config.far_only_low_obs_pass_lat_limit)
+                    : utils::siValue(config.far_only_pass_lat_limit);
+                const double pass_x_thresh_m =
+                    utils::siValue(config.far_only_pass_x_threshold);
                 const bool passed_without_close_verification =
                     is_far_only &&
-                    (xv < 1.0 && std::abs(yv) <= pass_lat_limit_m) &&
+                    (xv < pass_x_thresh_m && std::abs(yv) <= pass_lat_limit_m) &&
                     (current_frame > lm.last_observed_frame + config.max_tentative_unseen_frames);
                 if (passed_without_close_verification) {
                     reject_landmark(lm);
                 } else if (in_close_fov || in_swept_chassis_corridor) {
                     ++lm.expected_in_fov_misses;
                     // Far-only landmarks are rejected quickly on close-FOV miss; closer low-obs
-                    // Confirmed landmarks require an evidence ratio of >= 3x misses vs observations
+                    // Confirmed landmarks require an evidence ratio of >= low_obs_prune_miss_ratio misses vs observations
                     // so brief 5-frame occlusions in tight corners never prune real cones.
                     const uint32_t miss_limit = is_far_only
                         ? config.max_unverified_close_fov_misses
-                        : std::max(config.max_unverified_close_fov_misses, 3u * lm.observation_count);
+                        : std::max(
+                              config.max_unverified_close_fov_misses,
+                              config.low_obs_prune_miss_ratio * lm.observation_count
+                          );
                     if (lm.expected_in_fov_misses >= miss_limit) {
                         reject_landmark(lm);
                     }
@@ -1091,7 +1098,8 @@ void deduplicate_converged_landmarks(
                 (!has_inter_pass_span ||
                  current_frame <= latest_observed + config.recent_track_lock_frames ||
                  landmarks[i].created_frame == landmarks[j].created_frame ||
-                 overlap_frames * 2 > min_obs_count)) {
+                 static_cast<double>(overlap_frames) >
+                     config.dedup_max_frame_overlap_ratio * static_cast<double>(min_obs_count))) {
                 continue;
             }
 
@@ -1147,7 +1155,7 @@ void deduplicate_converged_landmarks(
                 geometry::mahalanobis_distance_2d(diff_m, combined_cov);
             const double max_maha = (overlap_frames == 0)
                 ? config.duplicate_merge_mahalanobis_gate
-                : 1.0;
+                : config.dedup_overlapping_mahalanobis_gate;
             if (!d_maha.has_value() || *d_maha > max_maha) {
                 continue;
             }

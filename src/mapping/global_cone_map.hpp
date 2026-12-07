@@ -79,6 +79,10 @@ struct GlobalMapConfig {
     utils::Length swept_chassis_min_x{utils::length(-0.5)};
     utils::Length swept_chassis_max_x{utils::length(6.5)};
     utils::Length swept_chassis_half_width{utils::length(1.25)};
+    utils::Length far_only_low_obs_pass_lat_limit{utils::length(12.0)};
+    utils::Length far_only_pass_lat_limit{utils::length(6.5)};
+    utils::Length far_only_pass_x_threshold{utils::length(1.0)};
+    uint32_t low_obs_prune_miss_ratio{3};
 
     // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
     // narrow-baseline ray-triangulation overshoot and overconfident covariance collapse.
@@ -104,6 +108,8 @@ struct GlobalMapConfig {
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};
     double duplicate_merge_mahalanobis_gate{3.0};
+    double dedup_max_frame_overlap_ratio{0.5};
+    double dedup_overlapping_mahalanobis_gate{1.0};
 
     loop_closure::LoopClosureConfig loop_closure{};
 };

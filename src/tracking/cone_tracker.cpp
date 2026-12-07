@@ -302,7 +302,8 @@ struct AssociationMatrices {
     Eigen::Vector2d vel_sum = Eigen::Vector2d::Zero();
     size_t count = 0;
     for (const ConeTrack& track : tracks) {
-        if (track.state == TrackState::Confirmed && track.total_hits >= 2) {
+        if (track.state == TrackState::Confirmed &&
+            track.total_hits >= config.min_hits_for_initial_velocity) {
             vel_sum += utils::siValue(track.velocity);
             ++count;
         }

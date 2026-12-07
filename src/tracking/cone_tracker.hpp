@@ -47,6 +47,7 @@ struct ConeTrackerConfig {
     double lost_state_cost_bias{0.25};
 
     uint32_t min_hits_to_confirm{3};
+    uint32_t min_hits_for_initial_velocity{2};
     uint32_t max_tentative_misses{1};
     uint32_t misses_to_lost{2};
     uint32_t max_lost_misses{6};
