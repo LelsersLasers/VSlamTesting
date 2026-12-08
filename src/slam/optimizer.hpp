@@ -38,6 +38,10 @@ struct OptimizerConfig {
     double max_lambda{1.0e7};
     double diagonal_damping_floor{1.0e-6};
     double gauss_newton_reg_floor{1.0e-10};
+    double lm_initial_nu{2.0};
+    double lm_nu_growth_factor{2.0};
+    double lm_min_shrink_factor{1.0 / 3.0};
+    double lm_inflated_lambda_factor{100.0};
 };
 
 // Diagnostic summary of a FactorGraph optimization run.

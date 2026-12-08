@@ -39,10 +39,14 @@ struct SlamBackendConfig {
     // Sliding full-rate pose window and historical keyframe striding to bound multi-lap graph complexity.
     size_t max_full_rate_pose_window{360};
     size_t open_loop_sliding_pose_window{180};
+    size_t min_open_loop_window_floor{32};
     size_t closed_loop_sliding_pose_window{90};
     size_t historical_keyframe_stride{6};
     size_t max_historical_keyframes{90};
     size_t max_historical_obs_per_landmark{8};
+    size_t min_active_pass1_obs_per_landmark{2};
+    size_t anchored_gauge_min_landmarks{2};
+    size_t full_lap_latch_min_matches{2};
     bool fix_historical_poses_outside_window{false};
     size_t min_active_pose_index{0};
     utils::Length anchored_landmark_prior_sigma{utils::length(0.05)};
@@ -59,6 +63,8 @@ struct SlamBackendConfig {
     size_t kinematic_sync_window_frames{6};
     utils::Speed kinematic_sync_huber_dv{utils::speed(0.60)};
     utils::AngularSpeed kinematic_sync_huber_dw{utils::angularSpeed(0.25)};
+    utils::Duration kinematic_sync_min_dt{utils::duration(1.0e-5)};
+    utils::Duration kinematic_sync_max_dt{utils::duration(1.0)};
 
     size_t min_shared_multiview_landmarks{2};
     utils::Length min_multiview_spatial_spread{utils::length(0.60)};

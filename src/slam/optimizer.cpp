@@ -226,7 +226,10 @@ struct AnalyzedPatternCache {
     };
 
     double lambda = std::clamp(config.initial_lambda, config.min_lambda, config.max_lambda);
-    double nu = 2.0;
+    const double initial_nu = std::max(1.1, config.lm_initial_nu);
+    const double nu_growth = std::max(1.1, config.lm_nu_growth_factor);
+    const double min_shrink = std::clamp(config.lm_min_shrink_factor, 0.05, 0.95);
+    double nu = initial_nu;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
         LinearizedSystem sys = assemble_linear_system(graph, state);
@@ -262,7 +265,7 @@ struct AnalyzedPatternCache {
                 solve_preanalyzed_sparse_system(*ldlt, damped_h, -sys.gradient);
             if (!step.has_value()) {
                 lambda = std::min(config.max_lambda, lambda * nu);
-                nu *= 2.0;
+                nu *= nu_growth;
                 continue;
             }
             any_linear_solve_succeeded = true;
@@ -270,7 +273,7 @@ struct AnalyzedPatternCache {
             summary.final_step_norm = step->norm();
             if (summary.final_step_norm <= config.step_norm_tol) {
                 const bool lambda_not_inflated =
-                    (lambda <= std::max(1.0, config.initial_lambda * 100.0)) ||
+                    (lambda <= std::max(1.0, config.initial_lambda * config.lm_inflated_lambda_factor)) ||
                     (summary.final_gradient_inf_norm <= config.gradient_inf_tol);
                 if (trial == 0 && lambda_not_inflated) {
                     ++summary.iterations;
@@ -295,9 +298,9 @@ struct AnalyzedPatternCache {
             if (actual_decrease > 0.0 && model_decrease > 0.0) {
                 const double gain_ratio = actual_decrease / model_decrease;
                 const double shrink =
-                    std::max(1.0 / 3.0, 1.0 - std::pow(2.0 * gain_ratio - 1.0, 3));
+                    std::max(min_shrink, 1.0 - std::pow(2.0 * gain_ratio - 1.0, 3));
                 lambda = std::clamp(lambda * shrink, config.min_lambda, config.max_lambda);
-                nu = 2.0;
+                nu = initial_nu;
 
                 state = std::move(candidate);
                 summary.final_cost = candidate_cost;
@@ -319,7 +322,7 @@ struct AnalyzedPatternCache {
             }
 
             lambda = std::min(config.max_lambda, lambda * nu);
-            nu *= 2.0;
+            nu *= nu_growth;
             if (lambda >= config.max_lambda) {
                 break;
             }

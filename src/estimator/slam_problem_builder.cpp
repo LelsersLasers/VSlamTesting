@@ -268,7 +268,10 @@ private:
         return mask;
     }
 
-    const size_t open_window = std::max<size_t>(32, config.open_loop_sliding_pose_window);
+    const size_t open_window = std::max<size_t>(
+        config.min_open_loop_window_floor,
+        config.open_loop_sliding_pose_window
+    );
     const size_t recent_start = (n > open_window) ? (n - open_window) : 0;
     const size_t max_hist_kf = std::max<size_t>(1, config.max_historical_keyframes);
     const size_t stride = std::max<size_t>(
@@ -332,7 +335,7 @@ private:
             }
         }
 
-        if (active_pass1_count < 2) {
+        if (active_pass1_count < config.min_active_pass1_obs_per_landmark) {
             if (first_idx < n) {
                 mask[first_idx] = 1;
             }
@@ -1026,7 +1029,7 @@ BuiltSlamProblem build_slam_problem(
     const bool map_anchors_window_gauge =
         config.fix_historical_poses_outside_window &&
         (active_pose_indices.front() > 0) &&
-        (anchored_landmark_count >= 2);
+        (anchored_landmark_count >= config.anchored_gauge_min_landmarks);
     const double prior_xy_m = std::max(
         1.0e-7,
         utils::siValue(map_anchors_window_gauge

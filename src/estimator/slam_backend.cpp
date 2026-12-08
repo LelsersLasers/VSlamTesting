@@ -55,7 +55,9 @@ void synchronize_optimized_trajectory_kinematics(
         const double dt_s = utils::siValue(
             opt_trajectory[k].timestamp - opt_trajectory[k - 1].timestamp
         );
-        if (!opt_trajectory[k].pose_observable || dt_s <= 1.0e-5 || dt_s > 1.0) {
+        const double min_sync_dt_s = utils::siValue(config.kinematic_sync_min_dt);
+        const double max_sync_dt_s = utils::siValue(config.kinematic_sync_max_dt);
+        if (!opt_trajectory[k].pose_observable || dt_s <= min_sync_dt_s || dt_s > max_sync_dt_s) {
             continue;
         }
 
@@ -718,7 +720,8 @@ SlamBackendResult SlamBackend::update(
             !build_cfg.fix_historical_poses_outside_window &&
             (loop_closure.diagnostics.lap_completed ||
              (loop_closure.is_verified() &&
-              loop_closure.diagnostics.active_inter_pass_matches >= 2 &&
+              loop_closure.diagnostics.active_inter_pass_matches >=
+                  this->config_.full_lap_latch_min_matches &&
               loop_closure.earliest_matched_frame > 0 &&
               loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap));
         if (closes_to_start_zone && !this->full_lap_closure_optimized_) {
