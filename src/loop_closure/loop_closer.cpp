@@ -326,7 +326,8 @@ struct IndexedMapPair {
     const double min_map_pair_dist_sq = min_map_pair_dist_m * min_map_pair_dist_m;
 
     // Precompute nominal Pass-1 travel heading per landmark once.
-    constexpr double nominal_lookup_range_m = 6.0;
+    const double nominal_lookup_range_m =
+        utils::siValue(config.global_nominal_lookup_range);
     std::vector<double> lm_pass1_yaws(all_landmarks.size(), 0.0);
     for (size_t j = 0; j < all_landmarks.size(); ++j) {
         lm_pass1_yaws[j] = find_pass1_vehicle_yaw_at_range(
@@ -940,7 +941,8 @@ void score_pose_cluster(
     }
     const size_t min_len =
         std::min(best.correspondences.size(), alt.correspondences.size());
-    return identical_pairs * 2 < min_len;
+    return static_cast<double>(identical_pairs) <
+           config.competing_candidate_min_overlap_ratio * static_cast<double>(min_len);
 }
 
 // Classifies refined candidates, checking inlier support, cross-track arrangement diversity,
@@ -1007,7 +1009,8 @@ void score_pose_cluster(
         if (!are_distinct_competing_candidates(best, alt, config)) {
             continue;
         }
-        const bool comparable_inliers = (alt.inlier_count + 1 >= best.inlier_count);
+        const bool comparable_inliers =
+            (alt.inlier_count + config.competing_candidate_inlier_margin >= best.inlier_count);
         if (comparable_inliers && alt.total_cost <= max_competing_cost) {
             best.status = LoopClosureStatus::RejectedAmbiguousPattern;
             alt.status = LoopClosureStatus::RejectedAmbiguousPattern;
@@ -1090,7 +1093,8 @@ void record_unique_landmark_ids(
 ) {
     const std::vector<HistoricalLandmark> all_landmarks =
         collect_all_confirmed_map_landmarks(landmarks, current_frame, config);
-    const double local_eval_radius_m = utils::siValue(config.max_query_cone_range) + 3.0;
+    const double local_eval_radius_m =
+        utils::siValue(config.max_query_cone_range + config.global_local_range_margin);
     const std::vector<HistoricalLandmark> nearby = filter_landmarks_near_pose(
         all_landmarks,
         utils::siValue(expected_pose.translation),
@@ -1207,7 +1211,7 @@ struct GlobalRelocalizationAttempt {
     }
 
     // Pre-rank by hypothesis vote count before scoring the top clusters against local map neighborhoods.
-    constexpr size_t max_pre_score_clusters = 16;
+    const size_t max_pre_score_clusters = std::max<size_t>(1, config.global_max_pre_score_clusters);
     if (clusters.size() > max_pre_score_clusters) {
         std::ranges::partial_sort(
             clusters,
@@ -1217,7 +1221,8 @@ struct GlobalRelocalizationAttempt {
         clusters.resize(max_pre_score_clusters);
     }
 
-    const double local_eval_radius_m = utils::siValue(config.max_query_cone_range) + 3.0;
+    const double local_eval_radius_m =
+        utils::siValue(config.max_query_cone_range + config.global_local_range_margin);
     for (PoseCluster& cl : clusters) {
         const std::vector<HistoricalLandmark> nearby =
             filter_landmarks_near_pose(all_landmarks, cl.mean_translation_m(), local_eval_radius_m);
@@ -1353,7 +1358,8 @@ LoopClosureResult LoopCloser::evaluate(
             this->config_
         );
     const bool in_mapped_corridor =
-        in_closed_loop && (candidate_landmarks.size() >= 3);
+        in_closed_loop &&
+        (candidate_landmarks.size() >= this->config_.corridor_min_historical_landmarks);
 
     LoopClosureResult result;
     result.aligned_odometry = predicted_odometry;
@@ -1621,8 +1627,9 @@ LoopClosureResult LoopCloser::evaluate(
     LoopClosureConfig phase1_cfg = this->config_;
     if (!in_closed_loop) {
         const double drift_scaled_trans_m = std::min(
-            0.65 * utils::siValue(this->config_.candidate_search_radius),
-            0.035 * this->total_arc_length_m_
+            this->config_.max_drift_search_radius_fraction *
+                utils::siValue(this->config_.candidate_search_radius),
+            this->config_.open_loop_trans_drift_per_m * this->total_arc_length_m_
         );
         phase1_cfg.max_pose_translation_correction = std::max(
             this->config_.max_pose_translation_correction,
@@ -1630,7 +1637,7 @@ LoopClosureResult LoopCloser::evaluate(
         );
         const double drift_scaled_yaw_deg = std::min(
             utils::degValue(this->config_.max_verification_heading_diff),
-            0.045 * this->total_arc_length_m_
+            this->config_.open_loop_yaw_drift_deg_per_m * this->total_arc_length_m_
         );
         phase1_cfg.max_pose_yaw_correction = std::max(
             this->config_.max_pose_yaw_correction,
@@ -1733,7 +1740,8 @@ void LoopCloser::update_post_association(
             utils::siValue(utils::distance(this->prev_pose_.translation, current_pose.translation));
         const bool is_reloc_snap =
             result.closure_triggered_this_frame &&
-            result.diagnostics.pose_translation_correction > utils::length(0.5);
+            result.diagnostics.pose_translation_correction >
+                this->config_.reloc_jump_arc_skip_threshold;
         if (!is_reloc_snap &&
             std::isfinite(step_m) &&
             step_m <= utils::siValue(this->config_.max_valid_odometry_step)) {

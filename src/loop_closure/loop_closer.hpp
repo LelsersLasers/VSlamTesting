@@ -51,6 +51,7 @@ struct LoopClosureConfig {
     utils::Angle max_candidate_heading_diff{utils::degAngle(35.0)};
     size_t min_constellation_landmarks{4};
     size_t min_sparse_map_landmarks{8};
+    size_t corridor_min_historical_landmarks{3};
 
     // Pairwise baseline matching and SE(2) pose hypothesis bounds.
     utils::Length min_pair_baseline{utils::length(1.50)};
@@ -61,6 +62,9 @@ struct LoopClosureConfig {
     utils::Length hypothesis_cluster_radius{utils::length(0.75)};
     utils::Angle hypothesis_cluster_yaw{utils::degAngle(6.0)};
     size_t max_published_candidates{6};
+    double open_loop_trans_drift_per_m{0.035};
+    double open_loop_yaw_drift_deg_per_m{0.045};
+    double max_drift_search_radius_fraction{0.65};
 
     // Global full-map relocalization fallback parameters (active ONLY once a full lap has
     // completed and local closed-loop tracking has genuinely lost lock).
@@ -70,6 +74,9 @@ struct LoopClosureConfig {
     double global_reloc_ambiguous_cost_ratio_margin{1.50};
     size_t global_reloc_max_query_cones{6};
     size_t global_reloc_max_clusters{6};
+    size_t global_max_pre_score_clusters{16};
+    utils::Length global_nominal_lookup_range{utils::length(6.0)};
+    utils::Length global_local_range_margin{utils::length(3.0)};
     uint32_t global_reloc_min_consistent_frames{3};
     utils::Length global_reloc_min_confirmation_travel{utils::length(2.00)};
     size_t global_reloc_min_unique_landmarks{6};
@@ -93,6 +100,8 @@ struct LoopClosureConfig {
     utils::Length distinct_hypothesis_separation{utils::length(1.20)};
     double ambiguous_cost_ratio_margin{1.35};
     double min_competing_candidate_cost{0.02};
+    double competing_candidate_min_overlap_ratio{0.5};
+    size_t competing_candidate_inlier_margin{1};
 
     // Correspondence cost weighting, color evidence penalties, and Kabsch conditioning.
     double unknown_color_evidence_penalty{0.15};
@@ -115,6 +124,7 @@ struct LoopClosureConfig {
     size_t min_lap_completion_landmarks{2};
     utils::Length max_valid_odometry_step{utils::length(5.0)};
     double start_departure_min_arc_fraction{0.5};
+    utils::Length reloc_jump_arc_skip_threshold{utils::length(0.5)};
 };
 
 // Single verified correspondence linking a current-frame local cone track to an earlier-pass global landmark.
