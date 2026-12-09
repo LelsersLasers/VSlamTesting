@@ -13,6 +13,7 @@
 #include "mapping/local_cone_mapper.hpp"
 #include "ui/gl_helpers.hpp"
 #include "ui/slam_snapshot.hpp"
+#include "ui/ui_config.hpp"
 #include "ui/vision_snapshot.hpp"
 
 namespace ui {
@@ -21,10 +22,11 @@ namespace ui {
 // and the global monocular trajectory + pose telemetry panel.
 class Viewer {
 public:
-    // Launches the background GLFW/OpenGL3/ImGui render thread with detector names and camera calibration.
+    // Launches the background GLFW/OpenGL3/ImGui render thread with detector names, camera calibration, and UI config.
     explicit Viewer(
         std::vector<std::string> detector_names,
-        const mapping::CameraCalibration& calibration
+        const mapping::CameraCalibration& calibration,
+        const UiConfig& ui_config = {}
     );
 
     // Stops and joins the background render thread on destruction.
@@ -64,6 +66,7 @@ private:
 
     std::vector<std::string> detector_names;
     mapping::CameraCalibration calibration;
+    UiConfig ui_config{};
     std::atomic<bool> running{true};
     std::atomic<bool> paused{false};
     std::atomic<size_t> detector_index{0};

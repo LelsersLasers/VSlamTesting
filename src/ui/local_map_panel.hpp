@@ -7,6 +7,7 @@
 
 #include "mapping/local_cone_mapper.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "ui/ui_config.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -27,7 +28,8 @@ void draw_local_map_panel(
     const std::vector<tracking::ObservationAssociation>& associations,
     const tracking::TrackingDiagnostics& diagnostics,
     const mapping::CameraCalibration& calibration,
-    ImVec2 panel_size
+    ImVec2 panel_size,
+    const UiConfig& ui_config = {}
 );
 
 } // namespace ui

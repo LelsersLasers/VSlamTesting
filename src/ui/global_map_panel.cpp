@@ -22,10 +22,11 @@ struct WorldViewportTransform {
 };
 
 // Number of frames (~3s at 30 FPS) to display the transient before/after loop-closure correction overlay.
-inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
-
 // Returns true when the transient before/after loop-closure trajectory and landmark shift overlay should be shown.
-[[nodiscard]] bool is_closure_correction_overlay_active(const SlamSnapshot& snapshot) noexcept {
+[[nodiscard]] bool is_closure_correction_overlay_active(
+    const SlamSnapshot& snapshot,
+    uint64_t display_frames
+) noexcept {
     if (!snapshot.closure_correction.has_correction) {
         return false;
     }
@@ -33,7 +34,7 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
         return false;
     }
     return (snapshot.frame_index - snapshot.closure_correction.closure_frame_index) <=
-           CLOSURE_OVERLAY_DISPLAY_FRAMES;
+           display_frames;
 }
 
 // Computes an auto-framing WorldViewportTransform that encompasses the trajectory and confirmed/inlier cones,
@@ -41,7 +42,8 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
 [[nodiscard]] WorldViewportTransform compute_world_viewport(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
-    const SlamSnapshot& snapshot
+    const SlamSnapshot& snapshot,
+    const GlobalMapUiConfig& gm_cfg
 ) noexcept {
     double min_x = -2.0;
     double max_x = 18.0;
@@ -64,7 +66,7 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
     for (const utils::Position2d& raw_pt : snapshot.raw_odometry_positions) {
         expand_bounds(raw_pt);
     }
-    if (is_closure_correction_overlay_active(snapshot)) {
+    if (is_closure_correction_overlay_active(snapshot, gm_cfg.closure_overlay_display_frames)) {
         for (const utils::Position2d& pre_pt :
              snapshot.closure_correction.before_trajectory_positions) {
             expand_bounds(pre_pt);
@@ -89,7 +91,7 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
     }
     expand_bounds(snapshot.odometry.current_pose.translation);
 
-    const double margin_m = utils::siValue(GLOBAL_MAP_MARGIN);
+    const double margin_m = utils::siValue(gm_cfg.margin);
     min_x -= margin_m;
     max_x += margin_m;
     min_y -= margin_m;
@@ -97,7 +99,7 @@ inline constexpr uint64_t CLOSURE_OVERLAY_DISPLAY_FRAMES = 90;
 
     // Quantize spans upward to 4m increments to prevent frame-to-frame zoom jitter.
     constexpr double quant_step_m = 4.0;
-    const double min_span_m = utils::siValue(GLOBAL_MAP_MIN_SPAN);
+    const double min_span_m = utils::siValue(gm_cfg.min_span);
     const double span_x = std::ceil(std::max(min_span_m, max_x - min_x) / quant_step_m) * quant_step_m;
     const double span_y = std::ceil(std::max(min_span_m, max_y - min_y) / quant_step_m) * quant_step_m;
     const double center_x = 0.5 * (min_x + max_x);
@@ -196,7 +198,8 @@ void draw_world_grid(
 void draw_world_cones(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const std::vector<WorldProjectedCone>& world_cones
+    const std::vector<WorldProjectedCone>& world_cones,
+    double ellipse_sigma
 ) {
     for (const WorldProjectedCone& cone : world_cones) {
         const uint8_t fill_a = cone.is_registration_inlier ? 45 : 22;
@@ -207,7 +210,7 @@ void draw_world_cones(
             viewport,
             cone.world_position,
             utils::siValue(cone.world_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
+            ellipse_sigma,
             cone_color_to_imgui(cone.color, fill_a),
             cone_color_to_imgui(cone.color, stroke_a),
             cone.is_registration_inlier ? 1.5f : 1.0f
@@ -242,18 +245,18 @@ void draw_rejected_landmark(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const UiLandmark& lm,
-    uint64_t current_frame
+    uint64_t current_frame,
+    const UiConfig& ui_config
 ) {
-    constexpr uint64_t recent_rejection_display_frames = 30;
     const bool recently_rejected =
-        (current_frame <= lm.last_observed_frame + recent_rejection_display_frames);
+        (current_frame <= lm.last_observed_frame + ui_config.global_map.recent_rejection_display_frames);
     if (recently_rejected) {
         draw_covariance_ellipse(
             draw_list,
             viewport,
             lm.position,
             utils::siValue(lm.marginal_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
+            ui_config.ellipse_sigma,
             IM_COL32(175, 75, 75, 14),
             IM_COL32(205, 95, 95, 65),
             1.0f
@@ -286,7 +289,8 @@ void draw_tentative_landmark(
     const MapViewport& viewport,
     const UiLandmark& lm,
     ImVec2 vehicle_px,
-    uint64_t current_frame
+    uint64_t current_frame,
+    double ellipse_sigma
 ) {
     const bool observed_now = lm.is_observed_in_frame(current_frame);
     const ImVec2 pt_px = viewport.to_screen(lm.position);
@@ -304,7 +308,7 @@ void draw_tentative_landmark(
         viewport,
         lm.position,
         utils::siValue(lm.marginal_covariance),
-        GLOBAL_MAP_ELLIPSE_SIGMA,
+        ellipse_sigma,
         cone_color_to_imgui(lm.color, observed_now ? 32 : 14),
         cone_color_to_imgui(lm.color, observed_now ? 185 : 100),
         observed_now ? 1.3f : 1.0f
@@ -349,7 +353,8 @@ void draw_confirmed_landmark(
     const MapViewport& viewport,
     const UiLandmark& lm,
     ImVec2 vehicle_px,
-    uint64_t current_frame
+    uint64_t current_frame,
+    double ellipse_sigma
 ) {
     const bool observed_now = lm.is_observed_in_frame(current_frame);
     const ImVec2 pt_px = viewport.to_screen(lm.position);
@@ -366,7 +371,7 @@ void draw_confirmed_landmark(
             viewport,
             lm.position,
             utils::siValue(lm.latest_observation_covariance),
-            GLOBAL_MAP_ELLIPSE_SIGMA,
+            ellipse_sigma,
             IM_COL32(0, 0, 0, 0),
             cone_color_to_imgui(lm.color, 75),
             0.9f
@@ -378,7 +383,7 @@ void draw_confirmed_landmark(
         viewport,
         lm.position,
         utils::siValue(lm.marginal_covariance),
-        GLOBAL_MAP_ELLIPSE_SIGMA,
+        ellipse_sigma,
         cone_color_to_imgui(lm.color, observed_now ? 55 : 24),
         cone_color_to_imgui(lm.color, observed_now ? 235 : 135),
         observed_now ? 1.7f : 1.2f
@@ -419,10 +424,16 @@ void draw_confirmed_landmark(
 void draw_persistent_landmarks(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const SlamSnapshot& snapshot
+    const SlamSnapshot& snapshot,
+    const UiConfig& ui_config
 ) {
     if (snapshot.landmarks.empty()) {
-        draw_world_cones(draw_list, viewport, snapshot.current_world_cones);
+        draw_world_cones(
+            draw_list,
+            viewport,
+            snapshot.current_world_cones,
+            ui_config.ellipse_sigma
+        );
         return;
     }
 
@@ -431,13 +442,20 @@ void draw_persistent_landmarks(
 
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.status == mapping::LandmarkStatus::Rejected) {
-            draw_rejected_landmark(draw_list, viewport, lm, snapshot.frame_index);
+            draw_rejected_landmark(draw_list, viewport, lm, snapshot.frame_index, ui_config);
         }
     }
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.status == mapping::LandmarkStatus::Tentative &&
             !lm.is_observed_in_frame(snapshot.frame_index)) {
-            draw_tentative_landmark(draw_list, viewport, lm, vehicle_px, snapshot.frame_index);
+            draw_tentative_landmark(
+                draw_list,
+                viewport,
+                lm,
+                vehicle_px,
+                snapshot.frame_index,
+                ui_config.ellipse_sigma
+            );
         }
     }
     for (const UiLandmark& lm : snapshot.landmarks) {
@@ -448,14 +466,22 @@ void draw_persistent_landmarks(
                 viewport,
                 lm,
                 vehicle_px,
-                snapshot.frame_index
+                snapshot.frame_index,
+                ui_config.ellipse_sigma
             );
         }
     }
     for (const UiLandmark& lm : snapshot.landmarks) {
         if (lm.status == mapping::LandmarkStatus::Tentative &&
             lm.is_observed_in_frame(snapshot.frame_index)) {
-            draw_tentative_landmark(draw_list, viewport, lm, vehicle_px, snapshot.frame_index);
+            draw_tentative_landmark(
+                draw_list,
+                viewport,
+                lm,
+                vehicle_px,
+                snapshot.frame_index,
+                ui_config.ellipse_sigma
+            );
         }
     }
     for (const UiLandmark& lm : snapshot.landmarks) {
@@ -466,7 +492,8 @@ void draw_persistent_landmarks(
                 viewport,
                 lm,
                 vehicle_px,
-                snapshot.frame_index
+                snapshot.frame_index,
+                ui_config.ellipse_sigma
             );
         }
     }
@@ -478,7 +505,8 @@ void draw_landmark_status_legend(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
-    const SlamSnapshot& snapshot
+    const SlamSnapshot& snapshot,
+    uint64_t closure_overlay_display_frames
 ) {
     const mapping::GlobalMapDiagnostics& diag = snapshot.map_diagnostics;
     const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
@@ -529,7 +557,8 @@ void draw_landmark_status_legend(
     draw_list->AddText(ImVec2(text_x, y_rej - 7.0f), IM_COL32(215, 115, 115, 205), rej_str.c_str());
 
     // Row 4: Pre-Closure / Raw Odom Reference (mutually exclusive so only one reference line is shown at a time).
-    const bool show_closure_ref = is_closure_correction_overlay_active(snapshot);
+    const bool show_closure_ref =
+        is_closure_correction_overlay_active(snapshot, closure_overlay_display_frames);
     const float y_raw = y0 + 71.0f;
     draw_list->AddLine(
         ImVec2(marker_x - 6.0f, y_raw),
@@ -602,7 +631,8 @@ void draw_reconstructed_track_and_spline(
     const MapViewport& viewport,
     const planning::TrackReconstructionResult& recon,
     bool use_spline_boundaries,
-    bool show_raw_chords
+    bool show_raw_chords,
+    utils::Length max_rail_segment_length
 ) {
     if (!recon.has_valid_spline()) {
         return;
@@ -645,7 +675,6 @@ void draw_reconstructed_track_and_spline(
         if (boundary.size() < 2) {
             return;
         }
-        constexpr utils::Length max_rail_segment_length = utils::length(11.0);
         for (size_t i = 1; i < boundary.size(); ++i) {
             if (utils::distance(boundary[i - 1].position, boundary[i].position) >
                 max_rail_segment_length) {
@@ -812,9 +841,11 @@ void draw_reconstructed_track_and_spline(
 void draw_before_after_closure_correction(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const SlamSnapshot& snapshot
+    const SlamSnapshot& snapshot,
+    const GlobalMapUiConfig& gm_cfg
 ) {
-    if (!is_closure_correction_overlay_active(snapshot)) {
+    const uint64_t display_frames = std::max<uint64_t>(1, gm_cfg.closure_overlay_display_frames);
+    if (!is_closure_correction_overlay_active(snapshot, display_frames)) {
         return;
     }
 
@@ -822,7 +853,7 @@ void draw_before_after_closure_correction(
     const uint64_t age_frames = snapshot.frame_index - correction.closure_frame_index;
     const double fade = std::clamp(
         1.0 - 0.65 * (static_cast<double>(age_frames) /
-                      static_cast<double>(CLOSURE_OVERLAY_DISPLAY_FRAMES)),
+                      static_cast<double>(display_frames)),
         0.35,
         1.0
     );
@@ -839,7 +870,7 @@ void draw_before_after_closure_correction(
     }
 
     // 2. Landmark shift vectors from pre-closure position to post-closure optimized position.
-    constexpr double min_visible_shift_m = 0.15;
+    const double min_visible_shift_m = utils::siValue(gm_cfg.min_visible_shift);
     const auto ghost_alpha = static_cast<uint8_t>(std::lround(135.0 * fade));
     const auto arrow_alpha = static_cast<uint8_t>(std::lround(180.0 * fade));
     const ImU32 ghost_col = IM_COL32(255, 150, 100, ghost_alpha);
@@ -923,7 +954,8 @@ void draw_raw_odometry_reference(
 void draw_speed_colored_trajectory(
     ImDrawList* draw_list,
     const MapViewport& viewport,
-    const std::vector<UiTrajectoryNode>& trajectory
+    const std::vector<UiTrajectoryNode>& trajectory,
+    utils::Speed max_color_speed
 ) {
     if (trajectory.empty()) {
         return;
@@ -938,7 +970,7 @@ void draw_speed_colored_trajectory(
         const ImVec2 p1 = viewport.to_screen(curr.world_from_vehicle.translation);
 
         const ImU32 seg_col = curr.pose_observable
-            ? speed_to_color(curr.smoothed_speed, 240, GLOBAL_MAP_MAX_COLOR_SPEED)
+            ? speed_to_color(curr.smoothed_speed, 240, max_color_speed)
             : IM_COL32(160, 165, 175, 145);
         const float thickness = curr.pose_observable ? 3.2f : 1.8f;
         draw_list->AddLine(p0, p1, seg_col, thickness);
@@ -955,19 +987,20 @@ void draw_speed_colored_trajectory(
     );
 }
 
-// Draws the ego vehicle chassis icon oriented at current world pose $\psi_w$ and its $2\sigma$ pose ellipse.
+// Draws the ego vehicle chassis icon oriented at current world pose $\psi_w$ and its $k\sigma$ pose ellipse.
 void draw_world_vehicle_pose(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const geometry::Pose2d& current_pose,
-    const Eigen::Matrix3d& pose_cov
+    const Eigen::Matrix3d& pose_cov,
+    double ellipse_sigma
 ) {
     draw_covariance_ellipse(
         draw_list,
         viewport,
         current_pose.translation,
         pose_cov.topLeftCorner<2, 2>(),
-        GLOBAL_MAP_ELLIPSE_SIGMA,
+        ellipse_sigma,
         IM_COL32(0, 210, 175, 38),
         IM_COL32(80, 255, 220, 190),
         1.4f
@@ -978,7 +1011,8 @@ void draw_world_vehicle_pose(
 // Draws a compact speed color-scale legend in the bottom-right corner of the global map canvas.
 void draw_speed_legend(
     ImDrawList* draw_list,
-    ImVec2 canvas_max
+    ImVec2 canvas_max,
+    utils::Speed max_color_speed
 ) {
     constexpr float bar_w = 120.0f;
     constexpr float bar_h = 8.0f;
@@ -996,18 +1030,18 @@ void draw_speed_legend(
     const float step_w = bar_w / static_cast<float>(num_steps);
     for (int32_t i = 0; i < num_steps; ++i) {
         const double frac = (static_cast<double>(i) + 0.5) / static_cast<double>(num_steps);
-        const utils::Speed s = frac * GLOBAL_MAP_MAX_COLOR_SPEED;
+        const utils::Speed s = frac * max_color_speed;
         const float sx0 = x0 + static_cast<float>(i) * step_w;
         draw_list->AddRectFilled(
             ImVec2(sx0, y0),
             ImVec2(sx0 + step_w + 0.5f, y0 + bar_h),
-            speed_to_color(s, 255, GLOBAL_MAP_MAX_COLOR_SPEED)
+            speed_to_color(s, 255, max_color_speed)
         );
     }
 
     const std::string label = std::format(
         "Speed: 0 .. {:.0f}+ m/s",
-        utils::siValue(GLOBAL_MAP_MAX_COLOR_SPEED)
+        utils::siValue(max_color_speed)
     );
     draw_list->AddText(
         ImVec2(x0, y0 - 15.0f),
@@ -1177,7 +1211,8 @@ void draw_global_map_panel(
     const char* title,
     const SlamSnapshot& slam_snapshot,
     ImVec2 panel_size,
-    GlobalMapDisplayOptions& options
+    GlobalMapDisplayOptions& options,
+    const UiConfig& ui_config
 ) {
     bool& use_spline_boundaries = options.use_spline_boundaries;
     bool& show_raw_chords = options.show_raw_chords;
@@ -1225,18 +1260,23 @@ void draw_global_map_panel(
             const WorldViewportTransform tf = compute_world_viewport(
                 canvas_min,
                 canvas_max,
-                slam_snapshot
+                slam_snapshot,
+                ui_config.global_map
             );
 
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
-            if (is_closure_correction_overlay_active(slam_snapshot)) {
+            if (is_closure_correction_overlay_active(
+                    slam_snapshot,
+                    ui_config.global_map.closure_overlay_display_frames
+                )) {
                 draw_before_after_closure_correction(
                     draw_list,
                     tf.viewport,
-                    slam_snapshot
+                    slam_snapshot,
+                    ui_config.global_map
                 );
             } else {
                 draw_raw_odometry_reference(
@@ -1250,9 +1290,10 @@ void draw_global_map_panel(
                 tf.viewport,
                 slam_snapshot.track_reconstruction,
                 use_spline_boundaries,
-                show_raw_chords
+                show_raw_chords,
+                ui_config.max_rail_segment_length
             );
-            draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot);
+            draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot, ui_config);
             draw_loop_closure_candidates_and_correspondences(
                 draw_list,
                 tf.viewport,
@@ -1262,21 +1303,24 @@ void draw_global_map_panel(
             draw_speed_colored_trajectory(
                 draw_list,
                 tf.viewport,
-                slam_snapshot.optimized_trajectory
+                slam_snapshot.optimized_trajectory,
+                ui_config.max_color_speed
             );
             draw_world_vehicle_pose(
                 draw_list,
                 tf.viewport,
                 slam_snapshot.odometry.current_pose,
-                slam_snapshot.odometry.current_pose_covariance
+                slam_snapshot.odometry.current_pose_covariance,
+                ui_config.ellipse_sigma
             );
             draw_landmark_status_legend(
                 draw_list,
                 canvas_min,
                 canvas_max,
-                slam_snapshot
+                slam_snapshot,
+                ui_config.global_map.closure_overlay_display_frames
             );
-            draw_speed_legend(draw_list, canvas_max);
+            draw_speed_legend(draw_list, canvas_max, ui_config.max_color_speed);
 
             draw_list->PopClipRect();
             ImGui::Dummy(map_size);

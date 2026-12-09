@@ -9,6 +9,7 @@
 #include "tracking/cone_tracker.hpp"
 #include "ui/gl_helpers.hpp"
 #include "ui/slam_snapshot.hpp"
+#include "ui/ui_config.hpp"
 
 namespace ui {
 
@@ -33,7 +34,8 @@ void draw_camera_overlay_panel(
     const SlamSnapshot& slam_snapshot,
     const mapping::CameraCalibration& calibration,
     ImVec2 panel_size,
-    CameraOverlayOptions& options
+    CameraOverlayOptions& options,
+    const UiConfig& ui_config = {}
 );
 
 } // namespace ui

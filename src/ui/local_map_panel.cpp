@@ -16,7 +16,8 @@ static void draw_map_background(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
     const MapViewport& tf,
-    const mapping::CameraCalibration& calibration
+    const mapping::CameraCalibration& calibration,
+    const LocalMapUiConfig& cfg
 ) {
     // Fill dark background for the 2D map viewport.
     draw_list->AddRectFilled(
@@ -32,10 +33,10 @@ static void draw_map_background(
 
     // Draw horizontal grid lines at longitudinal increments along $+X_v$.
     for (utils::Length x_line = utils::length(0.0);
-         x_line <= LOCAL_MAP_MAX_X;
-         x_line += LOCAL_MAP_GRID_STEP) {
-        const ImVec2 left_pt = tf.to_screen(utils::vector2(x_line, LOCAL_MAP_HALF_Y));
-        const ImVec2 right_pt = tf.to_screen(utils::vector2(x_line, -LOCAL_MAP_HALF_Y));
+         x_line <= cfg.max_x;
+         x_line += cfg.grid_step) {
+        const ImVec2 left_pt = tf.to_screen(utils::vector2(x_line, cfg.half_y));
+        const ImVec2 right_pt = tf.to_screen(utils::vector2(x_line, -cfg.half_y));
         const ImU32 col = (x_line == utils::length(0.0)) ? axis_col : grid_col;
         draw_list->AddLine(left_pt, right_pt, col, 1.0f);
 
@@ -50,11 +51,11 @@ static void draw_map_background(
     }
 
     // Draw vertical grid lines at lateral increments along $+Y_v$ (left) and $-Y_v$ (right).
-    for (utils::Length y_line = -LOCAL_MAP_HALF_Y;
-         y_line <= LOCAL_MAP_HALF_Y;
-         y_line += LOCAL_MAP_GRID_STEP) {
-        const ImVec2 bottom_pt = tf.to_screen(utils::vector2(LOCAL_MAP_MIN_X, y_line));
-        const ImVec2 top_pt = tf.to_screen(utils::vector2(LOCAL_MAP_MAX_X, y_line));
+    for (utils::Length y_line = -cfg.half_y;
+         y_line <= cfg.half_y;
+         y_line += cfg.grid_step) {
+        const ImVec2 bottom_pt = tf.to_screen(utils::vector2(cfg.min_x, y_line));
+        const ImVec2 top_pt = tf.to_screen(utils::vector2(cfg.max_x, y_line));
         const ImU32 col = (y_line == utils::length(0.0)) ? axis_col : grid_col;
         draw_list->AddLine(bottom_pt, top_pt, col, 1.0f);
     }
@@ -63,7 +64,7 @@ static void draw_map_background(
     // $$ \psi_{\pm} = \psi_{\text{cam}} \pm \frac{\text{HFOV}}{2}, \quad Y_{\pm}(X_{\max}) = Y_{\text{cam}} + (X_{\max} - X_{\text{cam}})\tan(\psi_{\pm}) $$
     const utils::Length cam_x = utils::x(calibration.position);
     const utils::Length cam_y = utils::y(calibration.position);
-    const utils::Length dx_fov = LOCAL_MAP_MAX_X - cam_x;
+    const utils::Length dx_fov = cfg.max_x - cam_x;
     const double yaw_rad = utils::siValue(calibration.yaw);
     const double half_fov_rad = 0.5 * utils::siValue(calibration.hfov);
 
@@ -71,8 +72,8 @@ static void draw_map_background(
     const utils::Length fov_right_y = cam_y + dx_fov * std::tan(yaw_rad - half_fov_rad);
 
     const ImVec2 cam_origin_pt = tf.to_screen(utils::vector2(cam_x, cam_y));
-    const ImVec2 fov_left_pt = tf.to_screen(utils::vector2(LOCAL_MAP_MAX_X, fov_left_y));
-    const ImVec2 fov_right_pt = tf.to_screen(utils::vector2(LOCAL_MAP_MAX_X, fov_right_y));
+    const ImVec2 fov_left_pt = tf.to_screen(utils::vector2(cfg.max_x, fov_left_y));
+    const ImVec2 fov_right_pt = tf.to_screen(utils::vector2(cfg.max_x, fov_right_y));
     const ImU32 fov_col = IM_COL32(80, 150, 140, 90);
     draw_list->AddLine(cam_origin_pt, fov_left_pt, fov_col, 1.2f);
     draw_list->AddLine(cam_origin_pt, fov_right_pt, fov_col, 1.2f);
@@ -80,14 +81,15 @@ static void draw_map_background(
     draw_vehicle_marker(draw_list, tf);
 }
 
-// Renders a single ConeTrack's $2\sigma$ covariance ellipse, displacement vector, and TrackId badge.
+// Renders a single ConeTrack's $k\sigma$ covariance ellipse, displacement vector, and TrackId badge.
 static void draw_tracked_cone(
     ImDrawList* draw_list,
     const MapViewport& tf,
-    const tracking::ConeTrack& track
+    const tracking::ConeTrack& track,
+    const UiConfig& ui_config
 ) {
     const bool is_coasting = (track.missed_frames > 0);
-    if (is_coasting && track.missed_frames > LOCAL_MAP_MAX_COASTING_FRAMES) {
+    if (is_coasting && track.missed_frames > ui_config.max_coasting_frames) {
         return;
     }
 
@@ -103,7 +105,7 @@ static void draw_tracked_cone(
         tf,
         track.position,
         utils::siValue(track.position_covariance()),
-        LOCAL_MAP_ELLIPSE_SIGMA,
+        ui_config.ellipse_sigma,
         fill_col,
         stroke_col,
         is_confirmed ? 1.6f : 1.0f
@@ -163,7 +165,8 @@ void draw_local_map_panel(
     const std::vector<tracking::ObservationAssociation>& associations,
     const tracking::TrackingDiagnostics& diagnostics,
     const mapping::CameraCalibration& calibration,
-    ImVec2 panel_size
+    ImVec2 panel_size,
+    const UiConfig& ui_config
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::Text(
@@ -184,8 +187,9 @@ void draw_local_map_panel(
 
             // Compute uniform pixels-per-meter scale preserving aspect ratio:
             // $$ s = \min\left(\frac{W_{\text{usable}}}{2 Y_{\text{half}}},\; \frac{H_{\text{usable}}}{X_{\max} - X_{\min}}\right) $$
-            const double span_x_m = utils::siValue(LOCAL_MAP_MAX_X - LOCAL_MAP_MIN_X);
-            const double span_y_m = utils::siValue(2.0 * LOCAL_MAP_HALF_Y);
+            const LocalMapUiConfig& lm_cfg = ui_config.local_map;
+            const double span_x_m = utils::siValue(lm_cfg.max_x - lm_cfg.min_x);
+            const double span_y_m = utils::siValue(2.0 * lm_cfg.half_y);
             const float pad_px = 12.0f;
             const float usable_w = std::max(1.0f, avail.x - 2.0f * pad_px);
             const float usable_h = std::max(1.0f, avail.y - 2.0f * pad_px);
@@ -196,7 +200,7 @@ void draw_local_map_panel(
 
             // Place vehicle $(0, 0)$ horizontally centered and offset from the bottom by $-X_{\min}$.
             const float bottom_margin_m = static_cast<float>(
-                utils::siValue(-LOCAL_MAP_MIN_X)
+                utils::siValue(-lm_cfg.min_x)
             );
             const MapViewport tf{
                 .origin_px = ImVec2(
@@ -209,9 +213,9 @@ void draw_local_map_panel(
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
-            draw_map_background(draw_list, canvas_min, canvas_max, tf, calibration);
+            draw_map_background(draw_list, canvas_min, canvas_max, tf, calibration, lm_cfg);
             for (const tracking::ConeTrack& track : tracks) {
-                draw_tracked_cone(draw_list, tf, track);
+                draw_tracked_cone(draw_list, tf, track, ui_config);
             }
             draw_ambiguous_observations(draw_list, tf, associations);
 

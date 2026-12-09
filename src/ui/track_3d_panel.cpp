@@ -70,10 +70,11 @@ void draw_sky_and_ground_background(
 void draw_world_ground_grid(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const geometry::Pose2d& current_pose
+    const geometry::Pose2d& current_pose,
+    const Track3dUiConfig& cfg
 ) {
-    const double step_m = utils::siValue(TRACK_3D_GRID_STEP);
-    const double half_span_m = utils::siValue(TRACK_3D_GRID_HALF_SPAN);
+    const double step_m = utils::siValue(cfg.grid_step);
+    const double half_span_m = utils::siValue(cfg.grid_half_span);
     const double veh_x_m = utils::siValue(current_pose.x());
     const double veh_y_m = utils::siValue(current_pose.y());
 
@@ -218,7 +219,8 @@ void draw_all_uncertainty_ellipses(
     const PerspectiveViewport& viewport,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    const Track3dDisplayOptions& options
+    const Track3dDisplayOptions& options,
+    const UiConfig& ui_config
 ) {
     if (!options.show_ellipses) {
         return;
@@ -230,7 +232,7 @@ void draw_all_uncertainty_ellipses(
         viewport,
         slam_snapshot.odometry.current_pose.translation,
         slam_snapshot.odometry.current_pose_covariance.topLeftCorner<2, 2>(),
-        TRACK_3D_ELLIPSE_SIGMA,
+        ui_config.ellipse_sigma,
         IM_COL32(30, 225, 95, 38),
         IM_COL32(95, 255, 145, 195),
         1.5f
@@ -251,7 +253,7 @@ void draw_all_uncertainty_ellipses(
                     viewport,
                     lm.position,
                     utils::siValue(lm.latest_observation_covariance),
-                    TRACK_3D_ELLIPSE_SIGMA,
+                    ui_config.ellipse_sigma,
                     IM_COL32(0, 0, 0, 0),
                     cone_color_to_imgui(lm.color, 85),
                     1.0f
@@ -269,7 +271,7 @@ void draw_all_uncertainty_ellipses(
                 viewport,
                 lm.position,
                 utils::siValue(lm.marginal_covariance),
-                TRACK_3D_ELLIPSE_SIGMA,
+                ui_config.ellipse_sigma,
                 cone_color_to_imgui(lm.color, fill_a),
                 cone_color_to_imgui(lm.color, stroke_a),
                 observed_now ? 1.8f : 1.2f
@@ -280,7 +282,7 @@ void draw_all_uncertainty_ellipses(
     // 3. Local cone tracks' observation covariance ellipses on $Z_v = 0$.
     if (options.show_local_cones) {
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > TRACK_3D_MAX_COASTING_FRAMES) {
+            if (track.missed_frames > ui_config.max_coasting_frames) {
                 continue;
             }
             const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
@@ -291,7 +293,7 @@ void draw_all_uncertainty_ellipses(
                 viewport,
                 track.position,
                 utils::siValue(track.position_covariance()),
-                TRACK_3D_ELLIPSE_SIGMA,
+                ui_config.ellipse_sigma,
                 cone_color_to_imgui(track.color, fill_a),
                 IM_COL32(95, 235, 255, stroke_a),
                 is_confirmed ? 1.5f : 1.0f
@@ -481,7 +483,8 @@ void draw_solid_mesh_3d(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
     const SolidMesh3d& mesh,
-    bool show_labels
+    bool show_labels,
+    double label_max_depth_m
 ) {
     std::array<Eigen::Vector3d, 8> cam_pts{};
     std::array<ImVec2, 8> screen_pts{};
@@ -570,7 +573,7 @@ void draw_solid_mesh_3d(
         }
     }
 
-    if (show_labels && !mesh.label.empty() && mesh.camera_depth_m <= 28.0) {
+    if (show_labels && !mesh.label.empty() && mesh.camera_depth_m <= label_max_depth_m) {
         const ImVec2 top_center(
             0.25f * (screen_pts[4].x + screen_pts[5].x + screen_pts[6].x + screen_pts[7].x),
             0.25f * (screen_pts[4].y + screen_pts[5].y + screen_pts[6].y + screen_pts[7].y)
@@ -629,15 +632,17 @@ void draw_solid_mesh_3d(
     bool has_base_ring,
     ImU32 base_ring_color,
     std::string label,
-    ImU32 label_color
+    ImU32 label_color,
+    const UiConfig& ui_config
 ) noexcept {
     const double cx = utils::siValue(utils::x(pos_veh));
     const double cy = utils::siValue(utils::y(pos_veh));
+    const double visual_scale = ui_config.track_3d.cone_visual_scale;
     const double base_half =
-        TRACK_3D_CONE_VISUAL_SCALE * utils::siValue(perception::cone_base_radius(color));
+        visual_scale * utils::siValue(ui_config.cone_geometry.base_radius_for(color));
     const double top_half = 0.72 * base_half;
     const double height =
-        TRACK_3D_CONE_VISUAL_SCALE * utils::siValue(perception::cone_height(color));
+        visual_scale * utils::siValue(ui_config.cone_geometry.height_for(color));
 
     const utils::Position3d center_cam =
         viewport.vehicle_to_camera(utils::pos3d(cx, cy, 0.5 * height));
@@ -672,7 +677,8 @@ void draw_3d_cones_and_car(
     const PerspectiveViewport& viewport,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    const Track3dDisplayOptions& options
+    const Track3dDisplayOptions& options,
+    const UiConfig& ui_config
 ) {
     std::vector<SolidMesh3d> meshes;
     meshes.reserve(slam_snapshot.landmarks.size() + local_tracks.size() + 1);
@@ -718,7 +724,8 @@ void draw_3d_cones_and_car(
                 std::move(label),
                 is_confirmed
                     ? IM_COL32(235, 242, 252, 240)
-                    : IM_COL32(235, 215, 155, 225)
+                    : IM_COL32(235, 215, 155, 225),
+                ui_config
             ));
         }
     }
@@ -728,7 +735,7 @@ void draw_3d_cones_and_car(
         const bool global_empty =
             !options.show_global_cones || slam_snapshot.landmarks.empty();
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > TRACK_3D_MAX_COASTING_FRAMES) {
+            if (track.missed_frames > ui_config.max_coasting_frames) {
                 continue;
             }
             const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
@@ -762,7 +769,8 @@ void draw_3d_cones_and_car(
                 true,
                 IM_COL32(95, 245, 255, is_coasting ? 140 : 230),
                 std::move(label),
-                IM_COL32(175, 245, 255, 235)
+                IM_COL32(175, 245, 255, 235),
+                ui_config
             ));
         }
     }
@@ -772,10 +780,11 @@ void draw_3d_cones_and_car(
         return a.camera_depth_m > b.camera_depth_m;
     });
 
+    const double label_max_depth_m = utils::siValue(ui_config.track_3d.label_max_depth);
     for (const SolidMesh3d& mesh : meshes) {
         if (mesh.camera_depth_m >= viewport.near_z_m() &&
             mesh.camera_depth_m <= viewport.far_z_m()) {
-            draw_solid_mesh_3d(draw_list, viewport, mesh, options.show_labels);
+            draw_solid_mesh_3d(draw_list, viewport, mesh, options.show_labels, label_max_depth_m);
         }
     }
 }
@@ -786,11 +795,12 @@ void draw_3d_legend_overlay(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
     const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot
+    const SlamSnapshot& slam_snapshot,
+    uint32_t max_coasting_frames
 ) {
     size_t active_local_count = 0;
     for (const tracking::ConeTrack& t : local_tracks) {
-        if (t.missed_frames <= TRACK_3D_MAX_COASTING_FRAMES) {
+        if (t.missed_frames <= max_coasting_frames) {
             ++active_local_count;
         }
     }
@@ -915,7 +925,8 @@ void draw_track_3d_panel(
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
     ImVec2 panel_size,
-    Track3dDisplayOptions& options
+    Track3dDisplayOptions& options,
+    const UiConfig& ui_config
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
@@ -938,7 +949,8 @@ void draw_track_3d_panel(
             const PerspectiveViewport viewport = PerspectiveViewport::from_chase_camera(
                 canvas_min,
                 canvas_max,
-                slam_snapshot.odometry.current_pose
+                slam_snapshot.odometry.current_pose,
+                ui_config.track_3d.chase_camera
             );
 
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -948,14 +960,16 @@ void draw_track_3d_panel(
             draw_world_ground_grid(
                 draw_list,
                 viewport,
-                slam_snapshot.odometry.current_pose
+                slam_snapshot.odometry.current_pose,
+                ui_config.track_3d
             );
             draw_all_uncertainty_ellipses(
                 draw_list,
                 viewport,
                 local_tracks,
                 slam_snapshot,
-                options
+                options,
+                ui_config
             );
             draw_3d_reconstructed_track(
                 draw_list,
@@ -969,14 +983,16 @@ void draw_track_3d_panel(
                 viewport,
                 local_tracks,
                 slam_snapshot,
-                options
+                options,
+                ui_config
             );
             draw_3d_legend_overlay(
                 draw_list,
                 canvas_min,
                 canvas_max,
                 local_tracks,
-                slam_snapshot
+                slam_snapshot,
+                ui_config.max_coasting_frames
             );
 
             draw_list->PopClipRect();

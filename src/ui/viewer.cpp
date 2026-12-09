@@ -55,6 +55,7 @@ static void draw_workspace(
     const SlamSnapshot& slam_snapshot,
     const std::vector<std::string>& detector_names,
     const mapping::CameraCalibration& calibration,
+    const UiConfig& ui_config,
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
     CameraOverlayOptions& camera_overlay_options,
@@ -128,7 +129,8 @@ static void draw_workspace(
             slam_snapshot,
             calibration,
             ImVec2(top_col_width, row_height),
-            camera_overlay_options
+            camera_overlay_options,
+            ui_config
         );
         ImGui::SameLine();
         draw_frame_panel(
@@ -145,7 +147,8 @@ static void draw_workspace(
             vision_snapshot.associations,
             vision_snapshot.diagnostics,
             calibration,
-            ImVec2(0.0f, row_height)
+            ImVec2(0.0f, row_height),
+            ui_config
         );
 
         // Row 2: 4. Factor-Graph SLAM Global Map (left) and 5. 3D Track View (right).
@@ -154,7 +157,8 @@ static void draw_workspace(
             "4. Factor-Graph SLAM Global Map & Optimized Trajectory",
             slam_snapshot,
             ImVec2(bottom_col_width, 0.0f),
-            global_map_options
+            global_map_options,
+            ui_config
         );
         ImGui::SameLine();
         draw_track_3d_panel(
@@ -163,7 +167,8 @@ static void draw_workspace(
             vision_snapshot.tracks,
             slam_snapshot,
             ImVec2(0.0f, 0.0f),
-            track_3d_options
+            track_3d_options,
+            ui_config
         );
     }
     ImGui::End();
@@ -182,10 +187,12 @@ static void shutdown_ui(
 
 Viewer::Viewer(
     std::vector<std::string> detector_names,
-    const mapping::CameraCalibration& calibration
+    const mapping::CameraCalibration& calibration,
+    const UiConfig& ui_config
 )
     : detector_names(std::move(detector_names)),
       calibration(calibration),
+      ui_config(ui_config),
       render_thread([this](std::stop_token stop_token) { this->render_loop(stop_token); }) {}
 
 Viewer::~Viewer() {
@@ -255,7 +262,11 @@ void Viewer::sync_snapshots(
 
 void Viewer::render_loop(std::stop_token stop_token) {
     // Initialize window, OpenGL context, and ImGui on the render thread.
-    GLFWwindow* window = init_window(1520, 1020, "VSLAM Testing");
+    GLFWwindow* window = init_window(
+        this->ui_config.window_width_px,
+        this->ui_config.window_height_px,
+        "VSLAM Testing"
+    );
     if (window == nullptr) {
         this->running.store(false, std::memory_order_relaxed);
         return;
@@ -288,6 +299,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
             *active_slam_snapshot,
             this->detector_names,
             this->calibration,
+            this->ui_config,
             this->paused,
             this->detector_index,
             camera_overlay_options,

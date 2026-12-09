@@ -16,7 +16,8 @@ namespace ui {
     const cv::Mat& frame_bgr,
     const std::vector<perception::ConeDetection>& raw_detections,
     const tracking::TrackingResult& tracking_result,
-    const mapping::LocalConeMapper& local_mapper
+    const mapping::LocalConeMapper& local_mapper,
+    uint32_t max_coasting_frames = 2
 );
 
 } // namespace ui

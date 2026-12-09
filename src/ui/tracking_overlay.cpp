@@ -156,9 +156,9 @@ void draw_associated_observation(
 void draw_coasting_tracks(
     cv::Mat& canvas,
     const std::vector<tracking::ConeTrack>& tracks,
-    const mapping::LocalConeMapper& local_mapper
+    const mapping::LocalConeMapper& local_mapper,
+    uint32_t max_displayed_coasting_frames
 ) {
-    constexpr uint32_t max_displayed_coasting_frames = 2;
     for (const tracking::ConeTrack& track : tracks) {
         if (track.missed_frames == 0 || track.missed_frames > max_displayed_coasting_frames) {
             continue;
@@ -196,7 +196,8 @@ cv::Mat draw_tracking_overlay(
     const cv::Mat& frame_bgr,
     const std::vector<perception::ConeDetection>& raw_detections,
     const tracking::TrackingResult& tracking_result,
-    const mapping::LocalConeMapper& local_mapper
+    const mapping::LocalConeMapper& local_mapper,
+    uint32_t max_coasting_frames
 ) {
     cv::Mat annotated = frame_bgr.clone();
     if (annotated.empty()) {
@@ -221,7 +222,7 @@ cv::Mat draw_tracking_overlay(
         cv::rectangle(annotated, det.bbox, dim_color, 1, cv::LINE_AA);
     }
 
-    draw_coasting_tracks(annotated, tracking_result.tracks, local_mapper);
+    draw_coasting_tracks(annotated, tracking_result.tracks, local_mapper, max_coasting_frames);
     return annotated;
 }
 

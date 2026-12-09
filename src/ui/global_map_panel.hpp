@@ -5,6 +5,7 @@
 #include <imgui.h>
 
 #include "ui/slam_snapshot.hpp"
+#include "ui/ui_config.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -28,7 +29,8 @@ void draw_global_map_panel(
     const char* title,
     const SlamSnapshot& slam_snapshot,
     ImVec2 panel_size,
-    GlobalMapDisplayOptions& options
+    GlobalMapDisplayOptions& options,
+    const UiConfig& ui_config = {}
 );
 
 } // namespace ui

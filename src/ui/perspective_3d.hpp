@@ -12,20 +12,10 @@
 #include "mapping/local_cone_mapper.hpp"
 #include "perception/cone_detector.hpp"
 #include "planning/track_reconstructor.hpp"
+#include "ui/ui_config.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
-
-// Extrinsic and intrinsic parameters for the rigid 3rd-person chase camera in the vehicle frame $\mathcal{F}_v$.
-struct ChaseCameraConfig {
-    utils::Position3d mount_position{utils::pos3d(-4.2, 0.0, 2.1)};
-    utils::Angle roll{utils::angle(0.0)};
-    utils::Angle pitch{utils::degAngle(18.0)};
-    utils::Angle yaw{utils::angle(0.0)};
-    utils::Angle hfov{utils::degAngle(70.0)};
-    utils::Length near_clip_z{utils::length(0.25)};
-    utils::Length far_clip_z{utils::length(72.0)};
-};
 
 // Perspective 3D pinhole viewport transforming world ($\mathcal{F}_w$) and vehicle ($\mathcal{F}_v$) points into
 // camera optical coordinates ($\mathcal{F}_c$) and projecting them onto ImGui screen pixels.

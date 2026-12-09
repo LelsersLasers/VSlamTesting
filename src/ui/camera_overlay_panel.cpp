@@ -48,13 +48,15 @@ struct ProjectedConeFrustum {
 [[nodiscard]] std::optional<ProjectedConeFrustum> project_cone_frustum(
     const PerspectiveViewport& viewport,
     const utils::Position2d& pos_veh,
-    perception::ConeColor color
+    perception::ConeColor color,
+    const UiConfig& ui_config
 ) noexcept {
     const double cx = utils::siValue(utils::x(pos_veh));
     const double cy = utils::siValue(utils::y(pos_veh));
-    const double base_r = utils::siValue(perception::cone_base_radius(color));
-    const double top_r = CONE_TOP_RADIUS_RATIO * base_r;
-    const double height = utils::siValue(perception::cone_height(color));
+    const double base_r = utils::siValue(ui_config.cone_geometry.base_radius_for(color));
+    const double top_r = ui_config.camera_overlay.cone_top_radius_ratio * base_r;
+    const double height = utils::siValue(ui_config.cone_geometry.height_for(color));
+    const float cull_margin_px = ui_config.camera_overlay.screen_cull_margin_px;
 
     ProjectedConeFrustum out{};
     bool any_on_screen = false;
@@ -89,8 +91,8 @@ struct ProjectedConeFrustum {
 
         out.base_px[i] = *base_proj;
         out.top_px[i] = *top_proj;
-        if (viewport.is_near_canvas(*base_proj, SCREEN_CULL_MARGIN_PX) ||
-            viewport.is_near_canvas(*top_proj, SCREEN_CULL_MARGIN_PX)) {
+        if (viewport.is_near_canvas(*base_proj, cull_margin_px) ||
+            viewport.is_near_canvas(*top_proj, cull_margin_px)) {
             any_on_screen = true;
         }
     }
@@ -238,7 +240,8 @@ void collect_and_draw_cones_3d(
     const PerspectiveViewport& viewport,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    const CameraOverlayOptions& options
+    const CameraOverlayOptions& options,
+    const UiConfig& ui_config
 ) {
     if (!options.show_global_cones && !options.show_local_cones) {
         return;
@@ -254,7 +257,8 @@ void collect_and_draw_cones_3d(
             }
             const utils::Position2d pos_veh =
                 slam_snapshot.odometry.current_pose.inverse_transform_point(lm.position);
-            const double half_h = 0.5 * utils::siValue(perception::cone_height(lm.color));
+            const double half_h =
+                0.5 * utils::siValue(ui_config.cone_geometry.height_for(lm.color));
             const utils::Position3d center_cam = viewport.vehicle_to_camera(utils::pos3d(
                 utils::siValue(utils::x(pos_veh)),
                 utils::siValue(utils::y(pos_veh)),
@@ -279,10 +283,11 @@ void collect_and_draw_cones_3d(
 
     if (options.show_local_cones) {
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > CAMERA_OVERLAY_MAX_COASTING_FRAMES) {
+            if (track.missed_frames > ui_config.max_coasting_frames) {
                 continue;
             }
-            const double half_h = 0.5 * utils::siValue(perception::cone_height(track.color));
+            const double half_h =
+                0.5 * utils::siValue(ui_config.cone_geometry.height_for(track.color));
             const utils::Position3d center_cam = viewport.vehicle_to_camera(utils::pos3d(
                 utils::siValue(utils::x(track.position)),
                 utils::siValue(utils::y(track.position)),
@@ -314,7 +319,7 @@ void collect_and_draw_cones_3d(
     });
 
     for (const ConeOverlayItem& item : items) {
-        const auto frustum = project_cone_frustum(viewport, item.pos_veh, item.color);
+        const auto frustum = project_cone_frustum(viewport, item.pos_veh, item.color, ui_config);
         if (!frustum.has_value()) {
             continue;
         }
@@ -341,7 +346,8 @@ void draw_camera_overlay_panel(
     const SlamSnapshot& slam_snapshot,
     const mapping::CameraCalibration& calibration,
     ImVec2 panel_size,
-    CameraOverlayOptions& options
+    CameraOverlayOptions& options,
+    const UiConfig& ui_config
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
         ImGui::TextUnformatted(title);
@@ -366,6 +372,7 @@ void draw_camera_overlay_panel(
 
             if (calibration.has_observable_metric_scale() &&
                 img_size.x > 1.0f && img_size.y > 1.0f) {
+                const CameraOverlayUiConfig& co_cfg = ui_config.camera_overlay;
                 const PerspectiveViewport viewport =
                     PerspectiveViewport::from_calibrated_camera(
                         img_min,
@@ -373,7 +380,9 @@ void draw_camera_overlay_panel(
                         tex.width,
                         tex.height,
                         slam_snapshot.odometry.current_pose,
-                        calibration
+                        calibration,
+                        co_cfg.near_clip_z,
+                        co_cfg.far_clip_z
                     );
 
                 ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -385,7 +394,7 @@ void draw_camera_overlay_panel(
                         draw_list,
                         viewport,
                         slam_snapshot.track_reconstruction,
-                        utils::length(0.0),
+                        co_cfg.track_boundary_z_offset,
                         2.4f,
                         true,
                         options.spline_boundaries,
@@ -397,7 +406,7 @@ void draw_camera_overlay_panel(
                         draw_list,
                         viewport,
                         slam_snapshot.track_reconstruction,
-                        utils::length(0.01),
+                        co_cfg.track_spline_z_offset,
                         true
                     );
                 }
@@ -408,7 +417,8 @@ void draw_camera_overlay_panel(
                     viewport,
                     local_tracks,
                     slam_snapshot,
-                    options
+                    options,
+                    ui_config
                 );
 
                 draw_list->PopClipRect();

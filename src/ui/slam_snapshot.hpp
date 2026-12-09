@@ -107,7 +107,8 @@ struct SlamSnapshot {
     const mapping::GlobalMapResult& map_res = {},
     const estimator::SlamBackendResult& slam_res = {},
     const std::vector<odometry::TrajectoryNode>& raw_trajectory = {},
-    planning::TrackReconstructionResult track_reconstruction = {}
+    planning::TrackReconstructionResult track_reconstruction = {},
+    uint32_t max_coasting_frames = 2
 ) {
     odometry::OdometryResult published_odom = odom_res;
     if (!slam_res.optimized_trajectory.empty()) {
@@ -173,7 +174,7 @@ struct SlamSnapshot {
     world_cones.reserve(tracks.size());
 
     for (const tracking::ConeTrack& track : tracks) {
-        if (track.missed_frames > 2) {
+        if (track.missed_frames > max_coasting_frames) {
             continue;
         }
 

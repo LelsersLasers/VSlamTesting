@@ -37,7 +37,8 @@ void draw_track_3d_panel(
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
     ImVec2 panel_size,
-    Track3dDisplayOptions& options
+    Track3dDisplayOptions& options,
+    const UiConfig& ui_config = {}
 );
 
 } // namespace ui
