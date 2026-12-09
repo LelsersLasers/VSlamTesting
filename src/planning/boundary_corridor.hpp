@@ -28,11 +28,23 @@ struct BoundaryCorridorConfig {
     // Enforces $1 - \kappa(s)\,w_L(s) \ge \epsilon$ and $1 + \kappa(s)\,w_R(s) \ge \epsilon$
     // so inner boundary curves never cusp or self-intersect on tight hairpins.
     double min_curvature_clearance_ratio{0.25};
+    double max_width_slope{0.35};
 
     // Arc-length distance to the nearest supporting inlier cone above which a rail sample is marked bridged.
     utils::Length gap_bridge_support_threshold{utils::length(5.5)};
 
     uint32_t irls_iterations{2};
+
+    utils::Length max_endpoint_longitudinal_overshoot{utils::length(1.25)};
+    utils::Length duplicate_reclassified_radius{utils::length(1.20)};
+    utils::Length min_corridor_association_half_width{utils::length(3.8)};
+    double corridor_association_width_scale{0.95};
+    double unknown_cone_resolved_probability{0.72};
+    double reclassified_cone_fit_weight{0.55};
+    double local_extension_fit_weight{0.65};
+    utils::Length wrong_side_lateral_threshold{utils::length(0.15)};
+    utils::Length projection_hint_window{utils::length(1.5)};
+    size_t closing_seam_sample_margin{6};
 };
 
 // Sampled left and right track boundary state at centerline arc length $s$.

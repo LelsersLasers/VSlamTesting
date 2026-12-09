@@ -43,6 +43,52 @@ enum class TrackReconstructionStatus : uint8_t {
     TrackReconstructionStatus status
 ) noexcept;
 
+// Fine-grained parameters for trajectory abeam/pre-abeam evidence, local 2D rail-and-gate
+// neighborhood geometry, and color-reclassification conflict resolution.
+struct BoundaryClassifierConfig {
+    utils::Length abeam_max_x{utils::length(2.5)};
+    double abeam_longitudinal_weight{2.0};
+    double abeam_lateral_weight{0.5};
+    utils::Length pre_abeam_min_x{utils::length(0.2)};
+    double pre_abeam_distance_decay{0.35};
+    double pre_abeam_position_weight_scale{0.5};
+
+    utils::Length neighborhood_min_dist{utils::length(0.75)};
+    double neighborhood_prior_color_weight{0.6};
+    double neighborhood_prior_pos_weight{0.6};
+    utils::Length neighborhood_interior_max_dist{utils::length(5.5)};
+    utils::Length neighborhood_endpoint_min_step{utils::length(0.8)};
+    utils::Length neighborhood_endpoint_max_dist{utils::length(4.8)};
+    double neighborhood_min_collinear_cos{0.72};
+    utils::Length neighborhood_opposite_min_width{utils::length(2.0)};
+    utils::Length neighborhood_opposite_max_width{utils::length(5.8)};
+    double neighborhood_max_along_fraction{0.78};
+    double neighborhood_along_weight_decay{0.5};
+    double neighborhood_perp_quality_offset{0.3};
+    double neighborhood_contrast_quality_offset{0.35};
+    double neighborhood_min_contrast{0.14};
+    double neighborhood_same_rail_blend{0.62};
+    double neighborhood_prob_clamp_min{0.08};
+    double neighborhood_prob_clamp_max{0.92};
+
+    double nominal_width_min_cross_prob{0.58};
+    size_t nominal_width_min_edges{3};
+    utils::Length nominal_width_clamp_min{utils::length(2.50)};
+    utils::Length nominal_width_clamp_max{utils::length(4.80)};
+
+    size_t min_confirmed_landmarks_before_fallback{4};
+    double confident_raw_color_upper{0.70};
+    double confident_raw_color_lower{0.30};
+    double pos_corroboration_upper{0.55};
+    double pos_corroboration_lower{0.45};
+    double strong_conflict_neigh_lower{0.25};
+    double strong_conflict_neigh_upper{0.75};
+    double strong_conflict_color_weight{0.25};
+    double strong_conflict_neigh_boost{1.85};
+    double gate_resolved_unknown_probability{0.78};
+    size_t cold_start_min_confirmed_landmarks{4};
+};
+
 // Tunable parameters for boundary cone separation, Delaunay cross-track gate extraction,
 // candidate centerline path scoring, missing-cone handling, and cubic spline fitting.
 struct TrackReconstructorConfig {
@@ -104,6 +150,7 @@ struct TrackReconstructorConfig {
 
     // Frenet-coupled boundary spline and Huber-IRLS outlier rejection parameters.
     BoundaryCorridorConfig boundary_corridor{};
+    BoundaryClassifierConfig classifier{};
 };
 
 // Mapped cone annotated with left/right boundary probabilities and final assigned boundary rail.

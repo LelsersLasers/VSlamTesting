@@ -40,7 +40,8 @@ struct AugmentedPlanningLandmarks {
         max_global_id = std::max(max_global_id, lm.id.value);
     }
 
-    const bool cold_start = (confirmed_global_count < 4);
+    const bool cold_start =
+        (confirmed_global_count < config.classifier.cold_start_min_confirmed_landmarks);
     const uint32_t min_hits = cold_start
         ? 1u
         : std::max(1u, config.min_local_hits_for_extension);
@@ -282,12 +283,14 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         return nullptr;
     };
 
+    const double gate_resolved_prob =
+        this->config_.classifier.gate_resolved_unknown_probability;
     for (const CenterlineWaypoint& wp : raw_waypoints) {
         if (wp.left_landmark_id.has_value()) {
             if (BoundaryCone* bc = find_boundary_cone(*wp.left_landmark_id);
                 bc != nullptr && bc->assigned_side == BoundarySide::Unknown) {
                 bc->assigned_side = BoundarySide::Left;
-                bc->left_probability = std::max(bc->left_probability, 0.78);
+                bc->left_probability = std::max(bc->left_probability, gate_resolved_prob);
                 bc->right_probability = 1.0 - bc->left_probability;
                 bc->color_reclassified =
                     detail::does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Left);
@@ -297,7 +300,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
             if (BoundaryCone* bc = find_boundary_cone(*wp.right_landmark_id);
                 bc != nullptr && bc->assigned_side == BoundarySide::Unknown) {
                 bc->assigned_side = BoundarySide::Right;
-                bc->right_probability = std::max(bc->right_probability, 0.78);
+                bc->right_probability = std::max(bc->right_probability, gate_resolved_prob);
                 bc->left_probability = 1.0 - bc->right_probability;
                 bc->color_reclassified =
                     detail::does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Right);

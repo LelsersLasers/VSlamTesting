@@ -17,8 +17,6 @@ namespace planning {
 namespace {
 
 inline constexpr double MIN_SAFE_HALF_WIDTH_M = 0.20;
-inline constexpr double MAX_ENDPOINT_LONGITUDINAL_OVERSHOOT_M = 1.25;
-inline constexpr double DUPLICATE_RECLASSIFIED_RADIUS_M = 1.20;
 
 // Clamps a rail half-width $w$ against centerline curvature $\kappa$ so the parallel offset curve
 // never cusps or self-intersects ($1 - \sigma \kappa w \ge \epsilon$, where $\sigma = +1$ Left, $-1$ Right).
@@ -270,8 +268,9 @@ struct SampleFrameSchedule {
                 const uint64_t d_create = (seg_f > cone.created_frame)
                     ? (seg_f - cone.created_frame)
                     : (cone.created_frame - seg_f);
+                const size_t seam_margin = config.boundary_corridor.closing_seam_sample_margin;
                 const bool near_closing_seam = centerline.periodic &&
-                    (i <= 6 || i + 6 >= n_samp) &&
+                    (i <= seam_margin || i + seam_margin >= n_samp) &&
                     (cone.created_frame <= config.max_cross_leg_frame_gap ||
                      cone.created_frame + config.max_cross_leg_frame_gap >= frame_sched.max_frame);
                 if (d_create > config.max_segment_projection_frame_gap && !near_closing_seam) {
@@ -293,7 +292,7 @@ struct SampleFrameSchedule {
         proj = centerline.project_point(
             cone.position,
             utils::length(best_s_m),
-            utils::length(1.5)
+            config.boundary_corridor.projection_hint_window
         );
     } else {
         proj = centerline.project_point(cone.position);
@@ -308,7 +307,8 @@ struct SampleFrameSchedule {
         const double psi = utils::siValue(proj.heading);
         const Eigen::Vector2d tangent(std::cos(psi), std::sin(psi));
         const double along_err = (p_c - utils::siValue(proj.closest_point)).dot(tangent);
-        if (std::abs(along_err) > MAX_ENDPOINT_LONGITUDINAL_OVERSHOOT_M) {
+        if (std::abs(along_err) >
+            utils::siValue(config.boundary_corridor.max_endpoint_longitudinal_overshoot)) {
             proj.valid = false;
         }
     }
@@ -427,8 +427,8 @@ struct RailFitOutput {
             if (other.color_reclassified) {
                 continue;
             }
-            if (utils::siValue(utils::distance(cand.position, other.position)) <
-                DUPLICATE_RECLASSIFIED_RADIUS_M) {
+            if (utils::distance(cand.position, other.position) <
+                cfg.duplicate_reclassified_radius) {
                 rail_cones[i].is_outlier = true;
                 --inlier_count;
                 break;
@@ -600,7 +600,11 @@ BoundaryCorridorFitResult fit_boundary_corridor(
         utils::siValue(config.boundary_corridor.min_half_width),
         utils::siValue(config.boundary_corridor.max_half_width)
     );
-    const double max_corridor_half_w = std::max(3.8, 0.95 * utils::siValue(nominal_width));
+    const BoundaryCorridorConfig& bc_cfg = config.boundary_corridor;
+    const double max_corridor_half_w = std::max(
+        utils::siValue(bc_cfg.min_corridor_association_half_width),
+        bc_cfg.corridor_association_width_scale * utils::siValue(nominal_width)
+    );
 
     const SampleFrameSchedule frame_sched = build_sample_frame_schedule(
         boundary_cones,
@@ -640,10 +644,12 @@ BoundaryCorridorFitResult fit_boundary_corridor(
                 ? BoundarySide::Left
                 : BoundarySide::Right;
             if (bc.assigned_side == BoundarySide::Left) {
-                bc.left_probability = std::max(bc.left_probability, 0.72);
+                bc.left_probability =
+                    std::max(bc.left_probability, bc_cfg.unknown_cone_resolved_probability);
                 bc.right_probability = 1.0 - bc.left_probability;
             } else {
-                bc.right_probability = std::max(bc.right_probability, 0.72);
+                bc.right_probability =
+                    std::max(bc.right_probability, bc_cfg.unknown_cone_resolved_probability);
                 bc.left_probability = 1.0 - bc.right_probability;
             }
             bc.color_reclassified =
@@ -653,15 +659,16 @@ BoundaryCorridorFitResult fit_boundary_corridor(
         // Compute base confidence weight for the smoothing spline fit.
         double base_w = 1.0;
         if (bc.color_reclassified) {
-            base_w *= 0.55;
+            base_w *= bc_cfg.reclassified_cone_fit_weight;
         }
         if (bc.is_local_extension) {
-            base_w *= 0.65;
+            base_w *= bc_cfg.local_extension_fit_weight;
         }
 
-        // Cones whose assigned rail contradicts their geometric side by more than 0.15m are flagged as outliers.
+        // Cones whose assigned rail contradicts their geometric side beyond wrong_side_lateral_threshold are flagged as outliers.
+        const double wrong_side_m = utils::siValue(bc_cfg.wrong_side_lateral_threshold);
         if (bc.assigned_side == BoundarySide::Left) {
-            if (signed_lat_m < 0.15) {
+            if (signed_lat_m < wrong_side_m) {
                 bc.is_boundary_outlier = true;
                 bc.lateral_residual = utils::length(signed_lat_m - nominal_half_w_m);
                 res.outlier_cones.push_back(bc);
@@ -674,7 +681,7 @@ BoundaryCorridorFitResult fit_boundary_corridor(
                 .base_weight = base_w
             });
         } else if (bc.assigned_side == BoundarySide::Right) {
-            if (signed_lat_m > -0.15) {
+            if (signed_lat_m > -wrong_side_m) {
                 bc.is_boundary_outlier = true;
                 bc.lateral_residual = utils::length(-signed_lat_m - nominal_half_w_m);
                 res.outlier_cones.push_back(bc);
@@ -768,13 +775,15 @@ BoundaryCorridorFitResult fit_boundary_corridor(
         safe_w_l,
         centerline_spline.samples,
         domain_len_m,
-        centerline_spline.periodic
+        centerline_spline.periodic,
+        bc_cfg.max_width_slope
     );
     apply_curvature_safe_slope_envelope(
         safe_w_r,
         centerline_spline.samples,
         domain_len_m,
-        centerline_spline.periodic
+        centerline_spline.periodic,
+        bc_cfg.max_width_slope
     );
 
     res.corridor.samples.reserve(n_samples);

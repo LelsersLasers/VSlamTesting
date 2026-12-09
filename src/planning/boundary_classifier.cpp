@@ -70,12 +70,14 @@ struct PositionSideEvidence {
     const double max_reliable_longitudinal_m =
         std::max(1.0, utils::siValue(config.max_reliable_longitudinal_range));
 
+    const BoundaryClassifierConfig& clf = config.classifier;
     // 1. Project relative to the longitudinally closest abeam trajectory pose when available.
     // Abeam poses ($|x_v| \approx 0$) are immune to forward curvature lateral bias $\Delta y \approx x_v^2 / (2 R)$
     // that occurs in forward-looking camera observations around tight hairpins.
     if (!trajectory.empty()) {
         const double max_dist_m = utils::siValue(config.max_trajectory_association_dist);
-        const double abeam_max_x_m = std::min(2.5, max_reliable_longitudinal_m);
+        const double abeam_max_x_m =
+            std::min(utils::siValue(clf.abeam_max_x), max_reliable_longitudinal_m);
         double best_score = 1.0e30;
         double best_y_v = 0.0;
         bool found_abeam_pose = false;
@@ -92,7 +94,9 @@ struct PositionSideEvidence {
             if (std::abs(x_v) > abeam_max_x_m || std::abs(y_v) > max_dist_m) {
                 continue;
             }
-            const double score = 2.0 * x_v * x_v + 0.5 * y_v * y_v;
+            const double score =
+                clf.abeam_longitudinal_weight * x_v * x_v +
+                clf.abeam_lateral_weight * y_v * y_v;
             if (score < best_score) {
                 best_score = score;
                 best_y_v = y_v;
@@ -110,6 +114,7 @@ struct PositionSideEvidence {
 
     // 2. Fall back to close-range vehicle-frame observation history for cones ahead of the trajectory.
     if (!lm.observation_history.empty()) {
+        const double min_pre_abeam_x_m = utils::siValue(clf.pre_abeam_min_x);
         double sum_y_m = 0.0;
         double sum_w = 0.0;
         for (const auto& rec : lm.observation_history) {
@@ -117,10 +122,10 @@ struct PositionSideEvidence {
             const double y_v = utils::siValue(utils::y(rec.local_observation.position));
             if (std::isfinite(x_v) &&
                 std::isfinite(y_v) &&
-                x_v >= 0.2 &&
+                x_v >= min_pre_abeam_x_m &&
                 x_v <= max_reliable_longitudinal_m &&
                 std::abs(y_v) <= max_reliable_longitudinal_m) {
-                const double w = 1.0 / (1.0 + 0.35 * x_v * x_v);
+                const double w = 1.0 / (1.0 + clf.pre_abeam_distance_decay * x_v * x_v);
                 sum_y_m += w * y_v;
                 sum_w += w;
             }
@@ -142,16 +147,26 @@ struct PositionSideEvidence {
     size_t cone_idx,
     std::span<const Eigen::Vector2d> coords_m,
     std::span<const double> raw_color_left_probs,
-    std::span<const std::optional<PositionSideEvidence>> pos_evidences
+    std::span<const std::optional<PositionSideEvidence>> pos_evidences,
+    const TrackReconstructorConfig& config
 ) noexcept {
     const size_t n = coords_m.size();
     if (n < 4) {
         return std::nullopt;
     }
 
+    const BoundaryClassifierConfig& clf = config.classifier;
+    const double neigh_min_m = utils::siValue(clf.neighborhood_min_dist);
+    const double neigh_max_m = utils::siValue(config.max_track_width);
+    const double interior_max_m = utils::siValue(clf.neighborhood_interior_max_dist);
+    const double ep_min_step_m = utils::siValue(clf.neighborhood_endpoint_min_step);
+    const double ep_max_dist_m = utils::siValue(clf.neighborhood_endpoint_max_dist);
+    const double opp_min_w_m = utils::siValue(clf.neighborhood_opposite_min_width);
+    const double opp_max_w_m = utils::siValue(clf.neighborhood_opposite_max_width);
+
     const Eigen::Vector2d& p_i = coords_m[cone_idx];
 
-    // Collect nearby cones within rail/cross-track neighborhood [0.75m, 6.8m].
+    // Collect nearby cones within rail/cross-track neighborhood [neigh_min_m, max_track_width].
     struct Neighbor {
         size_t idx{0};
         Eigen::Vector2d rel{Eigen::Vector2d::Zero()};
@@ -167,13 +182,16 @@ struct PositionSideEvidence {
         }
         const Eigen::Vector2d rel = coords_m[j] - p_i;
         const double dist = rel.norm();
-        if (dist < 0.75 || dist > 6.80) {
+        if (dist < neigh_min_m || dist > neigh_max_m) {
             continue;
         }
         double prior = raw_color_left_probs[j];
         // Only fuse curvature-immune abeam position evidence into neighbor priors.
         if (pos_evidences[j].has_value() && pos_evidences[j]->is_abeam) {
-            prior = sigmoid(0.6 * logit(prior) + 0.6 * logit(pos_evidences[j]->left_probability));
+            prior = sigmoid(
+                clf.neighborhood_prior_color_weight * logit(prior) +
+                clf.neighborhood_prior_pos_weight * logit(pos_evidences[j]->left_probability)
+            );
         }
         neighbors.push_back(Neighbor{
             .idx = j,
@@ -202,7 +220,7 @@ struct PositionSideEvidence {
             double cos_collinear = -1.0;
 
             // Case 1: Interior cone ($\mathbf{p}_a \to \mathbf{p}_i \to \mathbf{p}_b$).
-            if (na.dist <= 5.5 && nb.dist <= 5.5) {
+            if (na.dist <= interior_max_m && nb.dist <= interior_max_m) {
                 const Eigen::Vector2d d1 = (-na.rel) / na.dist;
                 const Eigen::Vector2d d2 = nb.rel / nb.dist;
                 const double c = d1.dot(d2);
@@ -217,7 +235,9 @@ struct PositionSideEvidence {
             const Neighbor& n_far = (na.dist <= nb.dist) ? nb : na;
             const Eigen::Vector2d step_12 = n_far.rel - n_near.rel;
             const double dist_12 = step_12.norm();
-            if (n_near.dist <= 4.8 && dist_12 >= 0.8 && dist_12 <= 4.8) {
+            if (n_near.dist <= ep_max_dist_m &&
+                dist_12 >= ep_min_step_m &&
+                dist_12 <= ep_max_dist_m) {
                 const Eigen::Vector2d d1 = n_near.rel / n_near.dist;
                 const Eigen::Vector2d d2 = step_12 / dist_12;
                 const double c = d1.dot(d2);
@@ -227,11 +247,11 @@ struct PositionSideEvidence {
                 }
             }
 
-            if (cos_collinear < 0.72) {
+            if (cos_collinear < clf.neighborhood_min_collinear_cos) {
                 continue;
             }
 
-            // Collect opposite-rail cones laterally across from the rail axis at width [2.0m, 5.8m].
+            // Collect opposite-rail cones laterally across from the rail axis.
             double sum_opp_left = 0.0;
             double sum_opp_w = 0.0;
             double best_perp = 0.0;
@@ -243,14 +263,14 @@ struct PositionSideEvidence {
                 const double lat_dist = std::abs(
                     nc.rel.x() * (-rail_axis.y()) + nc.rel.y() * rail_axis.x()
                 );
-                if (lat_dist < 2.0 || lat_dist > 5.8) {
+                if (lat_dist < opp_min_w_m || lat_dist > opp_max_w_m) {
                     continue;
                 }
                 const double along_frac = std::abs(nc.rel.dot(rail_axis)) / nc.dist;
-                if (along_frac > 0.78) {
+                if (along_frac > clf.neighborhood_max_along_fraction) {
                     continue;
                 }
-                const double w = 1.0 - 0.5 * along_frac;
+                const double w = 1.0 - clf.neighborhood_along_weight_decay * along_frac;
                 sum_opp_left += w * nc.prior_left;
                 sum_opp_w += w;
                 best_perp = std::max(best_perp, 1.0 - along_frac);
@@ -263,14 +283,18 @@ struct PositionSideEvidence {
             const double rail_mean_left = 0.5 * (na.prior_left + nb.prior_left);
             const double opp_mean_left = sum_opp_left / sum_opp_w;
             const double contrast = std::abs(rail_mean_left - opp_mean_left);
-            const double quality = cos_collinear * (0.3 + best_perp) * (0.35 + contrast);
+            const double quality =
+                cos_collinear *
+                (clf.neighborhood_perp_quality_offset + best_perp) *
+                (clf.neighborhood_contrast_quality_offset + contrast);
 
-            if (quality > best_rail_quality && contrast > 0.14) {
+            if (quality > best_rail_quality && contrast > clf.neighborhood_min_contrast) {
                 best_rail_quality = quality;
+                const double w_same = clf.neighborhood_same_rail_blend;
                 best_left_prob = std::clamp(
-                    0.62 * rail_mean_left + 0.38 * (1.0 - opp_mean_left),
-                    0.08,
-                    0.92
+                    w_same * rail_mean_left + (1.0 - w_same) * (1.0 - opp_mean_left),
+                    clf.neighborhood_prob_clamp_min,
+                    clf.neighborhood_prob_clamp_max
                 );
             }
         }
@@ -306,18 +330,22 @@ utils::Length estimate_nominal_track_width(
         const double cross_prob =
             cu.left_probability * cv.right_probability +
             cu.right_probability * cv.left_probability;
-        if (cross_prob >= 0.58) {
+        if (cross_prob >= config.classifier.nominal_width_min_cross_prob) {
             cross_widths_m.push_back(w_m);
         }
     }
 
-    if (cross_widths_m.size() < 3) {
+    if (cross_widths_m.size() < config.classifier.nominal_width_min_edges) {
         return config.nominal_track_width;
     }
 
     std::ranges::sort(cross_widths_m);
     const double median_w = cross_widths_m[cross_widths_m.size() / 2];
-    return utils::length(std::clamp(median_w, 2.50, 4.80));
+    return utils::length(std::clamp(
+        median_w,
+        utils::siValue(config.classifier.nominal_width_clamp_min),
+        utils::siValue(config.classifier.nominal_width_clamp_max)
+    ));
 }
 
 std::vector<CrossTrackEdge> extract_plausible_cross_track_edges(
@@ -425,7 +453,8 @@ std::vector<BoundaryCone> separate_boundary_cones(
             selected_lms.push_back(&lm);
         }
     }
-    if (selected_lms.size() < 4) {
+    const BoundaryClassifierConfig& clf = config.classifier;
+    if (selected_lms.size() < clf.min_confirmed_landmarks_before_fallback) {
         selected_lms.clear();
         for (const mapping::GlobalLandmark& lm : landmarks) {
             if (lm.is_active()) {
@@ -452,14 +481,16 @@ std::vector<BoundaryCone> separate_boundary_cones(
     for (size_t i = 0; i < n; ++i) {
         const mapping::GlobalLandmark& lm = *selected_lms[i];
         const double p_col = raw_color_left_probs[i];
-        const bool has_confident_color = (p_col > 0.7 || p_col < 0.3);
+        const bool has_confident_color =
+            (p_col > clf.confident_raw_color_upper || p_col < clf.confident_raw_color_lower);
         const std::optional<PositionSideEvidence>& pos_ev = pos_evidences[i];
         const bool has_abeam_pos = pos_ev.has_value() && pos_ev->is_abeam;
         const std::optional<double> p_neigh = compute_neighborhood_left_probability(
             i,
             coords_m,
             raw_color_left_probs,
-            pos_evidences
+            pos_evidences,
+            config
         );
 
         double log_odds = config.color_logit_weight * logit(p_col);
@@ -468,7 +499,9 @@ std::vector<BoundaryCone> separate_boundary_cones(
         } else if (pos_ev.has_value() && !has_confident_color) {
             // Forward-looking (pre-abeam) vehicle-frame y is curvature-biased in corners;
             // use it only to resolve Unknown/Orange cones, never to contradict Blue/Yellow cones.
-            log_odds += 0.5 * config.position_logit_weight * logit(pos_ev->left_probability);
+            log_odds += clf.pre_abeam_position_weight_scale *
+                        config.position_logit_weight *
+                        logit(pos_ev->left_probability);
         }
 
         if (p_neigh.has_value()) {
@@ -478,16 +511,21 @@ std::vector<BoundaryCone> separate_boundary_cones(
             const bool allow_color_reclassification = has_abeam_pos || trajectory.empty();
             const bool pos_corroborates_color =
                 has_abeam_pos &&
-                ((p_col > 0.7 && pos_ev->left_probability > 0.55) ||
-                 (p_col < 0.3 && pos_ev->left_probability < 0.45));
+                ((p_col > clf.confident_raw_color_upper &&
+                  pos_ev->left_probability > clf.pos_corroboration_upper) ||
+                 (p_col < clf.confident_raw_color_lower &&
+                  pos_ev->left_probability < clf.pos_corroboration_lower));
             const bool strong_neigh_conflict =
                 allow_color_reclassification &&
                 !pos_corroborates_color &&
-                ((p_col > 0.7 && *p_neigh < 0.25) ||
-                 (p_col < 0.3 && *p_neigh > 0.75));
+                ((p_col > clf.confident_raw_color_upper &&
+                  *p_neigh < clf.strong_conflict_neigh_lower) ||
+                 (p_col < clf.confident_raw_color_lower &&
+                  *p_neigh > clf.strong_conflict_neigh_upper));
             if (strong_neigh_conflict) {
-                log_odds = 0.25 * logit(p_col) +
-                           1.85 * config.neighborhood_logit_weight * logit(*p_neigh) +
+                log_odds = clf.strong_conflict_color_weight * logit(p_col) +
+                           clf.strong_conflict_neigh_boost * config.neighborhood_logit_weight *
+                               logit(*p_neigh) +
                            (has_abeam_pos ? config.position_logit_weight * logit(pos_ev->left_probability) : 0.0);
             } else if (allow_color_reclassification || !has_confident_color) {
                 log_odds += config.neighborhood_logit_weight * logit(*p_neigh);
