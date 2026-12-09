@@ -89,6 +89,100 @@ struct BoundaryClassifierConfig {
     size_t cold_start_min_confirmed_landmarks{4};
 };
 
+// Fine-grained scoring weights and normalization constants for centerline candidates.
+struct CenterlineScoringConfig {
+    double single_gate_fallback_score{0.5};
+    double single_gate_total_penalty{0.15};
+    double step_regularization_sigma_scale{1.4};
+    double crossing_rail_penalty{0.25};
+    double geom_align0_weight{0.42};
+    double geom_align1_weight{0.42};
+    double geom_step_reg_weight{0.16};
+    double width_continuity_variance_m2{1.2};
+    double two_gate_continuity_fallback{0.85};
+    double turn_continuity_decay{0.85};
+    double width_score_proximity_weight{0.65};
+    double coverage_saturation_gates{5.0};
+    double closed_loop_score_bonus{1.06};
+    double trajectory_candidate_geom_bonus{0.08};
+    double trajectory_candidate_total_bonus{0.12};
+    double min_relative_coverage_scale{0.15};
+};
+
+// Fine-grained beam-search, trajectory-corridor, and loop-certification heuristics.
+struct CenterlineSearchHeuristicConfig {
+    double transition_delaunay_bonus{0.35};
+    double transition_align_weight{0.35};
+    double transition_quality_weight{0.30};
+    double transition_distance_penalty_per_m{0.08};
+    size_t max_transitions_per_gate{5};
+
+    utils::Length seed_max_start_distance{utils::length(12.0)};
+    double seed_min_dir_align{0.10};
+    double seed_color_weight{0.45};
+    double seed_width_weight{0.35};
+    double seed_align_weight{0.30};
+    double seed_distance_penalty_per_m{0.06};
+    size_t reduced_beam_pose_threshold{25};
+    size_t reduced_beam_width{4};
+    size_t max_beam_depth{256};
+
+    utils::Length lookahead_min_forward_range{utils::length(16.0)};
+    utils::Length lookahead_max_lateral_offset{utils::length(10.0)};
+    utils::Length lookahead_bend_blend_min_fwd{utils::length(2.5)};
+    double lookahead_heading_blend_weight{0.45};
+    double lookahead_min_align_cos{0.45};
+    utils::Length lookahead_min_lr_projection{utils::length(0.35)};
+    utils::Length corridor_min_lr_projection{utils::length(0.75)};
+    utils::Length corridor_max_cone_intrusion{utils::length(0.35)};
+    utils::Length corridor_max_midpoint_lateral{utils::length(2.40)};
+    double lookahead_min_color_score{0.35};
+    double min_station_advance_ratio{0.65};
+    utils::Length local_kink_window_ds{utils::length(4.0)};
+    utils::Length local_kink_window_dist{utils::length(5.5)};
+    utils::Length backward_step_dot_threshold{utils::length(-0.10)};
+    double sharp_kink_min_cos{0.20};
+    utils::Length adjacent_crossover_max_dist{utils::length(8.0)};
+    size_t max_forward_delaunay_steps{6};
+    utils::Length forward_ext_min_ahead_dot{utils::length(-0.5)};
+    double forward_ext_min_smooth_cos{0.78};
+    utils::Length closed_lap_trim_max_gap{utils::length(16.0)};
+    utils::Length closed_lap_trim_dot_threshold{utils::length(0.45)};
+    utils::Length slam_closed_max_gate_gap{utils::length(18.0)};
+    utils::Angle slam_closed_max_heading_diff{utils::degAngle(68.0)};
+    double slam_closed_min_close_dot{-0.15};
+    double map_only_min_close_dot{0.15};
+    double smoothing_max_offset_width_fraction{0.38};
+};
+
+// Fine-grained interior and forward virtual-bridge parameters for missing-cone gap handling.
+struct VirtualBridgeConfig {
+    utils::Length min_cone_dist{utils::length(0.5)};
+    utils::Length max_cone_dist{utils::length(5.2)};
+    utils::Length min_gap_length_floor{utils::length(4.0)};
+    double min_gap_width_multiplier{1.15};
+    double interior_proj_t_min{0.12};
+    double interior_proj_t_max{0.88};
+    double inward_offset_blend_weight{0.65};
+    utils::Length merge_spacing{utils::length(1.8)};
+    utils::Length tail_heading_blend_max_dist{utils::length(12.0)};
+    double tail_heading_blend_min_cos{0.25};
+    size_t max_forward_steps{6};
+    utils::Length fwd_min_station{utils::length(0.50)};
+    utils::Length fwd_max_station{utils::length(8.5)};
+    utils::Length fwd_max_dist{utils::length(9.0)};
+    utils::Length fwd_min_lateral{utils::length(0.25)};
+    utils::Length fwd_max_lateral{utils::length(5.0)};
+    utils::Length fwd_rail_min_step{utils::length(0.85)};
+    utils::Length fwd_rail_max_step{utils::length(8.0)};
+    double fwd_rail_min_cos{0.78};
+    utils::Length fwd_virt_min_step{utils::length(0.80)};
+    utils::Length fwd_virt_max_step{utils::length(8.0)};
+    double fwd_virt_min_cos{0.82};
+    utils::Length fwd_pair_max_stagger{utils::length(2.8)};
+    double fwd_pair_tan_blend_old{0.4};
+};
+
 // Tunable parameters for boundary cone separation, Delaunay cross-track gate extraction,
 // candidate centerline path scoring, missing-cone handling, and cubic spline fitting.
 struct TrackReconstructorConfig {
@@ -151,6 +245,9 @@ struct TrackReconstructorConfig {
     // Frenet-coupled boundary spline and Huber-IRLS outlier rejection parameters.
     BoundaryCorridorConfig boundary_corridor{};
     BoundaryClassifierConfig classifier{};
+    CenterlineScoringConfig scoring{};
+    CenterlineSearchHeuristicConfig search{};
+    VirtualBridgeConfig virtual_bridge{};
 };
 
 // Mapped cone annotated with left/right boundary probabilities and final assigned boundary rail.

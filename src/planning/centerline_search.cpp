@@ -68,12 +68,13 @@ struct OrientedGate {
         sum_color += g.color_score;
     }
 
+    const CenterlineScoringConfig& sc = config.scoring;
     if (m == 1) {
-        out.geometry_score = 0.5;
-        out.continuity_score = 0.5;
+        out.geometry_score = sc.single_gate_fallback_score;
+        out.continuity_score = sc.single_gate_fallback_score;
         out.track_width_score = sum_width;
         out.color_score = sum_color;
-        out.total_score = 0.15 * (
+        out.total_score = sc.single_gate_total_penalty * (
             config.geometry_score_weight * out.geometry_score +
             config.continuity_score_weight * out.continuity_score +
             config.track_width_score_weight * out.track_width_score +
@@ -92,6 +93,8 @@ struct OrientedGate {
     step_lens.reserve(num_steps);
 
     const double nom_step_m = std::max(0.5, utils::siValue(config.nominal_gate_step_length));
+    const double step_sigma_m = std::max(0.1, sc.step_regularization_sigma_scale * nom_step_m);
+    const double width_cont_var = std::max(1.0e-3, sc.width_continuity_variance_m2);
 
     for (size_t k = 0; k < num_steps; ++k) {
         const OrientedGate& g0 = oriented_gates[og_indices[k]];
@@ -110,7 +113,7 @@ struct OrientedGate {
         const double align0 = std::clamp(dir.dot(g0.forward_normal), 0.0, 1.0);
         const double align1 = std::clamp(dir.dot(g1.forward_normal), 0.0, 1.0);
         const double step_reg = std::exp(
-            -0.5 * std::pow((step_m - nom_step_m) / (1.4 * nom_step_m), 2.0)
+            -0.5 * std::pow((step_m - nom_step_m) / step_sigma_m, 2.0)
         );
 
         // Also check that the left and right boundary steps advance cleanly without crossing.
@@ -118,18 +121,23 @@ struct OrientedGate {
         const Eigen::Vector2d& l1 = cone_coords_m[g1.left_cone];
         const Eigen::Vector2d& r0 = cone_coords_m[g0.right_cone];
         const Eigen::Vector2d& r1 = cone_coords_m[g1.right_cone];
-        const double rail_penalty = segments_strictly_intersect(l0, l1, r0, r1) ? 0.25 : 1.0;
+        const double rail_penalty =
+            segments_strictly_intersect(l0, l1, r0, r1) ? sc.crossing_rail_penalty : 1.0;
 
-        sum_geom += rail_penalty * (0.42 * align0 + 0.42 * align1 + 0.16 * step_reg);
+        sum_geom += rail_penalty * (
+            sc.geom_align0_weight * align0 +
+            sc.geom_align1_weight * align1 +
+            sc.geom_step_reg_weight * step_reg
+        );
 
         const double dw = std::abs(g1.width_m - g0.width_m);
-        sum_width_cont += std::exp(-0.5 * (dw * dw) / 1.2);
+        sum_width_cont += std::exp(-0.5 * (dw * dw) / width_cont_var);
     }
 
     const size_t num_turns = is_closed ? m : (m >= 3 ? (m - 2) : 0);
     double sum_cont = 0.0;
     if (num_turns == 0) {
-        sum_cont = 0.85;
+        sum_cont = sc.two_gate_continuity_fallback;
     } else {
         const double max_dpsi = std::max(0.2, utils::siValue(config.max_step_heading_change));
         for (size_t k = 0; k < num_turns; ++k) {
@@ -138,16 +146,17 @@ struct OrientedGate {
             const double cos_turn = std::clamp(d0.dot(d1), -1.0, 1.0);
             const double dpsi = std::acos(cos_turn);
             const double norm_turn = dpsi / max_dpsi;
-            sum_cont += std::exp(-0.85 * norm_turn * norm_turn);
+            sum_cont += std::exp(-sc.turn_continuity_decay * norm_turn * norm_turn);
         }
         sum_cont /= static_cast<double>(num_turns);
     }
 
     out.geometry_score = sum_geom / static_cast<double>(num_steps);
     out.continuity_score = sum_cont;
+    const double w_prox = sc.width_score_proximity_weight;
     out.track_width_score =
-        0.65 * (sum_width / static_cast<double>(m)) +
-        0.35 * (sum_width_cont / static_cast<double>(num_steps));
+        w_prox * (sum_width / static_cast<double>(m)) +
+        (1.0 - w_prox) * (sum_width_cont / static_cast<double>(num_steps));
     out.color_score = sum_color / static_cast<double>(m);
 
     const double quality =
@@ -157,8 +166,9 @@ struct OrientedGate {
         config.color_score_weight * out.color_score;
 
     // Reward comprehensive track coverage while keeping score normalized and interpretable.
-    const double coverage_factor = 1.0 - std::exp(-static_cast<double>(m) / 5.0);
-    const double loop_bonus = is_closed ? 1.06 : 1.0;
+    const double cov_sat = std::max(0.5, sc.coverage_saturation_gates);
+    const double coverage_factor = 1.0 - std::exp(-static_cast<double>(m) / cov_sat);
+    const double loop_bonus = is_closed ? sc.closed_loop_score_bonus : 1.0;
     (void)reference_arc_m;
     out.total_score = quality * coverage_factor * loop_bonus;
     return out;
@@ -294,15 +304,20 @@ struct OrientedGate {
             }
         }
 
+        const CenterlineSearchHeuristicConfig& sh = config.search;
         // Also match gates visible ahead of the current vehicle pose on partial tracks.
         bool is_forward_lookahead = false;
         if (best_pose_idx >= single_lap_poses.size() && !slam_lap_completed) {
-            const double max_lookahead_fwd_m =
-                std::max(16.0, utils::siValue(config.max_local_extension_range));
+            const double max_lookahead_fwd_m = std::max(
+                utils::siValue(sh.lookahead_min_forward_range),
+                utils::siValue(config.max_local_extension_range)
+            );
             const Eigen::Vector2d rel_last = mid - last_t_w;
             const double fwd_m = rel_last.dot(last_heading);
             const double lat_m = std::abs(rel_last.dot(last_left_normal));
-            if (fwd_m >= 0.0 && fwd_m <= max_lookahead_fwd_m && lat_m <= 10.0) {
+            if (fwd_m >= 0.0 &&
+                fwd_m <= max_lookahead_fwd_m &&
+                lat_m <= utils::siValue(sh.lookahead_max_lateral_offset)) {
                 best_pose_idx = last_pose_idx;
                 is_forward_lookahead = true;
             }
@@ -318,11 +333,13 @@ struct OrientedGate {
 
         // For gates ahead of the current pose around a bend, blend vehicle heading with chord direction.
         if (is_forward_lookahead ||
-            (best_pose_idx == last_pose_idx && (mid - t_w).dot(heading_dir) > 2.5)) {
+            (best_pose_idx == last_pose_idx &&
+             (mid - t_w).dot(heading_dir) > utils::siValue(sh.lookahead_bend_blend_min_fwd))) {
             const Eigen::Vector2d chord = mid - t_w;
             const double chord_len = chord.norm();
             if (chord_len > 1.0) {
-                heading_dir = (0.45 * heading_dir + 0.55 * (chord / chord_len)).normalized();
+                const double w_h = sh.lookahead_heading_blend_weight;
+                heading_dir = (w_h * heading_dir + (1.0 - w_h) * (chord / chord_len)).normalized();
             }
         }
 
@@ -343,7 +360,7 @@ struct OrientedGate {
 
         const double align = og.forward_normal.dot(heading_dir);
         const double min_align = is_forward_lookahead
-            ? 0.45
+            ? sh.lookahead_min_align_cos
             : std::cos(utils::siValue(config.max_gate_normal_misalignment));
         if (align < min_align) {
             continue;
@@ -353,17 +370,24 @@ struct OrientedGate {
         const Eigen::Vector2d left_normal(-heading_dir.y(), heading_dir.x());
         const Eigen::Vector2d& p_left = (og.left_cone == gates[e_idx].cone_u) ? pu : pv;
         const Eigen::Vector2d& p_right = (og.left_cone == gates[e_idx].cone_u) ? pv : pu;
-        if ((p_left - p_right).dot(left_normal) < (is_forward_lookahead ? 0.35 : 0.75)) {
+        const double min_lr_proj = is_forward_lookahead
+            ? utils::siValue(sh.lookahead_min_lr_projection)
+            : utils::siValue(sh.corridor_min_lr_projection);
+        if ((p_left - p_right).dot(left_normal) < min_lr_proj) {
             continue;
         }
         if (!is_forward_lookahead) {
             const double y_left_m = (p_left - t_w).dot(left_normal);
             const double y_right_m = (p_right - t_w).dot(left_normal);
             const double mid_lat_m = (mid - t_w).dot(left_normal);
-            if (y_left_m < -0.35 || y_right_m > 0.35 || std::abs(mid_lat_m) > 2.40) {
+            const double max_intrusion = utils::siValue(sh.corridor_max_cone_intrusion);
+            const double max_mid_lat = utils::siValue(sh.corridor_max_midpoint_lateral);
+            if (y_left_m < -max_intrusion ||
+                y_right_m > max_intrusion ||
+                std::abs(mid_lat_m) > max_mid_lat) {
                 continue;
             }
-        } else if (og.color_score < 0.35) {
+        } else if (og.color_score < sh.lookahead_min_color_score) {
             continue;
         }
 
@@ -390,7 +414,12 @@ struct OrientedGate {
     // Greedily filter out redundant overlapping gates while never blocking forward station progress.
     std::vector<size_t> sequence;
     sequence.reserve(matched.size() + 8);
+    const CenterlineSearchHeuristicConfig& sh = config.search;
     const double min_step_m = std::max(0.45, utils::siValue(config.min_gate_step_length));
+    const double kink_ds_m = utils::siValue(sh.local_kink_window_ds);
+    const double kink_dist_m = utils::siValue(sh.local_kink_window_dist);
+    const double back_dot_m = utils::siValue(sh.backward_step_dot_threshold);
+    const double crossover_dist_m = utils::siValue(sh.adjacent_crossover_max_dist);
     double last_station_s = -1.0e30;
     double last_quality = -1.0e30;
 
@@ -407,7 +436,7 @@ struct OrientedGate {
         const double dist_m = delta.norm();
         const double ds = mg.station_s - last_station_s;
 
-        if (dist_m < min_step_m || ds < min_step_m * 0.65) {
+        if (dist_m < min_step_m || ds < min_step_m * sh.min_station_advance_ratio) {
             if (mg.quality > last_quality) {
                 sequence.back() = mg.og_idx;
                 last_station_s = mg.station_s;
@@ -417,9 +446,9 @@ struct OrientedGate {
         }
         // Only reject local backward jitter or sharp kinks within a short station window;
         // never block forward station progress around tight hairpins or across sparse-cone gaps.
-        if (ds < 4.0 && dist_m < 5.5) {
-            if (delta.dot(prev_og.forward_normal) < -0.10 ||
-                delta.dot(curr_og.forward_normal) < -0.10) {
+        if (ds < kink_ds_m && dist_m < kink_dist_m) {
+            if (delta.dot(prev_og.forward_normal) < back_dot_m ||
+                delta.dot(curr_og.forward_normal) < back_dot_m) {
                 continue;
             }
             if (sequence.size() >= 2) {
@@ -427,13 +456,13 @@ struct OrientedGate {
                     (prev_og.midpoint_m -
                      oriented_gates[sequence[sequence.size() - 2]].midpoint_m).normalized();
                 const Eigen::Vector2d curr_step = delta / dist_m;
-                if (prev_step.dot(curr_step) < 0.20) {
+                if (prev_step.dot(curr_step) < sh.sharp_kink_min_cos) {
                     continue;
                 }
             }
         }
         // Avoid left/right cross-over on adjacent gates.
-        if (dist_m < 8.0 &&
+        if (dist_m < crossover_dist_m &&
             (prev_og.left_cone == curr_og.right_cone || prev_og.right_cone == curr_og.left_cone)) {
             continue;
         }
@@ -444,7 +473,8 @@ struct OrientedGate {
 
     // Extend forward from sequence.back() along Delaunay transitions for gates curving ahead of the vehicle.
     if (!slam_lap_completed && !sequence.empty()) {
-        for (size_t fwd_step = 0; fwd_step < 6; ++fwd_step) {
+        const double min_ahead_m = utils::siValue(sh.forward_ext_min_ahead_dot);
+        for (size_t fwd_step = 0; fwd_step < sh.max_forward_delaunay_steps; ++fwd_step) {
             const size_t tail_og = sequence.back();
             std::optional<size_t> best_next_og;
             for (size_t cand_og_idx : transitions[tail_og]) {
@@ -464,7 +494,7 @@ struct OrientedGate {
                     continue;
                 }
                 // Ensure the gate is ahead of the vehicle and continues smoothly along the previous step tangent.
-                if ((cand_og.midpoint_m - last_t_w).dot(last_heading) < -0.5) {
+                if ((cand_og.midpoint_m - last_t_w).dot(last_heading) < min_ahead_m) {
                     continue;
                 }
                 if (sequence.size() >= 2) {
@@ -473,7 +503,7 @@ struct OrientedGate {
                          oriented_gates[sequence[sequence.size() - 2]].midpoint_m).normalized();
                     const Eigen::Vector2d curr_step =
                         (cand_og.midpoint_m - oriented_gates[tail_og].midpoint_m).normalized();
-                    if (prev_step.dot(curr_step) < 0.78) {
+                    if (prev_step.dot(curr_step) < sh.forward_ext_min_smooth_cos) {
                         continue;
                     }
                 }
@@ -488,12 +518,14 @@ struct OrientedGate {
     }
 
     // When a full lap is completed, trim any trailing gates that have wrapped past the first gate.
+    const double trim_max_gap_m = utils::siValue(sh.closed_lap_trim_max_gap);
+    const double trim_dot_m = utils::siValue(sh.closed_lap_trim_dot_threshold);
     while (slam_lap_completed && sequence.size() > config.min_closed_loop_gates) {
         const OrientedGate& g_start = oriented_gates[sequence.front()];
         const OrientedGate& g_end = oriented_gates[sequence.back()];
         const Eigen::Vector2d diff = g_start.midpoint_m - g_end.midpoint_m;
         const double gap_m = diff.norm();
-        if (gap_m <= 16.0 && diff.dot(g_start.forward_normal) < 0.45) {
+        if (gap_m <= trim_max_gap_m && diff.dot(g_start.forward_normal) < trim_dot_m) {
             sequence.pop_back();
         } else {
             break;
@@ -534,10 +566,14 @@ struct OrientedGate {
         }
     }
 
+    const CenterlineSearchHeuristicConfig& sh = config.search;
     const double gap_m = (start_mid - end_mid).norm();
     const double total_arc_m = arc_m + gap_m;
     const double max_allowed_gap_m = (slam_lap_completed && has_trajectory)
-        ? std::max(18.0, utils::siValue(config.max_loop_closure_gate_gap))
+        ? std::max(
+              utils::siValue(sh.slam_closed_max_gate_gap),
+              utils::siValue(config.max_loop_closure_gate_gap)
+          )
         : utils::siValue(config.max_loop_closure_gate_gap);
     if (total_arc_m < utils::siValue(config.min_closed_loop_arc_length) ||
         max_exc_m < utils::siValue(config.min_closed_loop_excursion) ||
@@ -548,7 +584,7 @@ struct OrientedGate {
     const Eigen::Vector2d& n_start = oriented_gates[og_indices.front()].forward_normal;
     const Eigen::Vector2d& n_end = oriented_gates[og_indices.back()].forward_normal;
     const double min_cos = (slam_lap_completed && has_trajectory)
-        ? std::cos(utils::siValue(utils::degAngle(68.0)))
+        ? std::cos(utils::siValue(sh.slam_closed_max_heading_diff))
         : std::cos(utils::siValue(config.max_loop_closure_heading_diff));
     if (n_start.dot(n_end) < min_cos) {
         return false;
@@ -556,7 +592,9 @@ struct OrientedGate {
 
     if (gap_m > 0.25) {
         const Eigen::Vector2d close_dir = (start_mid - end_mid) / gap_m;
-        const double min_close_dot = (slam_lap_completed && has_trajectory) ? -0.15 : 0.15;
+        const double min_close_dot = (slam_lap_completed && has_trajectory)
+            ? sh.slam_closed_min_close_dot
+            : sh.map_only_min_close_dot;
         if (close_dir.dot(n_end) < min_close_dot || close_dir.dot(n_start) < min_close_dot) {
             return false;
         }
@@ -735,12 +773,13 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
                 continue;
             }
 
+            const CenterlineSearchHeuristicConfig& sh = config.search;
             const bool is_del_adj = std::ranges::contains(del_adj, gb.gate_idx);
             const double prio =
-                (is_del_adj ? 0.35 : 0.0) +
-                0.35 * (align_a + align_b) +
-                0.30 * (gb.color_score + gb.width_score) -
-                0.08 * dist_m;
+                (is_del_adj ? sh.transition_delaunay_bonus : 0.0) +
+                sh.transition_align_weight * (align_a + align_b) +
+                sh.transition_quality_weight * (gb.color_score + gb.width_score) -
+                sh.transition_distance_penalty_per_m * dist_m;
             local_cands.push_back(TransitionCandidate{
                 .target_og = b,
                 .priority = prio
@@ -753,7 +792,10 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
                 return lhs.priority > rhs.priority;
             }
         );
-        const size_t keep = std::min<size_t>(5, local_cands.size());
+        const size_t keep = std::min<size_t>(
+            std::max<size_t>(1, config.search.max_transitions_per_gate),
+            local_cands.size()
+        );
         transitions[a].reserve(keep);
         for (size_t k = 0; k < keep; ++k) {
             transitions[a].push_back(local_cands[k].target_og);
@@ -782,6 +824,8 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         }
     }
 
+    const CenterlineSearchHeuristicConfig& sh = config.search;
+    const double seed_max_dist_m = utils::siValue(sh.seed_max_start_distance);
     struct SeedRank {
         size_t og_idx{0};
         double rank_score{0.0};
@@ -792,14 +836,14 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         const OrientedGate& og = oriented_gates[i];
         const double dist_start = (og.midpoint_m - ref_start_pos).norm();
         const double dir_align = og.forward_normal.dot(ref_start_dir);
-        if (dist_start <= 12.0 && dir_align >= 0.1) {
+        if (dist_start <= seed_max_dist_m && dir_align >= sh.seed_min_dir_align) {
             seed_ranks.push_back(SeedRank{
                 .og_idx = i,
                 .rank_score =
-                    0.45 * og.color_score +
-                    0.35 * og.width_score +
-                    0.30 * dir_align -
-                    0.06 * dist_start
+                    sh.seed_color_weight * og.color_score +
+                    sh.seed_width_weight * og.width_score +
+                    sh.seed_align_weight * dir_align -
+                    sh.seed_distance_penalty_per_m * dist_start
             });
         }
     }
@@ -816,20 +860,12 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         return a.rank_score > b.rank_score;
     });
 
-    double reference_arc_m = std::max(20.0, static_cast<double>(gates.size()) * 1.8);
-    if (single_lap_poses.size() >= 2) {
-        double traj_arc_m = 0.0;
-        for (size_t i = 1; i < single_lap_poses.size(); ++i) {
-            const Eigen::Vector2d p0 = utils::siValue(single_lap_poses[i - 1].translation);
-            const Eigen::Vector2d p1 = utils::siValue(single_lap_poses[i].translation);
-            traj_arc_m += (p1 - p0).norm();
-        }
-        reference_arc_m = std::max(14.0, traj_arc_m);
-    }
+    const double reference_arc_m = 0.0;
 
-    const size_t active_beam_width = (single_lap_poses.size() >= 25)
-        ? std::min<size_t>(4, config.beam_width)
-        : config.beam_width;
+    const size_t active_beam_width =
+        (single_lap_poses.size() >= sh.reduced_beam_pose_threshold)
+            ? std::min<size_t>(sh.reduced_beam_width, config.beam_width)
+            : config.beam_width;
     const size_t num_seeds = std::min<size_t>(active_beam_width, seed_ranks.size());
     struct BeamState {
         std::vector<size_t> path{};
@@ -849,7 +885,7 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
         beam.push_back(std::move(st));
     }
 
-    const size_t max_steps = std::min<size_t>(gates.size(), 256);
+    const size_t max_steps = std::min<size_t>(gates.size(), sh.max_beam_depth);
     for (size_t step = 0; step < max_steps; ++step) {
         std::vector<BeamState> next_beam;
         next_beam.reserve(beam.size() * 4);
@@ -1008,8 +1044,11 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
                 config
             );
             traj_cand_arc_m = utils::siValue(traj_cand.arc_length);
-            traj_cand.score.geometry_score = std::min(1.0, traj_cand.score.geometry_score + 0.08);
-            traj_cand.score.total_score += 0.12;
+            traj_cand.score.geometry_score = std::min(
+                1.0,
+                traj_cand.score.geometry_score + config.scoring.trajectory_candidate_geom_bonus
+            );
+            traj_cand.score.total_score += config.scoring.trajectory_candidate_total_bonus;
             candidates.push_back(std::move(traj_cand));
         }
     }
@@ -1037,10 +1076,11 @@ std::vector<CenterlineCandidate> generate_centerline_candidates(
     }
 
     if (best_cand_arc_m > 1.0) {
+        const double min_rel_cov = std::clamp(config.scoring.min_relative_coverage_scale, 0.01, 1.0);
         for (CenterlineCandidate& cand : candidates) {
             const double rel_coverage = std::clamp(
                 utils::siValue(cand.arc_length) / best_cand_arc_m,
-                0.15,
+                min_rel_cov,
                 1.0
             );
             cand.score.total_score *= rel_coverage;
@@ -1157,7 +1197,10 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             }
         }
 
-        if (best_seg >= n_segs || best_dist_m > 5.2 || best_dist_m < 0.5) {
+        const VirtualBridgeConfig& vb = config.virtual_bridge;
+        if (best_seg >= n_segs ||
+            best_dist_m > utils::siValue(vb.max_cone_dist) ||
+            best_dist_m < utils::siValue(vb.min_cone_dist)) {
             continue;
         }
 
@@ -1167,8 +1210,13 @@ size_t insert_virtual_bridges_for_unmatched_cones(
         const double seg_len_m = (b - a).norm();
         // Only insert interior virtual bridges across genuine missing-cone gaps (not normal 2.2-3.5m gate spacing),
         // and offset inward using the locally interpolated gate width so bridges never introduce lateral steps.
-        const double min_gap_to_bridge_m = std::max(4.0, 1.15 * utils::siValue(nominal_width));
-        if (best_proj_t >= 0.12 && best_proj_t <= 0.88 && seg_len_m >= min_gap_to_bridge_m) {
+        const double min_gap_to_bridge_m = std::max(
+            utils::siValue(vb.min_gap_length_floor),
+            vb.min_gap_width_multiplier * utils::siValue(nominal_width)
+        );
+        if (best_proj_t >= vb.interior_proj_t_min &&
+            best_proj_t <= vb.interior_proj_t_max &&
+            seg_len_m >= min_gap_to_bridge_m) {
             const Eigen::Vector2d left_normal(-best_tangent.y(), best_tangent.x());
             const double signed_lat_m = (p_c - a).dot(left_normal);
             const bool is_left = (signed_lat_m >= 0.0);
@@ -1186,9 +1234,10 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             const Eigen::Vector2d inward_offset = is_left
                 ? (-local_half_w_m * left_normal)
                 : ( local_half_w_m * left_normal);
+            const double w_inward = vb.inward_offset_blend_weight;
             const Eigen::Vector2d virt_mid =
-                0.65 * (p_c + inward_offset) +
-                0.35 * (a + clamped_t * (b - a));
+                w_inward * (p_c + inward_offset) +
+                (1.0 - w_inward) * (a + clamped_t * (b - a));
 
             CenterlineWaypoint virt_wp{
                 .position = utils::pos2d(virt_mid),
@@ -1222,11 +1271,12 @@ size_t insert_virtual_bridges_for_unmatched_cones(
         const Eigen::Vector2d b = utils::siValue(waypoints[(k + 1) % n_wp].position);
         const double seg_len_m = (b - a).norm();
 
+        const double merge_spacing_m = utils::siValue(config.virtual_bridge.merge_spacing);
         std::vector<SegmentInsertion> merged;
         merged.reserve(ins.size());
         for (const SegmentInsertion& item : ins) {
             if (!merged.empty() &&
-                (item.proj_t - merged.back().proj_t) * seg_len_m < 1.8) {
+                (item.proj_t - merged.back().proj_t) * seg_len_m < merge_spacing_m) {
                 CenterlineWaypoint& prev_wp = merged.back().waypoint;
                 const Eigen::Vector2d avg_pos = 0.5 * (
                     utils::siValue(prev_wp.position) +
@@ -1256,6 +1306,9 @@ size_t insert_virtual_bridges_for_unmatched_cones(
 
     // 2. Forward extension ahead of waypoints.back() on partial tracks:
     if (!is_closed_loop && waypoints.size() >= 2) {
+        const VirtualBridgeConfig& vb = config.virtual_bridge;
+        const double min_track_w_m = utils::siValue(config.min_track_width);
+        const double max_track_w_m = utils::siValue(config.max_track_width);
         Eigen::Vector2d curr_end = utils::siValue(waypoints.back().position);
         Eigen::Vector2d prev_end = utils::siValue(waypoints[waypoints.size() - 2].position);
         Eigen::Vector2d curr_tan = (curr_end - prev_end).norm() > 1.0e-4
@@ -1266,7 +1319,8 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             const Eigen::Vector2d veh_t = utils::siValue(single_lap_poses.back().translation);
             const double veh_yaw = utils::siValue(single_lap_poses.back().yaw);
             const Eigen::Vector2d veh_dir(std::cos(veh_yaw), std::sin(veh_yaw));
-            if ((veh_t - curr_end).norm() <= 12.0 && curr_tan.dot(veh_dir) >= 0.25) {
+            if ((veh_t - curr_end).norm() <= utils::siValue(vb.tail_heading_blend_max_dist) &&
+                curr_tan.dot(veh_dir) >= vb.tail_heading_blend_min_cos) {
                 curr_tan = (0.5 * curr_tan + 0.5 * veh_dir).normalized();
             }
         }
@@ -1282,7 +1336,18 @@ size_t insert_virtual_bridges_for_unmatched_cones(
             }
         }
 
-        for (size_t step = 0; step < 6; ++step) {
+        const double fwd_min_s = utils::siValue(vb.fwd_min_station);
+        const double fwd_max_s = utils::siValue(vb.fwd_max_station);
+        const double fwd_max_d = utils::siValue(vb.fwd_max_dist);
+        const double fwd_min_lat = utils::siValue(vb.fwd_min_lateral);
+        const double fwd_max_lat = utils::siValue(vb.fwd_max_lateral);
+        const double rail_min_step = utils::siValue(vb.fwd_rail_min_step);
+        const double rail_max_step = utils::siValue(vb.fwd_rail_max_step);
+        const double virt_min_step = utils::siValue(vb.fwd_virt_min_step);
+        const double virt_max_step = utils::siValue(vb.fwd_virt_max_step);
+        const double pair_max_stagger = utils::siValue(vb.fwd_pair_max_stagger);
+
+        for (size_t step = 0; step < vb.max_forward_steps; ++step) {
             const BoundaryCone* best_left_cone = nullptr;
             Eigen::Vector2d best_left_virt = Eigen::Vector2d::Zero();
             Eigen::Vector2d best_left_tan = curr_tan;
@@ -1305,17 +1370,17 @@ size_t insert_virtual_bridges_for_unmatched_cones(
                 const Eigen::Vector2d rel_end = p_c - curr_end;
                 const double fwd_m = rel_end.dot(curr_tan);
                 const double dist_end_m = rel_end.norm();
-                if (fwd_m < 0.50 || fwd_m > 8.5 || dist_end_m > 9.0) {
+                if (fwd_m < fwd_min_s || fwd_m > fwd_max_s || dist_end_m > fwd_max_d) {
                     continue;
                 }
 
                 const Eigen::Vector2d curr_left_normal(-curr_tan.y(), curr_tan.x());
                 const double signed_lat_m = rel_end.dot(curr_left_normal);
                 const bool is_left = (cone.assigned_side == BoundarySide::Left);
-                if (is_left && (signed_lat_m < 0.25 || signed_lat_m > 5.0)) {
+                if (is_left && (signed_lat_m < fwd_min_lat || signed_lat_m > fwd_max_lat)) {
                     continue;
                 }
-                if (!is_left && (signed_lat_m > -0.25 || signed_lat_m < -5.0)) {
+                if (!is_left && (signed_lat_m > -fwd_min_lat || signed_lat_m < -fwd_max_lat)) {
                     continue;
                 }
 
@@ -1325,21 +1390,21 @@ size_t insert_virtual_bridges_for_unmatched_cones(
                 if (is_left && last_left_pos.has_value()) {
                     const Eigen::Vector2d d_rail = p_c - *last_left_pos;
                     rail_step_m = d_rail.norm();
-                    if (rail_step_m < 0.85 || rail_step_m > 8.0) {
+                    if (rail_step_m < rail_min_step || rail_step_m > rail_max_step) {
                         continue;
                     }
                     rail_tan = d_rail / rail_step_m;
-                    if (rail_tan.dot(curr_tan) < 0.78) {
+                    if (rail_tan.dot(curr_tan) < vb.fwd_rail_min_cos) {
                         continue;
                     }
                 } else if (!is_left && last_right_pos.has_value()) {
                     const Eigen::Vector2d d_rail = p_c - *last_right_pos;
                     rail_step_m = d_rail.norm();
-                    if (rail_step_m < 0.85 || rail_step_m > 8.0) {
+                    if (rail_step_m < rail_min_step || rail_step_m > rail_max_step) {
                         continue;
                     }
                     rail_tan = d_rail / rail_step_m;
-                    if (rail_tan.dot(curr_tan) < 0.78) {
+                    if (rail_tan.dot(curr_tan) < vb.fwd_rail_min_cos) {
                         continue;
                     }
                 }
@@ -1351,8 +1416,8 @@ size_t insert_virtual_bridges_for_unmatched_cones(
                 const Eigen::Vector2d virt_pos = p_c + inward_offset;
                 const Eigen::Vector2d step_vec = virt_pos - curr_end;
                 const double step_len = step_vec.norm();
-                if (step_len < 0.80 || step_len > 8.0 ||
-                    (step_vec / step_len).dot(curr_tan) < 0.82) {
+                if (step_len < virt_min_step || step_len > virt_max_step ||
+                    (step_vec / step_len).dot(curr_tan) < vb.fwd_virt_min_cos) {
                     continue;
                 }
 
@@ -1377,15 +1442,16 @@ size_t insert_virtual_bridges_for_unmatched_cones(
 
             // If both Left and Right cones exist at comparable forward station, pair them as a gate midpoint!
             if (best_left_cone != nullptr && best_right_cone != nullptr &&
-                std::abs(best_left_fwd - best_right_fwd) <= 2.8) {
+                std::abs(best_left_fwd - best_right_fwd) <= pair_max_stagger) {
                 const Eigen::Vector2d p_l = utils::siValue(best_left_cone->position);
                 const Eigen::Vector2d p_r = utils::siValue(best_right_cone->position);
                 const double gate_w = (p_l - p_r).norm();
-                if (gate_w >= 1.8 && gate_w <= 6.8) {
+                if (gate_w >= min_track_w_m && gate_w <= max_track_w_m) {
                     const Eigen::Vector2d mid_pos = 0.5 * (p_l + p_r);
                     const Eigen::Vector2d step_vec = mid_pos - curr_end;
                     const double step_len = step_vec.norm();
-                    if (step_len >= 0.80 && (step_vec / step_len).dot(curr_tan) >= 0.78) {
+                    if (step_len >= virt_min_step &&
+                        (step_vec / step_len).dot(curr_tan) >= vb.fwd_rail_min_cos) {
                         waypoints.push_back(CenterlineWaypoint{
                             .position = utils::pos2d(mid_pos),
                             .track_width = utils::length(gate_w),
@@ -1398,7 +1464,8 @@ size_t insert_virtual_bridges_for_unmatched_cones(
                         matched_ids.insert(best_left_cone->landmark_id);
                         matched_ids.insert(best_right_cone->landmark_id);
                         ++bridged_count;
-                        curr_tan = (0.4 * curr_tan + 0.6 * (step_vec / step_len)).normalized();
+                        const double w_old = vb.fwd_pair_tan_blend_old;
+                        curr_tan = (w_old * curr_tan + (1.0 - w_old) * (step_vec / step_len)).normalized();
                         curr_end = mid_pos;
                         last_left_pos = p_l;
                         last_right_pos = p_r;
@@ -1508,7 +1575,8 @@ std::vector<CenterlineWaypoint> smooth_and_downsample_waypoints(
                     (1.0 - alpha) * curr_pts[i] + 0.5 * alpha * (curr_pts[prev_i] + curr_pts[next_i]);
 
                 const double max_offset_m =
-                    0.38 * std::max(2.0, utils::siValue(filtered[i].track_width));
+                    config.search.smoothing_max_offset_width_fraction *
+                    std::max(2.0, utils::siValue(filtered[i].track_width));
                 const Eigen::Vector2d delta = candidate - orig_pts[i];
                 const double delta_norm = delta.norm();
                 if (delta_norm > max_offset_m) {
