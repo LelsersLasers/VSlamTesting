@@ -93,6 +93,17 @@ target_link_libraries(vslam_planning PUBLIC
     vslam_core
 )
 
+# 5. Unified top-level YAML system configuration loader.
+add_library(vslam_config STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/system_config.cpp"
+)
+target_include_directories(vslam_config PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_config PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_config PUBLIC
+    vslam_planning
+    yaml-cpp::yaml-cpp
+)
+
 add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/camera_overlay_panel.cpp"
@@ -108,7 +119,7 @@ add_executable(${PROJECT_NAME}
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(${PROJECT_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    vslam_planning
+    vslam_config
     imgui::imgui
     glfw
     OpenGL::GL
