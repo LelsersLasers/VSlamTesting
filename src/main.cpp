@@ -14,6 +14,7 @@
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include "config/system_config.hpp"
 #include "estimator/slam_backend.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "mapping/local_cone_mapper.hpp"
@@ -32,13 +33,45 @@
 
 // Entrypoint running perception, local mapping, temporal tracking, monocular odometry, and factor-graph SLAM.
 int main(int argc, char** argv) {
-    // Parse optional CLI overrides for video and camera YAML paths.
-    const std::string video_path =
-        (argc > 1) ? argv[1] : "input/chalmers_fsg24_trackdrive/video.mp4";
-    const std::string config_path =
-        (argc > 2) ? argv[2] : "input/chalmers_fsg24_trackdrive/camera_config.yaml";
+    // Parse optional CLI overrides:
+    //   vslam [video_path] [camera_config_path] [system_config_path]
+    //   or --config <system_config_path> anywhere on the command line.
+    std::string system_config_path = "vslam_config.yaml";
+    std::vector<std::string> positional_args;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--config" && i + 1 < argc) {
+            system_config_path = argv[++i];
+        } else {
+            positional_args.push_back(arg);
+        }
+    }
+    if (positional_args.size() > 2) {
+        system_config_path = positional_args[2];
+    }
 
-    // Parse camera configuration YAML once for ROI masking, camera projection, tracking, odometry, and SLAM.
+    // Load top-level system configuration YAML (strictly validated).
+    config::SystemConfig sys_cfg;
+    try {
+        sys_cfg = config::load_system_config(system_config_path, config::ConfigLoadMode::Strict);
+    } catch (const std::exception& ex) {
+        std::println(
+            stderr,
+            "Failed to load system configuration ({}): {}",
+            system_config_path,
+            ex.what()
+        );
+        return 1;
+    }
+
+    const std::string video_path = !positional_args.empty()
+        ? positional_args[0]
+        : sys_cfg.runtime.default_video_path;
+    const std::string config_path = (positional_args.size() > 1)
+        ? positional_args[1]
+        : sys_cfg.runtime.default_camera_config_path;
+
+    // Parse per-dataset camera configuration YAML once for ROI masking and camera projection.
     YAML::Node config_root;
     perception::RoiConfig roi_config;
     mapping::CameraCalibration camera_cal;
@@ -48,8 +81,8 @@ int main(int argc, char** argv) {
         roi_config = perception::load_roi_config(config_root);
         camera_cal = mapping::load_camera_calibration(config_root);
         detectors = {
-            std::make_unique<perception::YoloConeDetector>(),
-            std::make_unique<perception::ClassicConeDetector>(roi_config)
+            std::make_unique<perception::YoloConeDetector>(sys_cfg.yolo_detector),
+            std::make_unique<perception::ClassicConeDetector>(roi_config, sys_cfg.classic_detector)
         };
     } catch (const std::exception& ex) {
         std::println(stderr, "Startup initialization failed ({}): {}", config_path, ex.what());
@@ -57,12 +90,12 @@ int main(int argc, char** argv) {
     }
 
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::LocalConeMapper local_mapper(camera_cal);
-    tracking::ConeTracker cone_tracker(camera_cal);
-    odometry::MonocularOdometry monocular_odometry(camera_cal);
-    mapping::GlobalConeMap global_cone_map(camera_cal);
-    estimator::SlamBackend slam_backend;
-    planning::TrackReconstructor track_reconstructor;
+    const mapping::LocalConeMapper local_mapper(camera_cal, sys_cfg.local_mapper);
+    tracking::ConeTracker cone_tracker(camera_cal, sys_cfg.cone_tracker);
+    odometry::MonocularOdometry monocular_odometry(camera_cal, sys_cfg.odometry);
+    mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map);
+    estimator::SlamBackend slam_backend(sys_cfg.slam_backend);
+    planning::TrackReconstructor track_reconstructor(sys_cfg.track_reconstructor);
 
     std::vector<std::string> detector_names;
     detector_names.reserve(detectors.size());
@@ -80,21 +113,22 @@ int main(int argc, char** argv) {
     // Compute target frame period $T_{\text{frame}} = 1 / f_{\text{fps}}$ for real-time playback pacing.
     double fps = cap.get(cv::CAP_PROP_FPS);
     if (fps <= 0.0) {
-        fps = 24.0;
+        fps = sys_cfg.runtime.fallback_fps_hz;
     }
     const auto frame_period = std::chrono::duration<double>(1.0 / fps);
     const utils::Duration frame_dt = utils::duration(1.0 / fps);
 
     std::println(
-        "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS)",
+        "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS) | config: {}",
         video_path,
         cap.get(cv::CAP_PROP_FRAME_WIDTH),
         cap.get(cv::CAP_PROP_FRAME_HEIGHT),
-        fps
+        fps,
+        system_config_path
     );
 
     // Start the dedicated UI viewer thread.
-    ui::Viewer viewer(std::move(detector_names), camera_cal);
+    ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
 
     auto reset_pipeline = [&]() {
         cone_tracker.reset();
@@ -226,7 +260,8 @@ int main(int argc, char** argv) {
                 map_res,
                 slam_res,
                 monocular_odometry.trajectory(),
-                std::move(track_recon_res)
+                std::move(track_recon_res),
+                sys_cfg.ui.max_coasting_frames
             );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
@@ -234,7 +269,8 @@ int main(int argc, char** argv) {
                 masked_frame,
                 cones,
                 tracking_res,
-                local_mapper
+                local_mapper,
+                sys_cfg.ui.max_coasting_frames
             );
             cv::Mat original_bgr = frame.clone();
             const auto frame_end = std::chrono::steady_clock::now();

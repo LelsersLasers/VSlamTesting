@@ -257,3 +257,15 @@ add_test(
     COMMAND perspective_3d_test
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+add_executable(system_config_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/system_config_test.cpp"
+)
+target_include_directories(system_config_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(system_config_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(system_config_test PRIVATE vslam_config)
+add_test(
+    NAME system_config_test
+    COMMAND system_config_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
