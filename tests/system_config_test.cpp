@@ -188,6 +188,7 @@ slam_backend:
         config::load_system_config(override_yaml, config::ConfigLoadMode::AllowDefaults);
 
     expect_near(utils::siValue(cfg.local_mapper.cone_geometry.small_base_radius), 0.130, 1e-12, "cone radius -> local_mapper");
+    expect_near(utils::siValue(cfg.global_map.cone_geometry.small_base_radius), 0.130, 1e-12, "cone radius -> global_map");
     expect_near(utils::siValue(cfg.ui.cone_geometry.small_base_radius), 0.130, 1e-12, "cone radius -> ui");
 
     expect_true(cfg.global_map.reobservation_min_frame_gap == 120, "reobs gap -> global_map");

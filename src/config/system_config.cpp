@@ -237,6 +237,22 @@ void validate_system_config(const SystemConfig& cfg) {
     if (cfg.ui.window_width_px <= 0 || cfg.ui.window_height_px <= 0) {
         throw std::runtime_error("ui.window_width_px and window_height_px must be > 0.");
     }
+    const auto& ex = cfg.global_map.existence;
+    if (ex.hit_log_odds <= 0.0 || ex.miss_log_odds <= 0.0) {
+        throw std::runtime_error(
+            "global_mapping.existence.hit_log_odds and miss_log_odds must be > 0."
+        );
+    }
+    if (ex.min_log_odds >= ex.reject_log_odds ||
+        ex.reject_log_odds >= ex.confirm_log_odds ||
+        ex.reject_log_odds >= ex.prior_log_odds + ex.hit_log_odds ||
+        ex.confirm_log_odds > ex.far_only_max_log_odds ||
+        ex.far_only_max_log_odds > ex.max_log_odds ||
+        ex.prior_log_odds >= ex.max_log_odds) {
+        throw std::runtime_error(
+            "global_mapping.existence log-odds bounds are inconsistently ordered."
+        );
+    }
 }
 
 } // namespace
@@ -266,6 +282,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         });
     });
     cfg.local_mapper.cone_geometry = cfg.cone_geometry;
+    cfg.global_map.cone_geometry = cfg.cone_geometry;
     cfg.ui.cone_geometry = cfg.cone_geometry;
 
     // 3. Shared Cross-Subsystem Parameters
@@ -564,33 +581,77 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_scalar("min_track_hits_to_initialize", gm.min_track_hits_to_initialize);
         r.read_scalar("min_observations_to_confirm", gm.min_observations_to_confirm);
         r.read_area_m2("max_confirmation_variance_m2", gm.max_confirmation_variance);
-        r.read_scalar("max_tentative_in_fov_misses_frames", gm.max_tentative_in_fov_misses);
-        r.read_scalar("max_tentative_unseen_frames", gm.max_tentative_unseen_frames);
         r.read_length_m("max_initialization_range_m", gm.max_initialization_range);
         r.read_area_m2("max_initialization_variance_m2", gm.max_initialization_variance);
-        r.read_length_m("expected_visibility_min_x_m", gm.expected_visibility_min_x);
-        r.read_length_m("expected_visibility_max_range_m", gm.expected_visibility_max_range);
-        r.read_deg_angle("expected_visibility_fov_margin_deg", gm.expected_visibility_fov_margin);
-        r.read_scalar(
-            "max_observations_for_visibility_pruning",
-            gm.max_observations_for_visibility_pruning
-        );
-        r.read_length_m("close_verification_max_range_m", gm.close_verification_max_range);
-        r.read_length_m("far_only_landmark_min_range_m", gm.far_only_landmark_min_range);
-        r.read_scalar(
-            "max_unverified_close_fov_misses_frames",
-            gm.max_unverified_close_fov_misses
-        );
-        r.read_length_m("swept_chassis_min_x_m", gm.swept_chassis_min_x);
-        r.read_length_m("swept_chassis_max_x_m", gm.swept_chassis_max_x);
-        r.read_length_m("swept_chassis_half_width_m", gm.swept_chassis_half_width);
-        r.read_length_m(
-            "far_only_low_obs_pass_lat_limit_m",
-            gm.far_only_low_obs_pass_lat_limit
-        );
-        r.read_length_m("far_only_pass_lat_limit_m", gm.far_only_pass_lat_limit);
-        r.read_length_m("far_only_pass_x_threshold_m", gm.far_only_pass_x_threshold);
-        r.read_scalar("low_obs_prune_miss_ratio", gm.low_obs_prune_miss_ratio);
+        r.read_section("existence", [&](MapReader& ex_r) {
+            auto& ex = gm.existence;
+            ex_r.read_scalar("prior_log_odds", ex.prior_log_odds);
+            ex_r.read_scalar("hit_log_odds", ex.hit_log_odds);
+            ex_r.read_scalar("miss_log_odds", ex.miss_log_odds);
+            ex_r.read_scalar("max_log_odds", ex.max_log_odds);
+            ex_r.read_scalar("min_log_odds", ex.min_log_odds);
+            ex_r.read_scalar("far_only_max_log_odds", ex.far_only_max_log_odds);
+            ex_r.read_scalar("confirm_log_odds", ex.confirm_log_odds);
+            ex_r.read_scalar("reject_log_odds", ex.reject_log_odds);
+            ex_r.read_scalar(
+                "max_tentative_consecutive_misses",
+                ex.max_tentative_consecutive_misses
+            );
+            ex_r.read_scalar("max_tentative_unseen_frames", ex.max_tentative_unseen_frames);
+            ex_r.read_scalar(
+                "min_observations_to_certify_pass",
+                ex.min_observations_to_certify_pass
+            );
+            ex_r.read_scalar(
+                "min_inter_pass_matches_for_pruning",
+                ex.min_inter_pass_matches_for_pruning
+            );
+            ex_r.read_length_m("min_visibility_x_m", ex.min_visibility_x);
+            ex_r.read_length_m(
+                "tentative_max_visibility_range_m",
+                ex.tentative_max_visibility_range
+            );
+            ex_r.read_length_m(
+                "confirmed_verification_min_range_m",
+                ex.confirmed_verification_min_range
+            );
+            ex_r.read_length_m(
+                "confirmed_verification_max_range_m",
+                ex.confirmed_verification_max_range
+            );
+            ex_r.read_deg_angle("visibility_fov_margin_deg", ex.visibility_fov_margin);
+            ex_r.read_scalar("roi_border_margin_px", ex.roi_border_margin_px);
+            ex_r.read_length_m("occlusion_min_depth_gap_m", ex.occlusion_min_depth_gap);
+            ex_r.read_scalar(
+                "occlusion_width_padding_ratio",
+                ex.occlusion_width_padding_ratio
+            );
+            ex_r.read_scalar(
+                "occlusion_height_padding_ratio",
+                ex.occlusion_height_padding_ratio
+            );
+            ex_r.read_scalar("occlusion_min_padding_px", ex.occlusion_min_padding_px);
+            ex_r.read_length_m("chassis_footprint_min_x_m", ex.chassis_footprint_min_x);
+            ex_r.read_length_m("chassis_footprint_max_x_m", ex.chassis_footprint_max_x);
+            ex_r.read_length_m(
+                "chassis_footprint_half_width_m",
+                ex.chassis_footprint_half_width
+            );
+            ex_r.read_length_m("far_only_min_range_m", ex.far_only_min_range);
+            ex_r.read_scalar(
+                "far_only_well_supported_min_obs",
+                ex.far_only_well_supported_min_obs
+            );
+            ex_r.read_length_m(
+                "far_only_wide_pass_lat_limit_m",
+                ex.far_only_wide_pass_lat_limit
+            );
+            ex_r.read_length_m(
+                "far_only_tight_pass_lat_limit_m",
+                ex.far_only_tight_pass_lat_limit
+            );
+            ex_r.read_length_m("far_only_pass_x_threshold_m", ex.far_only_pass_x_threshold);
+        });
         r.read_scalar("cross_ray_variance_fraction", gm.cross_ray_variance_fraction);
         r.read_length_m("cone_base_sigma_floor_m", gm.cone_base_sigma_floor);
         r.read_length_m("max_local_pose_trans_sigma_m", gm.max_local_pose_trans_sigma);

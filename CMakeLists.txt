@@ -58,6 +58,7 @@ add_library(vslam_core STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/global_cone_map.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_existence.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/local_cone_mapper.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/monocular_odometry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_registration.cpp"

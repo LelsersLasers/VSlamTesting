@@ -418,33 +418,57 @@ global_mapping:
   track_continuity_cost_bonus: 0.55
   huber_mahalanobis_threshold_sigma: 1.5
   tentative_landmark_cost_bias: 0.15
-  # Landmark creation, confirmation, and tentative expiry thresholds.
-  # Units: hits/obs, m^2, frames, m. Impact: Balances fast map building vs ghost-cone rejection.
+  # Landmark creation and confirmation thresholds.
+  # Units: hits/obs, m^2, m. Impact: Balances fast map building vs ghost-cone rejection.
   min_track_hits_to_initialize: 2
   min_observations_to_confirm: 3
   max_confirmation_variance_m2: 0.45
-  max_tentative_in_fov_misses_frames: 3
-  max_tentative_unseen_frames: 24
   max_initialization_range_m: 18.0
   max_initialization_variance_m2: 3.5
-  # Expected-visibility FOV parameters for negative-visibility miss counting.
-  # Units: meters (m) and degrees (deg). Impact: Negative margin shrinks FOV inward to avoid edge false misses.
-  expected_visibility_min_x_m: 1.5
-  expected_visibility_max_range_m: 14.0
-  expected_visibility_fov_margin_deg: -4.0
-  # Negative-visibility & swept-chassis pruning of low-obs / far-only ghost landmarks.
-  # Units: obs, m, frames, ratio. Impact: Prunes far-field ghosts that fail to reappear up close.
-  max_observations_for_visibility_pruning: 4
-  close_verification_max_range_m: 8.5
-  far_only_landmark_min_range_m: 9.5
-  max_unverified_close_fov_misses_frames: 5
-  swept_chassis_min_x_m: -0.5
-  swept_chassis_max_x_m: 6.5
-  swept_chassis_half_width_m: 1.25
-  far_only_low_obs_pass_lat_limit_m: 12.0
-  far_only_pass_lat_limit_m: 6.5
-  far_only_pass_x_threshold_m: 1.0
-  low_obs_prune_miss_ratio: 3
+  # Clamped Bayesian existence log-odds and 3D projective negative-observability parameters.
+  existence:
+    # Prior, hit/miss log-likelihood increments, saturation bounds, and rejection threshold.
+    # Units: log-odds (nats). Impact: Controls confirmation confidence, 10-lap survival, and stray-cone pruning speed.
+    prior_log_odds: -1.20
+    hit_log_odds: 1.60
+    miss_log_odds: 0.75
+    max_log_odds: 6.00
+    min_log_odds: -3.00
+    far_only_max_log_odds: 2.25
+    confirm_log_odds: 0.0
+    reject_log_odds: -1.50
+    # Tentative miss/expiry limits, per-visit corroboration, and active inter-pass match gate.
+    # Units: frames / observations / correspondences. Impact: Prevents drift or coasting frames from eroding map cones.
+    max_tentative_consecutive_misses: 3
+    max_tentative_unseen_frames: 24
+    min_observations_to_certify_pass: 5
+    min_inter_pass_matches_for_pruning: 2
+    # Camera frustum, close-range verification window, and unmasked ROI margin.
+    # Units: meters (m), degrees (deg), pixels (px). Impact: Restricts negative evidence to high-recall unmasked view.
+    min_visibility_x_m: 1.5
+    tentative_max_visibility_range_m: 14.0
+    confirmed_verification_min_range_m: 3.5
+    confirmed_verification_max_range_m: 8.5
+    visibility_fov_margin_deg: -4.0
+    roi_border_margin_px: 6
+    # 3D cone-on-cone pixel occlusion & NMS shadow margins.
+    # Units: meters (m), dimensionless ratios, pixels (px). Impact: Protects cones occluded behind closer cones.
+    occlusion_min_depth_gap_m: 0.40
+    occlusion_width_padding_ratio: 0.30
+    occlusion_height_padding_ratio: 0.20
+    occlusion_min_padding_px: 3.0
+    # Physical ego-chassis footprint where no standing cone can physically exist without collision.
+    # Units: meters (m). Impact: Sweeps phantom cones lying directly under the car's trajectory.
+    chassis_footprint_min_x_m: -0.50
+    chassis_footprint_max_x_m: 6.50
+    chassis_footprint_half_width_m: 1.25
+    # Pass-by hygiene for depth-unverified far-only hypotheses never corroborated within far_only_min_range_m.
+    # Units: meters (m), observations. Impact: Prunes peripheral far-field ghosts once passed abeam.
+    far_only_min_range_m: 9.5
+    far_only_well_supported_min_obs: 5
+    far_only_wide_pass_lat_limit_m: 12.0
+    far_only_tight_pass_lat_limit_m: 6.5
+    far_only_pass_x_threshold_m: 1.0
   # Covariance conditioning and per-frame drift propagation.
   # Units: dimless, m, deg, frames. Impact: Prevents narrow-baseline ray-triangulation overshoot.
   cross_ray_variance_fraction: 0.045

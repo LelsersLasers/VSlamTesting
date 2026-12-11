@@ -12,9 +12,11 @@
 
 #include "geometry/frames.hpp"
 #include "loop_closure/loop_closer.hpp"
+#include "mapping/landmark_existence.hpp"
 #include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
+#include "perception/roi_mask.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -61,28 +63,11 @@ struct GlobalMapConfig {
     uint32_t min_track_hits_to_initialize{2};
     uint32_t min_observations_to_confirm{3};
     utils::Area max_confirmation_variance{utils::area(0.45)};
-    uint32_t max_tentative_in_fov_misses{3};
-    uint64_t max_tentative_unseen_frames{24};
-
     utils::Length max_initialization_range{utils::length(18.0)};
     utils::Area max_initialization_variance{utils::area(3.5)};
 
-    utils::Length expected_visibility_min_x{utils::length(1.5)};
-    utils::Length expected_visibility_max_range{utils::length(14.0)};
-    utils::Angle expected_visibility_fov_margin{utils::degAngle(-4.0)};
-
-    // Negative-visibility verification for low-observation or far-only Confirmed landmarks.
-    uint32_t max_observations_for_visibility_pruning{4};
-    utils::Length close_verification_max_range{utils::length(8.5)};
-    utils::Length far_only_landmark_min_range{utils::length(9.5)};
-    uint32_t max_unverified_close_fov_misses{5};
-    utils::Length swept_chassis_min_x{utils::length(-0.5)};
-    utils::Length swept_chassis_max_x{utils::length(6.5)};
-    utils::Length swept_chassis_half_width{utils::length(1.25)};
-    utils::Length far_only_low_obs_pass_lat_limit{utils::length(12.0)};
-    utils::Length far_only_pass_lat_limit{utils::length(6.5)};
-    utils::Length far_only_pass_x_threshold{utils::length(1.0)};
-    uint32_t low_obs_prune_miss_ratio{3};
+    perception::ConeGeometryConfig cone_geometry{};
+    LandmarkExistenceConfig existence{};
 
     // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
     // narrow-baseline ray-triangulation overshoot and overconfident covariance collapse.
@@ -149,12 +134,21 @@ struct GlobalLandmark {
     uint64_t created_frame{0};
     uint64_t last_observed_frame{0};
 
+    double existence_log_odds{0.0};
+    utils::Length min_observed_range{utils::length(std::numeric_limits<double>::infinity())};
     uint32_t observation_count{0};
-    uint32_t expected_in_fov_misses{0};
+    uint32_t current_pass_observations{0};
+    uint32_t current_pass_close_observations{0};
+    uint32_t consecutive_misses{0};
 
     // Returns true when the landmark is active for data association and optimization (Tentative or Confirmed).
     [[nodiscard]] constexpr bool is_active() const noexcept {
         return this->status != LandmarkStatus::Rejected;
+    }
+
+    // Returns the Bayesian existence probability $P(E = 1) = \frac{1}{1 + e^{-L}} \in (0, 1)$.
+    [[nodiscard]] double existence_probability() const noexcept {
+        return 1.0 / (1.0 + std::exp(-this->existence_log_odds));
     }
 
     // Returns the final frame index of Pass 1 (before the first frame gap >= reobservation_min_frame_gap).
@@ -227,6 +221,7 @@ struct GlobalMapDiagnostics {
     size_t ambiguous_count{0};
     size_t newly_confirmed_count{0};
     size_t newly_rejected_count{0};
+    size_t pruned_confirmed_count{0};
     size_t deduplicated_count{0};
 };
 
@@ -280,7 +275,8 @@ class GlobalConeMap {
 public:
     explicit GlobalConeMap(
         const CameraCalibration& calibration,
-        const GlobalMapConfig& config = {}
+        const GlobalMapConfig& config = {},
+        std::optional<perception::RoiMask> roi_mask = std::nullopt
     );
 
     // Associates active current-frame cone observations with persistent landmarks, fuses repeated
@@ -312,6 +308,7 @@ public:
 private:
     CameraCalibration calibration;
     GlobalMapConfig config;
+    std::optional<perception::RoiMask> roi_mask_{};
     std::vector<GlobalLandmark> stored_landmarks{};
     uint64_t next_landmark_id{1};
     loop_closure::LoopCloser loop_closer_;

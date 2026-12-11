@@ -216,7 +216,7 @@ struct LandmarkAssociationMatrices {
     if (is_same_recent_track) {
         return true;
     }
-    if (current_frame <= lm.last_observed_frame + config.max_tentative_unseen_frames) {
+    if (current_frame <= lm.last_observed_frame + config.existence.max_tentative_unseen_frames) {
         return true;
     }
     if (!allow_inter_pass_reobs) {
@@ -712,10 +712,14 @@ void fuse_observation_into_landmark(
     const GlobalMapConfig& config,
     GlobalMapDiagnostics& diag
 ) {
+    const utils::Length local_obs_range = utils::norm(obs_rec.local_observation.position);
     const bool is_reobservation_pass =
         (obs_rec.frame_index >= landmark.created_frame + config.reobservation_min_frame_gap);
     const double local_var_trace_m2 =
         utils::siValue(obs_rec.local_observation.covariance).trace();
+    const bool is_new_visit =
+        (obs_rec.frame_index >=
+         landmark.last_observed_frame + config.reobservation_min_frame_gap);
     if (is_reobservation_pass &&
         local_var_trace_m2 > utils::siValue(config.max_reobservation_fusion_variance)) {
         if (mahalanobis_dist <= config.reobservation_continuity_mahalanobis_gate) {
@@ -723,7 +727,7 @@ void fuse_observation_into_landmark(
             landmark.last_observed_pose_id = obs_rec.pose_id;
             landmark.last_observed_frame = obs_rec.frame_index;
         }
-        landmark.expected_in_fov_misses = 0;
+        record_landmark_existence_hit(landmark, local_obs_range, is_new_visit, config);
         return;
     }
 
@@ -785,11 +789,9 @@ void fuse_observation_into_landmark(
     landmark.last_observed_pose_id = obs_rec.pose_id;
     landmark.last_observed_frame = obs_rec.frame_index;
     ++landmark.observation_count;
-    landmark.expected_in_fov_misses = 0;
+    record_landmark_existence_hit(landmark, local_obs_range, is_new_visit, config);
 
-    if (landmark.status == LandmarkStatus::Tentative &&
-        landmark.observation_count >= config.min_observations_to_confirm &&
-        marginal_cov_m2.trace() <= utils::siValue(config.max_confirmation_variance)) {
+    if (meets_landmark_confirmation_criteria(landmark, marginal_cov_m2.trace(), config)) {
         landmark.status = LandmarkStatus::Confirmed;
         ++diag.newly_confirmed_count;
     }
@@ -822,15 +824,13 @@ void fuse_observation_into_landmark(
         color_weight
     );
 
-    const LandmarkStatus initial_status =
-        (config.min_observations_to_confirm <= 1 &&
-         marginal_cov_m2.trace() <= utils::siValue(config.max_confirmation_variance))
-            ? LandmarkStatus::Confirmed
-            : LandmarkStatus::Tentative;
+    const utils::Length local_obs_range = utils::norm(obs_rec.local_observation.position);
+    const double initial_log_odds =
+        initial_landmark_existence_log_odds(local_obs_range, config);
 
-    return GlobalLandmark{
+    GlobalLandmark lm{
         .id = id,
-        .status = initial_status,
+        .status = LandmarkStatus::Tentative,
         .position = obs_rec.world_position,
         .marginal_covariance = utils::cov2d(marginal_cov_m2),
         .latest_observation_covariance = obs_rec.world_observation_covariance,
@@ -843,117 +843,18 @@ void fuse_observation_into_landmark(
         .last_observed_pose_id = obs_rec.pose_id,
         .created_frame = obs_rec.frame_index,
         .last_observed_frame = obs_rec.frame_index,
+        .existence_log_odds = initial_log_odds,
+        .min_observed_range = local_obs_range,
         .observation_count = 1,
-        .expected_in_fov_misses = 0
+        .current_pass_observations = 1,
+        .current_pass_close_observations =
+            (local_obs_range <= config.existence.far_only_min_range) ? uint32_t{1} : uint32_t{0},
+        .consecutive_misses = 0
     };
-}
-
-// Marks unconfirmed Tentative landmarks and unverified low-observation / far-field-only Confirmed
-// landmarks that fail close-range negative-visibility verification as Rejected.
-void prune_unverified_landmarks(
-    std::vector<GlobalLandmark>& landmarks,
-    const geometry::Pose2d& world_from_vehicle,
-    uint64_t current_frame,
-    const CameraCalibration& calibration,
-    const GlobalMapConfig& config,
-    GlobalMapDiagnostics& diag
-) noexcept {
-    const double close_verify_range_m = utils::siValue(config.close_verification_max_range);
-    const double far_only_min_range_m = utils::siValue(config.far_only_landmark_min_range);
-    const double chassis_min_x_m = utils::siValue(config.swept_chassis_min_x);
-    const double chassis_max_x_m = utils::siValue(config.swept_chassis_max_x);
-    const double chassis_half_w_m = utils::siValue(config.swept_chassis_half_width);
-
-    auto reject_landmark = [&](GlobalLandmark& lm) noexcept {
-        lm.status = LandmarkStatus::Rejected;
-        lm.latest_track_id = std::nullopt;
-        lm.observation_history.clear();
-        ++diag.newly_rejected_count;
-    };
-
-    for (GlobalLandmark& lm : landmarks) {
-        if (!lm.is_active() || lm.last_observed_frame == current_frame) {
-            continue;
-        }
-
-        const utils::Position2d pos_veh =
-            world_from_vehicle.inverse_transform_point(lm.position);
-        const utils::Length range_m = utils::norm(pos_veh);
-        const bool expected_in_fov =
-            range_m <= config.expected_visibility_max_range &&
-            is_within_camera_fov(
-                pos_veh,
-                calibration,
-                config.expected_visibility_min_x,
-                config.expected_visibility_fov_margin
-            );
-
-        if (lm.status == LandmarkStatus::Tentative) {
-            if (expected_in_fov) {
-                ++lm.expected_in_fov_misses;
-            }
-
-            const uint64_t unseen_frames = current_frame - lm.last_observed_frame;
-            if (lm.expected_in_fov_misses >= config.max_tentative_in_fov_misses ||
-                unseen_frames > config.max_tentative_unseen_frames) {
-                reject_landmark(lm);
-            }
-            continue;
-        }
-
-        // Within the same pass / local drift frame (before open-loop drift can invalidate
-        // negative-visibility checks on a future lap), verify:
-        //  1. Low-observation Confirmed landmarks (<= max_observations_for_visibility_pruning), and
-        //  2. Far-field-only Confirmed landmarks (min_obs_r > far_only_landmark_min_range).
-        if (config.min_observations_to_confirm > 1 &&
-            current_frame < lm.created_frame + config.reobservation_min_frame_gap &&
-            !lm.observation_history.empty()) {
-            const bool is_low_obs =
-                lm.observation_count <= config.max_observations_for_visibility_pruning;
-            double min_obs_r = std::numeric_limits<double>::infinity();
-            for (const LandmarkObservationRecord& rec : lm.observation_history) {
-                const double r = utils::siValue(utils::norm(rec.local_observation.position));
-                min_obs_r = std::min(min_obs_r, r);
-            }
-            const bool is_far_only = (min_obs_r > far_only_min_range_m);
-
-            if (is_low_obs || is_far_only) {
-                const double xv = utils::siValue(utils::x(pos_veh));
-                const double yv = utils::siValue(utils::y(pos_veh));
-                const bool in_close_fov =
-                    expected_in_fov && (utils::siValue(range_m) <= close_verify_range_m);
-                const bool in_swept_chassis_corridor =
-                    (xv >= chassis_min_x_m && xv <= chassis_max_x_m &&
-                     std::abs(yv) <= chassis_half_w_m);
-                const double pass_lat_limit_m = is_low_obs
-                    ? utils::siValue(config.far_only_low_obs_pass_lat_limit)
-                    : utils::siValue(config.far_only_pass_lat_limit);
-                const double pass_x_thresh_m =
-                    utils::siValue(config.far_only_pass_x_threshold);
-                const bool passed_without_close_verification =
-                    is_far_only &&
-                    (xv < pass_x_thresh_m && std::abs(yv) <= pass_lat_limit_m) &&
-                    (current_frame > lm.last_observed_frame + config.max_tentative_unseen_frames);
-                if (passed_without_close_verification) {
-                    reject_landmark(lm);
-                } else if (in_close_fov || in_swept_chassis_corridor) {
-                    ++lm.expected_in_fov_misses;
-                    // Far-only landmarks are rejected quickly on close-FOV miss; closer low-obs
-                    // Confirmed landmarks require an evidence ratio of >= low_obs_prune_miss_ratio misses vs observations
-                    // so brief 5-frame occlusions in tight corners never prune real cones.
-                    const uint32_t miss_limit = is_far_only
-                        ? config.max_unverified_close_fov_misses
-                        : std::max(
-                              config.max_unverified_close_fov_misses,
-                              config.low_obs_prune_miss_ratio * lm.observation_count
-                          );
-                    if (lm.expected_in_fov_misses >= miss_limit) {
-                        reject_landmark(lm);
-                    }
-                }
-            }
-        }
+    if (meets_landmark_confirmation_criteria(lm, marginal_cov_m2.trace(), config)) {
+        lm.status = LandmarkStatus::Confirmed;
     }
+    return lm;
 }
 
 // Safely merges a redundant disjoint-frame duplicate landmark into a primary landmark and marks the duplicate Rejected.
@@ -1024,6 +925,7 @@ void merge_duplicate_into_primary(
 
     primary.observation_count =
         static_cast<uint32_t>(primary.observation_history.size());
+    merge_landmark_existence_evidence(primary, duplicate, config);
     if (duplicate.created_frame < primary.created_frame) {
         primary.created_frame = duplicate.created_frame;
         primary.created_pose_id = duplicate.created_pose_id;
@@ -1037,19 +939,14 @@ void merge_duplicate_into_primary(
 
     const double current_var_trace_m2 =
         utils::siValue(primary.marginal_covariance).trace();
-    if (primary.status == LandmarkStatus::Tentative &&
-        primary.observation_count >= config.min_observations_to_confirm &&
-        current_var_trace_m2 <= utils::siValue(config.max_confirmation_variance)) {
+    if (meets_landmark_confirmation_criteria(primary, current_var_trace_m2, config)) {
         primary.status = LandmarkStatus::Confirmed;
         if (was_tentative) {
             ++diag.newly_confirmed_count;
         }
     }
 
-    duplicate.status = LandmarkStatus::Rejected;
-    duplicate.latest_track_id = std::nullopt;
-    duplicate.observation_history.clear();
-    ++diag.newly_rejected_count;
+    mark_landmark_rejected(duplicate, diag, false);
     ++diag.deduplicated_count;
 }
 
@@ -1107,7 +1004,8 @@ void deduplicate_converged_landmarks(
                 std::min(landmarks[i].last_observed_frame, landmarks[j].last_observed_frame);
             const uint64_t later_start =
                 std::max(landmarks[i].created_frame, landmarks[j].created_frame);
-            if (overlap_frames == 0 && later_start > earlier_end + config.max_tentative_unseen_frames) {
+            if (overlap_frames == 0 &&
+                later_start > earlier_end + config.existence.max_tentative_unseen_frames) {
                 if (!has_inter_pass_span || !allow_inter_pass_reobs) {
                     continue;
                 }
@@ -1266,10 +1164,7 @@ void resolve_inter_pass_track_handoff_duplicates(
             if (verified_by_loop_closure && lap_already_completed) {
                 // During post-lap relocalization after drift, discard the drifted duplicate
                 // without folding drifted pre-relocalization poses into the converged landmark.
-                other_lm.status = LandmarkStatus::Rejected;
-                other_lm.latest_track_id = std::nullopt;
-                other_lm.observation_history.clear();
-                ++diag.newly_rejected_count;
+                mark_landmark_rejected(other_lm, diag, false);
                 ++diag.deduplicated_count;
             } else {
                 merge_duplicate_into_primary(lm, other_lm, config, diag);
@@ -1303,10 +1198,7 @@ void resolve_inter_pass_track_handoff_duplicates(
             ) &&
             utils::distance(lm.position, other_lm.position) <=
                 config.min_distinct_cone_separation) {
-            other_lm.status = LandmarkStatus::Rejected;
-            other_lm.latest_track_id = std::nullopt;
-            other_lm.observation_history.clear();
-            ++diag.newly_rejected_count;
+            mark_landmark_rejected(other_lm, diag, false);
             ++diag.deduplicated_count;
         }
     }
@@ -1594,10 +1486,12 @@ LandmarkObservationRecord project_observation_to_world(
 
 GlobalConeMap::GlobalConeMap(
     const CameraCalibration& calibration,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    std::optional<perception::RoiMask> roi_mask
 )
     : calibration(calibration),
       config(config),
+      roi_mask_(std::move(roi_mask)),
       loop_closer_(sync_loop_closure_config(config)) {}
 
 void GlobalConeMap::reset() noexcept {
@@ -1676,10 +1570,11 @@ void GlobalConeMap::sync_optimized_landmarks(
             }
         }
 
-        if (lm.status == LandmarkStatus::Tentative &&
-            lm.observation_count >= this->config.min_observations_to_confirm &&
-            std::min(local_cov_trace_m2, opt_cov_m2.trace()) <=
-                utils::siValue(this->config.max_confirmation_variance)) {
+        if (meets_landmark_confirmation_criteria(
+                lm,
+                std::min(local_cov_trace_m2, opt_cov_m2.trace()),
+                this->config
+            )) {
             lm.status = LandmarkStatus::Confirmed;
         }
     }
@@ -1820,17 +1715,39 @@ GlobalMapResult GlobalConeMap::update(
         loop_res
     );
 
-    // 5. Reject unconfirmed Tentative landmarks that are repeatedly missed inside the active camera FOV,
-    // and safely deduplicate disjoint-frame landmarks that have converged onto the same physical cone.
+    // 5. Evaluate 3D projective negative observability and clamped Bayesian existence decay first
+    // (so expired/refuted tentative phantoms are rejected before deduplication can fold their noisy
+    // estimates into real landmarks), then deduplicate converged disjoint-frame fragments.
     if (can_initialize_new_landmarks) {
-        prune_unverified_landmarks(
+        std::vector<uint8_t> exempt_mask(this->stored_landmarks.size(), uint8_t{0});
+        for (size_t r = 0; r < matrices.active_landmark_indices.size(); ++r) {
+            if (classification.row_matched_col[r].has_value() ||
+                classification.row_ambiguous_maha[r].has_value()) {
+                exempt_mask[matrices.active_landmark_indices[r]] = uint8_t{1};
+            }
+        }
+
+        std::vector<LocalConeObservation> detected_local_cones;
+        detected_local_cones.reserve(frame_obs.size());
+        for (const ProjectedFrameObservation& obs : frame_obs) {
+            detected_local_cones.push_back(obs.record.local_observation);
+        }
+
+        update_negative_landmark_existence(
             this->stored_landmarks,
-            loop_res.aligned_odometry.current_pose,
-            current_frame,
-            this->calibration,
+            LandmarkExistenceFrameContext{
+                .current_frame = current_frame,
+                .aligned_odometry = loop_res.aligned_odometry,
+                .loop_closure = loop_res,
+                .calibration = this->calibration,
+                .roi_mask = this->roi_mask_.has_value() ? &(*this->roi_mask_) : nullptr,
+                .detected_local_cones = detected_local_cones,
+                .exempt_landmark_mask = exempt_mask
+            },
             this->config,
             diag
         );
+
         deduplicate_converged_landmarks(
             this->stored_landmarks,
             current_frame,

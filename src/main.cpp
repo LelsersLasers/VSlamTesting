@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
     const mapping::LocalConeMapper local_mapper(camera_cal, sys_cfg.local_mapper);
     tracking::ConeTracker cone_tracker(camera_cal, sys_cfg.cone_tracker);
     odometry::MonocularOdometry monocular_odometry(camera_cal, sys_cfg.odometry);
-    mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map);
+    mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map, roi_mask);
     estimator::SlamBackend slam_backend(sys_cfg.slam_backend);
     planning::TrackReconstructor track_reconstructor(sys_cfg.track_reconstructor);
 
