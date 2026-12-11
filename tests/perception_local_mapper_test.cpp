@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <print>
 #include <vector>
 
@@ -61,6 +62,22 @@ bool test_roi_mask_invariants() {
     ok &= check(masked.at<cv::Vec3b>(10, 100) == cv::Vec3b(0, 0, 0), "RoiMask zeros sky");
     ok &= check(masked.at<cv::Vec3b>(85, 100) == cv::Vec3b(0, 0, 0), "RoiMask zeros ego polygon");
     ok &= check(masked.at<cv::Vec3b>(50, 50) == cv::Vec3b(255, 255, 255), "RoiMask preserves active ROI");
+
+    // Direct pixel observability query must honor horizon, ego polygon, image borders, NaN, and border margin.
+    ok &= check(mask.width() == 200 && mask.height() == 100 && !mask.empty(), "RoiMask dimensions");
+    ok &= check(perception::RoiMask{}.empty(), "Default RoiMask is empty");
+    ok &= check(!perception::RoiMask{}.is_pixel_unmasked(50.0, 50.0), "Empty RoiMask rejects queries");
+    ok &= check(mask.is_pixel_unmasked(50.0, 50.0, 4), "Active interior pixel is unmasked");
+    ok &= check(!mask.is_pixel_unmasked(100.0, 10.0, 0), "Sky pixel above horizon is masked");
+    ok &= check(!mask.is_pixel_unmasked(100.0, 85.0, 0), "Ego polygon pixel is masked");
+    ok &= check(!mask.is_pixel_unmasked(100.0, 32.0, 4), "Pixel within margin of horizon is rejected");
+    ok &= check(!mask.is_pixel_unmasked(100.0, 67.0, 4), "Pixel within margin of ego polygon is rejected");
+    ok &= check(!mask.is_pixel_unmasked(2.0, 50.0, 4), "Pixel within margin of image border is rejected");
+    ok &= check(!mask.is_pixel_unmasked(-1.0, 50.0, 0), "Out-of-bounds negative pixel is rejected");
+    ok &= check(
+        !mask.is_pixel_unmasked(std::numeric_limits<double>::quiet_NaN(), 50.0, 0),
+        "NaN pixel coordinate is rejected"
+    );
 
     return ok;
 }

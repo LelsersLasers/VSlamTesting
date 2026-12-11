@@ -26,14 +26,35 @@ struct RoiConfig {
 // Precomputed binary mask zeroing the skybox ($v < v_{\text{horizon}}$) and ego-vehicle polygon.
 class RoiMask {
 public:
+    RoiMask() = default;
     explicit RoiMask(const RoiConfig& config);
 
     // Applies the binary ROI mask to frame, resizing the mask if frame dimensions differ.
     [[nodiscard]] cv::Mat apply(const cv::Mat& frame) const;
     [[nodiscard]] const cv::Mat& mask() const noexcept;
 
+    [[nodiscard]] bool empty() const noexcept {
+        return this->binary_mask.empty();
+    }
+
+    [[nodiscard]] int32_t width() const noexcept {
+        return this->binary_mask.cols;
+    }
+
+    [[nodiscard]] int32_t height() const noexcept {
+        return this->binary_mask.rows;
+    }
+
+    // Returns true when pixel $(u, v)$ and its $\pm\text{border\_margin\_px}$ cardinal neighborhood
+    // lie strictly inside the configured image bounds and inside the active (unmasked) ROI.
+    [[nodiscard]] bool is_pixel_unmasked(
+        double u_px,
+        double v_px,
+        int32_t border_margin_px = 0
+    ) const noexcept;
+
 private:
-    cv::Mat binary_mask;
+    cv::Mat binary_mask{};
 };
 
 } // namespace perception

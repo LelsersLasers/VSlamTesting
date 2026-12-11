@@ -1,6 +1,7 @@
 #include "perception/roi_mask.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include <opencv2/imgproc.hpp>
@@ -9,6 +10,9 @@ namespace perception {
 
 // Builds an 8-bit single-channel mask where $M(u, v) = 0$ in the skybox and ego polygon.
 static cv::Mat build_binary_mask(const RoiConfig& config) {
+    if (config.width <= 0 || config.height <= 0) {
+        return {};
+    }
     cv::Mat mask(
         config.height,
         config.width,
@@ -85,6 +89,50 @@ cv::Mat RoiMask::apply(const cv::Mat& frame) const {
 
 const cv::Mat& RoiMask::mask() const noexcept {
     return this->binary_mask;
+}
+
+bool RoiMask::is_pixel_unmasked(
+    double u_px,
+    double v_px,
+    int32_t border_margin_px
+) const noexcept {
+    if (this->binary_mask.empty() || !std::isfinite(u_px) || !std::isfinite(v_px)) {
+        return false;
+    }
+
+    const int32_t margin = std::max<int32_t>(0, border_margin_px);
+    const int32_t w = this->binary_mask.cols;
+    const int32_t h = this->binary_mask.rows;
+    if (w <= 2 * margin || h <= 2 * margin) {
+        return false;
+    }
+
+    const double min_u = static_cast<double>(margin);
+    const double max_u = static_cast<double>(w - 1 - margin);
+    const double min_v = static_cast<double>(margin);
+    const double max_v = static_cast<double>(h - 1 - margin);
+    if (u_px < min_u || u_px > max_u || v_px < min_v || v_px > max_v) {
+        return false;
+    }
+
+    const auto u = static_cast<int32_t>(std::lround(u_px));
+    const auto v = static_cast<int32_t>(std::lround(v_px));
+    if (u < margin || u >= w - margin || v < margin || v >= h - margin) {
+        return false;
+    }
+
+    if (this->binary_mask.at<uint8_t>(v, u) == 0) {
+        return false;
+    }
+    if (margin > 0) {
+        if (this->binary_mask.at<uint8_t>(v, u - margin) == 0 ||
+            this->binary_mask.at<uint8_t>(v, u + margin) == 0 ||
+            this->binary_mask.at<uint8_t>(v - margin, u) == 0 ||
+            this->binary_mask.at<uint8_t>(v + margin, u) == 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace perception
