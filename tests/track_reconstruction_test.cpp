@@ -397,7 +397,7 @@ void test_real_video_full_lap_track_reconstruction() {
 
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
-    mapping::GlobalConeMap global_map(cal);
+    mapping::GlobalConeMap global_map(cal, {}, roi_mask);
     estimator::SlamBackend backend;
     planning::TrackReconstructor reconstructor;
 
@@ -551,7 +551,7 @@ void test_chalmers_video_hairpin_progression() {
     );
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
-    mapping::GlobalConeMap global_map(cal);
+    mapping::GlobalConeMap global_map(cal, {}, roi_mask);
     estimator::SlamBackend backend;
     planning::TrackReconstructor reconstructor;
 

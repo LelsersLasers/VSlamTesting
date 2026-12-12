@@ -1394,7 +1394,7 @@ void test_video_sequence_factor_graph_slam() {
     // strictly reduces observation inconsistency and produces valid pose/landmark marginal covariances.
     tracking::ConeTracker batch_tracker(cal);
     odometry::MonocularOdometry batch_odom(cal);
-    mapping::GlobalConeMap batch_map(cal);
+    mapping::GlobalConeMap batch_map(cal, {}, roi_mask);
 
     cv::Mat frame;
     for (int32_t f = 0; f < 100 && cap.read(frame); ++f) {
@@ -1450,7 +1450,7 @@ void test_video_sequence_factor_graph_slam() {
     // 2. Run online SlamBackend + GlobalConeMap landmark sync on high-yaw cornering segment (f=300..380).
     tracking::ConeTracker online_tracker(cal);
     odometry::MonocularOdometry online_odom(cal);
-    mapping::GlobalConeMap online_map(cal);
+    mapping::GlobalConeMap online_map(cal, {}, roi_mask);
     estimator::SlamBackend online_backend;
 
     cap.set(cv::CAP_PROP_POS_FRAMES, 300.0);
@@ -1516,7 +1516,7 @@ void test_video_sequence_factor_graph_slam() {
     // sub-20ms p95 latency, and worst-case latency within the 24 FPS (41.7 ms) frame budget.
     tracking::ConeTracker ext_tracker(cal);
     odometry::MonocularOdometry ext_odom(cal);
-    mapping::GlobalConeMap ext_map(cal);
+    mapping::GlobalConeMap ext_map(cal, {}, roi_mask);
     estimator::SlamBackend ext_backend;
 
     cap.set(cv::CAP_PROP_POS_FRAMES, 0.0);

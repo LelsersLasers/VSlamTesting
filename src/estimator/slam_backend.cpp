@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -301,6 +302,28 @@ SlamBackendResult SlamBackend::update(
     if (trajectory.empty()) {
         this->reset();
         return this->latest_result_;
+    }
+
+    // Retire any newly Rejected landmarks from backend warm-start, post-lap anchor, and cached result state.
+    std::unordered_set<utils::LandmarkId> inactive_landmark_ids;
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        if (lm.is_active()) {
+            continue;
+        }
+        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        if (lm_var.is_valid()) {
+            (void)this->warm_start_state_.erase(lm_var);
+            (void)this->anchored_landmark_positions_.erase(lm_var);
+        }
+        inactive_landmark_ids.insert(lm.id);
+    }
+    if (!inactive_landmark_ids.empty() && !this->latest_result_.optimized_landmarks.empty()) {
+        std::erase_if(
+            this->latest_result_.optimized_landmarks,
+            [&](const mapping::OptimizedLandmarkEstimate& opt_lm) {
+                return inactive_landmark_ids.contains(opt_lm.id);
+            }
+        );
     }
 
     const uint64_t latest_frame = trajectory.back().frame_index;

@@ -1179,7 +1179,7 @@ void test_real_video_full_lap_loop_closure() {
 
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
-    mapping::GlobalConeMap global_map(cal);
+    mapping::GlobalConeMap global_map(cal, {}, roi_mask);
     estimator::SlamBackend backend;
 
     cv::VideoCapture cap(video_path);
