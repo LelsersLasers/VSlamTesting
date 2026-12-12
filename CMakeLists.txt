@@ -259,6 +259,18 @@ add_test(
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+add_executable(landmark_existence_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/landmark_existence_test.cpp"
+)
+target_include_directories(landmark_existence_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(landmark_existence_test PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(landmark_existence_test PRIVATE vslam_core)
+add_test(
+    NAME landmark_existence_test
+    COMMAND landmark_existence_test
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 add_executable(system_config_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/system_config_test.cpp"
 )
