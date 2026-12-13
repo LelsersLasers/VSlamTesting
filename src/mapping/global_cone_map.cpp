@@ -1685,13 +1685,19 @@ GlobalMapResult GlobalConeMap::update(
         );
 
     // 4. Fuse unambiguous matches and initialize new Tentative landmarks for valid unmatched observations.
-    // Once a full lap is completed, only allow initializing new landmarks when the vehicle is
-    // actively locked onto verified earlier-pass landmarks (not merely coasting on the closed-loop
-    // hold timer with zero active correspondences) so unlocalized frames never pollute the global map.
+    // Once a full lap is completed, only allow initializing new landmarks when the vehicle has a
+    // full-DOF yaw-observable, low-residual SE(2) lock onto earlier-pass landmarks (not merely coasting
+    // on the closed-loop hold timer or hanging onto a single yaw-unobservable cone lock).
     const bool allow_new_landmarks_this_frame =
         can_initialize_new_landmarks &&
         (!loop_res.diagnostics.lap_completed ||
-         (loop_res.is_verified() && !loop_res.active_correspondences.empty()));
+         has_observable_inter_pass_se2_lock(
+             loop_res,
+             loop_res.aligned_odometry.current_pose,
+             2,
+             this->config.loop_closure.min_track_lock_kabsch_spread_m2,
+             this->config.loop_closure.max_verified_rms_residual
+         ));
     std::vector<FrameLandmarkAssociation> associations = apply_landmark_associations(
         this->stored_landmarks,
         this->next_landmark_id,
@@ -1728,9 +1734,15 @@ GlobalMapResult GlobalConeMap::update(
         }
 
         std::vector<LocalConeObservation> detected_local_cones;
+        std::vector<LocalConeObservation> unmatched_local_cones;
         detected_local_cones.reserve(frame_obs.size());
-        for (const ProjectedFrameObservation& obs : frame_obs) {
-            detected_local_cones.push_back(obs.record.local_observation);
+        unmatched_local_cones.reserve(frame_obs.size());
+        for (size_t c = 0; c < frame_obs.size(); ++c) {
+            detected_local_cones.push_back(frame_obs[c].record.local_observation);
+            if (c >= classification.col_matched_row.size() ||
+                !classification.col_matched_row[c].has_value()) {
+                unmatched_local_cones.push_back(frame_obs[c].record.local_observation);
+            }
         }
 
         update_negative_landmark_existence(
@@ -1742,6 +1754,7 @@ GlobalMapResult GlobalConeMap::update(
                 .calibration = this->calibration,
                 .roi_mask = this->roi_mask_.has_value() ? &(*this->roi_mask_) : nullptr,
                 .detected_local_cones = detected_local_cones,
+                .unmatched_local_cones = unmatched_local_cones,
                 .exempt_landmark_mask = exempt_mask
             },
             this->config,

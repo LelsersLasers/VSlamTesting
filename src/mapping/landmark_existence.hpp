@@ -57,9 +57,16 @@ struct LandmarkExistenceConfig {
     // blind-spot erosion while resetting to 0 on every subsequent lap/revisit.
     uint32_t min_observations_to_certify_pass{5};
 
-    // Minimum active current-frame inter-pass landmark correspondences required before applying
-    // cross-lap negative observability decay to earlier-pass Confirmed landmarks.
-    size_t min_inter_pass_matches_for_pruning{2};
+    // Minimum active current-frame inter-pass landmark correspondences and maximum alignment RMS
+    // residual required before applying cross-lap negative observability decay to Confirmed landmarks.
+    size_t min_inter_pass_matches_for_pruning{3};
+    utils::Length max_pruning_closure_rms_residual{utils::length(0.45)};
+
+    // Unexplained-detection exclusion neighborhood around a Confirmed landmark's projected local
+    // position (inflated by bounded pose translation & yaw uncertainty) protecting real cones when
+    // pose slip causes a valid detection to miss the strict association gate.
+    utils::Length unexplained_detection_radius{utils::length(1.35)};
+    double unexplained_pose_sigma_scale{2.0};
 
     // Camera frustum, range, and ROI pixel margin gates for negative-information verification.
     utils::Length min_visibility_x{utils::length(1.5)};
@@ -98,6 +105,7 @@ struct LandmarkExistenceFrameContext {
     const CameraCalibration& calibration;
     const perception::RoiMask* roi_mask{nullptr};
     std::span<const LocalConeObservation> detected_local_cones{};
+    std::span<const LocalConeObservation> unmatched_local_cones{};
     std::span<const uint8_t> exempt_landmark_mask{};
 };
 
@@ -139,6 +147,17 @@ void mark_landmark_rejected(
     GlobalLandmark& landmark,
     GlobalMapDiagnostics& diag,
     bool count_as_existence_prune = false
+) noexcept;
+
+// Returns true when active inter-pass correspondences provide a full-DOF SE(2) pose lock
+// (sufficient match count, non-degenerate Kabsch spatial spread for yaw observability, and
+// bounded world-frame RMS alignment residual).
+[[nodiscard]] bool has_observable_inter_pass_se2_lock(
+    const loop_closure::LoopClosureResult& loop_closure,
+    const geometry::Pose2d& world_from_vehicle,
+    size_t min_correspondences,
+    double min_spread_sq_m2,
+    utils::Length max_rms_residual
 ) noexcept;
 
 // Evaluates negative camera/ROI/occlusion observability and Bayesian existence decay across all active landmarks,

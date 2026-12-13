@@ -168,7 +168,113 @@ struct ProjectedConeBox {
     return false;
 }
 
+// Extracts bounded translational and yaw standard deviations from the current odometry step
+// so projected pose/yaw uncertainty inflates the unexplained-detection guard without blowing up
+// during long open-loop excursions.
+void extract_bounded_pose_sigmas(
+    const odometry::OdometryResult& odometry,
+    const GlobalMapConfig& config,
+    double& out_trans_sigma_m,
+    double& out_yaw_sigma_rad
+) noexcept {
+    const double max_trans_m = std::max(0.0, utils::siValue(config.max_local_pose_trans_sigma));
+    const double max_yaw_rad = std::max(0.0, utils::siValue(config.max_local_pose_yaw_sigma));
+
+    Eigen::Matrix3d cov = odometry.current_pose_covariance;
+    if (odometry.latest_node.has_value() &&
+        odometry.latest_node->relative_covariance.allFinite() &&
+        !odometry.latest_node->relative_covariance.isZero(1.0e-12)) {
+        cov = odometry.latest_node->relative_covariance;
+    } else if (odometry.latest_registration.is_accepted() &&
+               odometry.latest_registration.covariance.allFinite()) {
+        cov = odometry.latest_registration.covariance;
+    }
+
+    const double var_xy = std::max(0.0, 0.5 * (cov(0, 0) + cov(1, 1)));
+    const double var_yaw = std::max(0.0, cov(2, 2));
+    out_trans_sigma_m = std::isfinite(var_xy) ? std::min(max_trans_m, std::sqrt(var_xy)) : max_trans_m;
+    out_yaw_sigma_rad = std::isfinite(var_yaw) ? std::min(max_yaw_rad, std::sqrt(var_yaw)) : max_yaw_rad;
+}
+
+// Returns true when an unmatched (unexplained) color-compatible cone detection lies within the
+// pose-uncertainty-inflated neighborhood of `pos_veh`, preventing a gated-out real detection under
+// pose/yaw slip from being misinterpreted as physical absence of the cone.
+[[nodiscard]] bool has_nearby_unexplained_compatible_detection(
+    const utils::Position2d& pos_veh,
+    double range_m,
+    perception::ConeColor landmark_color,
+    std::span<const LocalConeObservation> unmatched_local_cones,
+    double base_radius_m,
+    double pose_sigma_scale,
+    double pose_trans_sigma_m,
+    double pose_yaw_sigma_rad
+) noexcept {
+    if (unmatched_local_cones.empty()) {
+        return false;
+    }
+    const double pose_uncert_m =
+        std::hypot(pose_trans_sigma_m, range_m * pose_yaw_sigma_rad);
+    const double max_dist_m =
+        std::max(0.0, base_radius_m) + std::max(0.0, pose_sigma_scale) * pose_uncert_m;
+    const double max_dist_sq = max_dist_m * max_dist_m;
+    const Eigen::Vector2d target_m = utils::siValue(pos_veh);
+
+    for (const LocalConeObservation& det : unmatched_local_cones) {
+        if (!perception::are_cone_colors_compatible(landmark_color, det.color)) {
+            continue;
+        }
+        const double det_sigma_m = std::sqrt(
+            std::max(0.0, 0.5 * utils::siValue(det.covariance).trace())
+        );
+        const double eff_limit_m = max_dist_m + det_sigma_m;
+        const double d_sq = (utils::siValue(det.position) - target_m).squaredNorm();
+        if (d_sq <= std::max(max_dist_sq, eff_limit_m * eff_limit_m)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
+
+bool has_observable_inter_pass_se2_lock(
+    const loop_closure::LoopClosureResult& loop_closure,
+    const geometry::Pose2d& world_from_vehicle,
+    size_t min_correspondences,
+    double min_spread_sq_m2,
+    utils::Length max_rms_residual
+) noexcept {
+    if (!loop_closure.allow_inter_pass_reobservation || !loop_closure.is_verified()) {
+        return false;
+    }
+    const auto& corrs = loop_closure.active_correspondences;
+    const size_t effective_required = std::max<size_t>(2, min_correspondences);
+    if (corrs.size() < effective_required) {
+        return false;
+    }
+
+    Eigen::Vector2d mean_loc = Eigen::Vector2d::Zero();
+    for (const loop_closure::VerifiedLandmarkCorrespondence& c : corrs) {
+        mean_loc += utils::siValue(c.local_position);
+    }
+    mean_loc /= static_cast<double>(corrs.size());
+
+    double spread_sq_m2 = 0.0;
+    double sum_sq_res_m2 = 0.0;
+    for (const loop_closure::VerifiedLandmarkCorrespondence& c : corrs) {
+        spread_sq_m2 += (utils::siValue(c.local_position) - mean_loc).squaredNorm();
+        const utils::Position2d proj_world =
+            world_from_vehicle.transform_point(c.local_position);
+        const double res_m =
+            utils::siValue(utils::distance(proj_world, c.world_landmark_position));
+        sum_sq_res_m2 += res_m * res_m;
+    }
+    if (!std::isfinite(spread_sq_m2) || spread_sq_m2 < std::max(0.0, min_spread_sq_m2)) {
+        return false;
+    }
+    const double rms_res_m = std::sqrt(sum_sq_res_m2 / static_cast<double>(corrs.size()));
+    return std::isfinite(rms_res_m) && rms_res_m <= utils::siValue(max_rms_residual);
+}
 
 double confirmation_log_odds_threshold(const GlobalMapConfig& config) noexcept {
     return config.existence.confirm_log_odds;
@@ -312,10 +418,25 @@ void update_negative_landmark_existence(
     const bool camera_channel_active = !ctx.detected_local_cones.empty();
     const bool cross_lap_pose_verified =
         camera_channel_active &&
-        ctx.loop_closure.allow_inter_pass_reobservation &&
-        ctx.loop_closure.is_verified() &&
         (ctx.loop_closure.diagnostics.active_inter_pass_matches >=
-         ex_cfg.min_inter_pass_matches_for_pruning);
+         ex_cfg.min_inter_pass_matches_for_pruning) &&
+        has_observable_inter_pass_se2_lock(
+            ctx.loop_closure,
+            world_from_vehicle,
+            ex_cfg.min_inter_pass_matches_for_pruning,
+            config.loop_closure.min_track_lock_kabsch_spread_m2,
+            ex_cfg.max_pruning_closure_rms_residual
+        );
+
+    double pose_trans_sigma_m = 0.0;
+    double pose_yaw_sigma_rad = 0.0;
+    extract_bounded_pose_sigmas(
+        ctx.aligned_odometry,
+        config,
+        pose_trans_sigma_m,
+        pose_yaw_sigma_rad
+    );
+    const double unexplained_radius_m = utils::siValue(ex_cfg.unexplained_detection_radius);
 
     const double tentative_max_range_m = utils::siValue(ex_cfg.tentative_max_visibility_range);
     const double confirmed_min_range_m = utils::siValue(ex_cfg.confirmed_verification_min_range);
@@ -404,6 +525,20 @@ void update_negative_landmark_existence(
                     continue;
                 }
             }
+        }
+
+        if (lm.status == LandmarkStatus::Confirmed &&
+            has_nearby_unexplained_compatible_detection(
+                pos_veh,
+                range_m,
+                lm.color,
+                ctx.unmatched_local_cones,
+                unexplained_radius_m,
+                ex_cfg.unexplained_pose_sigma_scale,
+                pose_trans_sigma_m,
+                pose_yaw_sigma_rad
+            )) {
+            continue;
         }
 
         // 4. Evaluate 3D projective camera/ROI/non-occlusion observability or swept ego-corridor occupancy.

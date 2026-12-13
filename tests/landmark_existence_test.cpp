@@ -640,6 +640,222 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
     );
 }
 
+// 8. Verifies immunity against false cross-lap Confirmed pruning and post-lap duplicate spawning when:
+//    (a) closed-loop tracking degrades to <= 2 or narrow-spread locks (unobservable yaw),
+//    (b) active correspondences exhibit high world-frame alignment RMS residual (> max_pruning_closure_rms_residual),
+//    (c) an unmatched color-compatible detection lies near the landmark's projected position, or
+//    (d) post-lap tracking holds only a single 1-cone lock (yaw unobservable -> no new duplicate landmarks).
+void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> cones = {
+        {utils::pos2d(5.0,  1.9), perception::ConeColor::Blue},
+        {utils::pos2d(5.2, -1.9), perception::ConeColor::Yellow},
+        {utils::pos2d(8.2,  2.0), perception::ConeColor::Blue},
+        {utils::pos2d(8.4, -1.8), perception::ConeColor::Yellow},
+        {utils::pos2d(6.6,  1.8), perception::ConeColor::Blue}
+    };
+
+    // Part A: Degraded 2-cone Phase-2 lock after closure must NOT erode unseen Confirmed cones.
+    {
+        mapping::GlobalConeMap gmap(cal);
+        for (uint64_t f = 1; f <= 8; ++f) {
+            std::vector<tracking::ConeTrack> tracks;
+            for (size_t i = 0; i < cones.size(); ++i) {
+                tracks.push_back(make_track(i + 1, f, cones[i].first, cones[i].second));
+            }
+            (void)gmap.update(tracks, make_odom(f, geometry::Pose2d::identity()));
+        }
+        const double init_log_odds = gmap.landmarks()[4].existence_log_odds;
+
+        // Frame 120: Establish full 4-cone closed-loop lock on tracks 30..33 (1 valid miss on cone 4).
+        {
+            std::vector<tracking::ConeTrack> tracks;
+            for (size_t i = 0; i < 4; ++i) {
+                tracks.push_back(make_track(30 + i, 120, cones[i].first, cones[i].second));
+            }
+            const mapping::GlobalMapResult r120 =
+                gmap.update(tracks, make_odom(120, geometry::Pose2d::identity()));
+            EXPECT_TRUE(r120.loop_closure.is_verified());
+        }
+        const double log_odds_after_4cone_lock = gmap.landmarks()[4].existence_log_odds;
+        EXPECT_TRUE(log_odds_after_4cone_lock < init_log_odds);
+
+        // Frames 121..138: Drop down to only 2 locked tracks (30, 31) while cones[2..4] are unseen.
+        // Because 2 tracks < min_inter_pass_matches_for_pruning (3), zero further decay may occur!
+        for (uint64_t f = 121; f <= 138; ++f) {
+            const std::vector<tracking::ConeTrack> two_tracks = {
+                make_track(30, f, cones[0].first, cones[0].second),
+                make_track(31, f, cones[1].first, cones[1].second)
+            };
+            const mapping::GlobalMapResult res =
+                gmap.update(two_tracks, make_odom(f, geometry::Pose2d::identity()));
+            EXPECT_TRUE(res.loop_closure.is_verified());
+            EXPECT_TRUE(res.diagnostics.pruned_confirmed_count == 0);
+        }
+        EXPECT_TRUE(gmap.landmarks()[4].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(
+            std::abs(gmap.landmarks()[4].existence_log_odds - log_odds_after_4cone_lock) < 1.0e-12
+        );
+    }
+
+    // Part B: Direct negative-existence invariants for (i) high alignment RMS residual and
+    //         (ii) nearby unexplained compatible detection vs wrong-color unexplained detection.
+    {
+        const mapping::GlobalMapConfig cfg{};
+        std::vector<mapping::GlobalLandmark> lms(1);
+        lms[0].id = utils::LandmarkId{1};
+        lms[0].status = mapping::LandmarkStatus::Confirmed;
+        lms[0].position = utils::pos2d(6.2, 1.8);
+        lms[0].color = perception::ConeColor::Blue;
+        lms[0].created_frame = 1;
+        lms[0].last_observed_frame = 10;
+        lms[0].observation_count = 12;
+        lms[0].min_observed_range = utils::length(3.0);
+        lms[0].existence_log_odds = 6.0;
+
+        const odometry::OdometryResult odom = make_odom(130, geometry::Pose2d::identity());
+        loop_closure::LoopClosureResult lc{};
+        lc.status = loop_closure::LoopClosureStatus::TrackingClosedLoop;
+        lc.aligned_odometry = odom;
+        lc.allow_inter_pass_reobservation = true;
+        lc.diagnostics.active_inter_pass_matches = 3;
+        lc.active_correspondences = {
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(5.0, 2.0),
+                .world_landmark_position = utils::pos2d(5.0, 2.0)
+            },
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(5.0, -2.0),
+                .world_landmark_position = utils::pos2d(5.0, -2.0)
+            },
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(8.5, 2.0),
+                .world_landmark_position = utils::pos2d(8.5, 2.0)
+            }
+        };
+
+        // (i) Unexplained Blue detection 1.25 m away (simulating pose/yaw slip gating out association)
+        //     must shield lms[0] from negative decay.
+        mapping::LocalConeObservation nearby_unmatched_blue =
+            make_track(99, 130, utils::pos2d(6.2, 0.55), perception::ConeColor::Blue).latest_observation;
+        std::vector<mapping::LocalConeObservation> all_dets = {nearby_unmatched_blue};
+        std::vector<mapping::LocalConeObservation> unmatched_dets = {nearby_unmatched_blue};
+        std::vector<uint8_t> exempt = {0};
+        mapping::GlobalMapDiagnostics diag{};
+
+        mapping::update_negative_landmark_existence(
+            lms,
+            mapping::LandmarkExistenceFrameContext{
+                .current_frame = 130,
+                .aligned_odometry = odom,
+                .loop_closure = lc,
+                .calibration = cal,
+                .roi_mask = nullptr,
+                .detected_local_cones = all_dets,
+                .unmatched_local_cones = unmatched_dets,
+                .exempt_landmark_mask = exempt
+            },
+            cfg,
+            diag
+        );
+        EXPECT_TRUE(std::abs(lms[0].existence_log_odds - 6.0) < 1.0e-12);
+
+        // (ii) High alignment RMS residual (0.80 m > 0.45 m) even without unmatched Blue cones
+        //      must also block cross-lap negative decay.
+        loop_closure::LoopClosureResult slipped_lc = lc;
+        for (auto& c : slipped_lc.active_correspondences) {
+            c.world_landmark_position = utils::pos2d(
+                utils::siValue(utils::x(c.world_landmark_position)) + 0.80,
+                utils::siValue(utils::y(c.world_landmark_position))
+            );
+        }
+        mapping::LocalConeObservation far_yellow =
+            make_track(98, 130, utils::pos2d(5.0, -2.0), perception::ConeColor::Yellow).latest_observation;
+        std::vector<mapping::LocalConeObservation> yellow_only = {far_yellow};
+        mapping::update_negative_landmark_existence(
+            lms,
+            mapping::LandmarkExistenceFrameContext{
+                .current_frame = 130,
+                .aligned_odometry = odom,
+                .loop_closure = slipped_lc,
+                .calibration = cal,
+                .roi_mask = nullptr,
+                .detected_local_cones = yellow_only,
+                .unmatched_local_cones = {},
+                .exempt_landmark_mask = exempt
+            },
+            cfg,
+            diag
+        );
+        EXPECT_TRUE(std::abs(lms[0].existence_log_odds - 6.0) < 1.0e-12);
+
+        // (iii) Low RMS residual AND no unexplained compatible detection nearby -> valid decay!
+        mapping::update_negative_landmark_existence(
+            lms,
+            mapping::LandmarkExistenceFrameContext{
+                .current_frame = 130,
+                .aligned_odometry = odom,
+                .loop_closure = lc,
+                .calibration = cal,
+                .roi_mask = nullptr,
+                .detected_local_cones = yellow_only,
+                .unmatched_local_cones = {},
+                .exempt_landmark_mask = exempt
+            },
+            cfg,
+            diag
+        );
+        EXPECT_TRUE(std::abs(lms[0].existence_log_odds - (6.0 - cfg.existence.miss_log_odds)) < 1.0e-12);
+    }
+
+    // Part C: After lap completion, a single 1-cone lock (yaw unobservable) must NOT allow
+    //         initializing drifted duplicate post-lap landmarks.
+    {
+        mapping::GlobalConeMap gmap(cal);
+        for (uint64_t f = 1; f <= 6; ++f) {
+            std::vector<tracking::ConeTrack> tracks;
+            for (size_t i = 0; i < 4; ++i) {
+                tracks.push_back(make_track(i + 1, f, cones[i].first, cones[i].second));
+            }
+            (void)gmap.update(tracks, make_odom(f, geometry::Pose2d::identity()));
+        }
+        // Traverse excursion > 20m arc, > 8m excursion across 105 frames to arm lap completion.
+        for (uint64_t f = 7; f <= 112; ++f) {
+            const double t = static_cast<double>(f - 6) / 106.0;
+            const double ang = 2.0 * std::numbers::pi * t;
+            const geometry::Pose2d p{
+                .translation = utils::pos2d(12.0 * std::sin(ang), 8.0 * (1.0 - std::cos(ang))),
+                .yaw = utils::angle(0.0)
+            };
+            (void)gmap.update({}, make_odom(f, p));
+        }
+        // Frame 113: Complete Lap 1 with all 4 start-zone cones.
+        {
+            std::vector<tracking::ConeTrack> tracks;
+            for (size_t i = 0; i < 4; ++i) {
+                tracks.push_back(make_track(60 + i, 113, cones[i].first, cones[i].second));
+            }
+            const mapping::GlobalMapResult r113 =
+                gmap.update(tracks, make_odom(113, geometry::Pose2d::identity()));
+            EXPECT_TRUE(r113.loop_closure.diagnostics.lap_completed);
+        }
+        const size_t post_lap_landmark_count = gmap.landmarks().size();
+
+        // Frame 114: Keep only 1 locked track (60) + 1 drifted unmatched track at (14.5, -3.5).
+        // Because 1 cone cannot observe vehicle yaw, zero new landmarks may be spawned!
+        const mapping::GlobalMapResult r114 = gmap.update(
+            {
+                make_track(60, 114, cones[0].first, cones[0].second),
+                make_track(99, 114, utils::pos2d(14.5, -3.5), perception::ConeColor::Yellow)
+            },
+            make_odom(114, geometry::Pose2d::identity())
+        );
+        EXPECT_TRUE(r114.loop_closure.status == loop_closure::LoopClosureStatus::TrackingClosedLoop);
+        EXPECT_TRUE(r114.diagnostics.new_landmarks_count == 0);
+        EXPECT_TRUE(gmap.landmarks().size() == post_lap_landmark_count);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -650,6 +866,7 @@ int main() {
     test_3d_cone_occlusion_and_perspective_vertical_separation_invariants();
     test_roi_mask_ego_polygon_and_horizon_immunity();
     test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly();
+    test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity();
 
     if (g_failures > 0) {
         std::println(stderr, "landmark_existence_test: {} check(s) failed.", g_failures);

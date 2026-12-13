@@ -253,6 +253,13 @@ void validate_system_config(const SystemConfig& cfg) {
             "global_mapping.existence log-odds bounds are inconsistently ordered."
         );
     }
+    if (utils::siValue(ex.max_pruning_closure_rms_residual) <= 0.0 ||
+        utils::siValue(ex.unexplained_detection_radius) < 0.0 ||
+        ex.unexplained_pose_sigma_scale < 0.0) {
+        throw std::runtime_error(
+            "global_mapping.existence pruning RMS and unexplained-detection bounds are invalid."
+        );
+    }
 }
 
 } // namespace
@@ -605,6 +612,18 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             ex_r.read_scalar(
                 "min_inter_pass_matches_for_pruning",
                 ex.min_inter_pass_matches_for_pruning
+            );
+            ex_r.read_length_m(
+                "max_pruning_closure_rms_residual_m",
+                ex.max_pruning_closure_rms_residual
+            );
+            ex_r.read_length_m(
+                "unexplained_detection_radius_m",
+                ex.unexplained_detection_radius
+            );
+            ex_r.read_scalar(
+                "unexplained_pose_sigma_scale",
+                ex.unexplained_pose_sigma_scale
             );
             ex_r.read_length_m("min_visibility_x_m", ex.min_visibility_x);
             ex_r.read_length_m(

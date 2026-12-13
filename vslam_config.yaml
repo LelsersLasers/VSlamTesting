@@ -442,7 +442,10 @@ global_mapping:
     max_tentative_consecutive_misses: 3
     max_tentative_unseen_frames: 24
     min_observations_to_certify_pass: 5
-    min_inter_pass_matches_for_pruning: 2
+    min_inter_pass_matches_for_pruning: 3
+    max_pruning_closure_rms_residual_m: 0.45
+    unexplained_detection_radius_m: 1.35
+    unexplained_pose_sigma_scale: 2.0
     # Camera frustum, close-range verification window, and unmasked ROI margin.
     # Units: meters (m), degrees (deg), pixels (px). Impact: Restricts negative evidence to high-recall unmasked view.
     min_visibility_x_m: 1.5

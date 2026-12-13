@@ -119,6 +119,17 @@ void test_top_level_yaml_strict_and_matches_defaults() {
                 def.slam_backend.reobservation_min_frame_gap,
         "shared reobservation_min_frame_gap parity"
     );
+    expect_true(
+        loaded.global_map.existence.min_inter_pass_matches_for_pruning ==
+            def.global_map.existence.min_inter_pass_matches_for_pruning,
+        "global_map.existence.min_inter_pass_matches_for_pruning"
+    );
+    expect_near(
+        utils::siValue(loaded.global_map.existence.unexplained_detection_radius),
+        utils::siValue(def.global_map.existence.unexplained_detection_radius),
+        1e-12,
+        "global_map.existence.unexplained_detection_radius"
+    );
     expect_near(
         loaded.global_map.loop_closure.open_loop_trans_drift_per_m,
         def.global_map.loop_closure.open_loop_trans_drift_per_m,
