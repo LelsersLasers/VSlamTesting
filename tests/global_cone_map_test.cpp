@@ -1161,6 +1161,56 @@ void test_low_obs_visibility_pruning_and_high_variance_demotion() {
     EXPECT_TRUE(gmap2.landmarks()[0].status == mapping::LandmarkStatus::Rejected);
 }
 
+void test_sync_optimized_landmarks_preserves_local_information_against_global_drift() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+    mapping::GlobalConeMap gmap(cal);
+
+    Eigen::Matrix2d aniso_cov = Eigen::Matrix2d::Zero();
+    aniso_cov(0, 0) = 0.09; // depth variance
+    aniso_cov(1, 1) = 0.01; // lateral bearing variance
+
+    // Accumulate 10 consistent observations at world (6.0, 1.8) -> tight local_information.
+    for (uint64_t f = 1; f <= 10; ++f) {
+        const auto obs = make_local_obs(f, utils::pos2d(6.0, 1.8), aniso_cov, perception::ConeColor::Blue);
+        const auto trk = make_matched_track(1, obs, tracking::TrackState::Confirmed);
+        (void)gmap.update({trk}, make_odom_result(f, geometry::Pose2d::identity()));
+    }
+    EXPECT_TRUE(gmap.landmarks().size() == 1);
+    const Eigen::Matrix2d info_before = gmap.landmarks()[0].local_information;
+    const double trace_before = info_before.trace();
+    const double det_before = info_before.determinant();
+    EXPECT_TRUE(trace_before > 50.0);
+
+    // Sync a SLAM estimate carrying large global open-loop pose covariance from T_0 (8.0 m^2 per axis)
+    // and a +25 deg loop-closure heading rotation.
+    const std::vector<mapping::OptimizedLandmarkEstimate> opt_ests = {
+        mapping::OptimizedLandmarkEstimate{
+            .id = gmap.landmarks()[0].id,
+            .position = utils::pos2d(6.0, 1.8),
+            .marginal_covariance = utils::cov2d(8.0 * Eigen::Matrix2d::Identity()),
+            .optimized_created_yaw = utils::degAngle(25.0)
+        }
+    };
+    gmap.sync_optimized_landmarks(opt_ests);
+
+    const Eigen::Matrix2d info_after = gmap.landmarks()[0].local_information;
+    // Orthogonal SO(2) similarity transform must preserve trace and determinant of local_information,
+    // NEVER collapsing it to (8.0 * I_2)^{-1} (trace 0.25)!
+    EXPECT_TRUE(std::abs(info_after.trace() - trace_before) < 1.0e-9);
+    EXPECT_TRUE(std::abs(info_after.determinant() - det_before) < 1.0e-6);
+
+    // A single subsequent +0.60m noisy observation on frame 11 must be heavily damped by the 10-frame
+    // accumulated local Fisher information (shifting < 0.12m), rather than yanking > 0.50m!
+    const auto perturbed_obs =
+        make_local_obs(11, utils::pos2d(6.60, 1.8), aniso_cov, perception::ConeColor::Blue);
+    const auto perturbed_trk = make_matched_track(1, perturbed_obs, tracking::TrackState::Confirmed);
+    (void)gmap.update({perturbed_trk}, make_odom_result(11, geometry::Pose2d::identity()));
+
+    const double shift_m =
+        utils::siValue(utils::distance(gmap.landmarks()[0].position, utils::pos2d(6.0, 1.8)));
+    EXPECT_TRUE(shift_m < 0.12);
+}
+
 } // namespace
 
 int main() {
@@ -1169,6 +1219,7 @@ int main() {
     test_probabilistic_fusion_and_covariance_distinction();
     test_anti_merge_false_landmark_rejection_and_deduplication();
     test_low_obs_visibility_pruning_and_high_variance_demotion();
+    test_sync_optimized_landmarks_preserves_local_information_against_global_drift();
     test_video_sequence_global_map_stability();
 
     if (g_failures > 0) {

@@ -1535,15 +1535,12 @@ void GlobalConeMap::sync_optimized_landmarks(
             continue;
         }
 
-        const double local_cov_trace_m2 = geometry::condition_covariance_2d(
-            geometry::invert_2x2_spd(lm.local_information),
-            this->config.min_landmark_positional_sigma
-        ).trace();
+        const std::optional<utils::Angle> prev_created_yaw =
+            !lm.observation_history.empty()
+                ? std::optional<utils::Angle>(lm.observation_history.front().vehicle_yaw)
+                : std::nullopt;
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
-        // Re-sync local_information with the SLAM posterior covariance so subsequent incremental
-        // fusions preserve the joint marginal uncertainty instead of clobbering it with stale sums.
-        lm.local_information = geometry::invert_2x2_spd(opt_cov_m2);
         if (!optimized_trajectory.empty()) {
             for (LandmarkObservationRecord& rec : lm.observation_history) {
                 if (const geometry::Pose2d* opt_pose =
@@ -1570,6 +1567,25 @@ void GlobalConeMap::sync_optimized_landmarks(
             }
         }
 
+        // Rotate cumulative local measurement Fisher information by any SLAM heading correction
+        // on the landmark's creation pose without injecting global open-loop pose uncertainty from T_0.
+        if (prev_created_yaw.has_value() && !lm.observation_history.empty()) {
+            const utils::Angle created_dyaw = geometry::wrap_angle(
+                lm.observation_history.front().vehicle_yaw - *prev_created_yaw
+            );
+            if (std::abs(utils::siValue(created_dyaw)) > 1.0e-9) {
+                const Eigen::Matrix2d r_delta =
+                    geometry::Pose2d{.yaw = created_dyaw}.rotation_matrix();
+                const Eigen::Matrix2d rotated_info =
+                    (r_delta * lm.local_information * r_delta.transpose()).eval();
+                lm.local_information = 0.5 * (rotated_info + rotated_info.transpose());
+            }
+        }
+
+        const double local_cov_trace_m2 = geometry::condition_covariance_2d(
+            geometry::invert_2x2_spd(lm.local_information),
+            this->config.min_landmark_positional_sigma
+        ).trace();
         if (meets_landmark_confirmation_criteria(
                 lm,
                 std::min(local_cov_trace_m2, opt_cov_m2.trace()),
