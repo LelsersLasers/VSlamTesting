@@ -237,6 +237,12 @@ void validate_system_config(const SystemConfig& cfg) {
     if (cfg.ui.window_width_px <= 0 || cfg.ui.window_height_px <= 0) {
         throw std::runtime_error("ui.window_width_px and window_height_px must be > 0.");
     }
+    if (utils::siValue(cfg.cone_tracker.maneuver_correlation_time) <= 0.0 ||
+        utils::siValue(cfg.cone_tracker.yaw_rate_sigma) < 0.0) {
+        throw std::runtime_error(
+            "tracking.maneuver_correlation_time_s must be > 0 and yaw_rate_sigma_radps >= 0."
+        );
+    }
     const auto& ex = cfg.global_map.existence;
     if (ex.hit_log_odds <= 0.0 || ex.miss_log_odds <= 0.0) {
         throw std::runtime_error(
@@ -480,6 +486,8 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_accel_mps2("longitudinal_accel_sigma_mps2", t.longitudinal_accel_sigma);
         r.read_accel_mps2("lateral_accel_sigma_mps2", t.lateral_accel_sigma);
         r.read_ang_accel_radps2("yaw_accel_sigma_radps2", t.yaw_accel_sigma);
+        r.read_ang_speed_radps("yaw_rate_sigma_radps", t.yaw_rate_sigma);
+        r.read_duration_s("maneuver_correlation_time_s", t.maneuver_correlation_time);
         r.read_area_m2("position_process_variance_floor_m2", t.position_process_variance_floor);
         r.read_scalar("coasting_velocity_damping", t.coasting_velocity_damping);
         r.read_duration_s("min_prediction_dt_s", t.min_prediction_dt);

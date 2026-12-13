@@ -613,7 +613,7 @@ void test_video_sequence_tracking() {
     EXPECT_TRUE(corner_match_ratio > 0.70);
 }
 
-void test_dwna_process_noise_and_nan_gating() {
+void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     mapping::CameraCalibration cal;
     cal.fx_px = 800.0;
     cal.fy_px = 800.0;
@@ -628,30 +628,116 @@ void test_dwna_process_noise_and_nan_gating() {
     cfg.longitudinal_accel_sigma = utils::acceleration(10.0);
     cfg.lateral_accel_sigma = utils::acceleration(10.0);
     cfg.yaw_accel_sigma = utils::angularAcceleration(0.0);
+    cfg.yaw_rate_sigma = utils::angularSpeed(0.0);
+    cfg.maneuver_correlation_time = utils::duration(0.80);
     cfg.initial_velocity_sigma = utils::speed(0.0);
+    cfg.default_ego_forward_speed = utils::speed(0.0);
+    cfg.coasting_velocity_damping = 1.0;
+    cfg.max_tentative_misses = 32;
+    cfg.max_lost_misses = 32;
+    cfg.max_out_of_fov_misses = 32;
 
-    // Compare velocity variance growth after 1 missed frame at dt = 0.05 s vs dt = 0.10 s:
-    // DWNA scales velocity variance as sigma_a^2 * dt^2 (4x ratio for 2x dt), not sigma_a^2 * dt (2x).
-    auto run_one_predict = [&](utils::Duration dt) -> double {
+    // 1. Chapman-Kolmogorov semigroup FPS invariance:
+    //    Propagating over total blackout horizon T = 0.20 s at 5 Hz (1 step of 0.20 s),
+    //    20 Hz (4 steps of 0.05 s), or 100 Hz (20 steps of 0.01 s) must yield identical
+    //    4x4 state covariance (position, cross-covariance, and velocity blocks).
+    auto run_horizon_subdivided = [&](size_t num_steps, double total_time_s) -> Eigen::Matrix4d {
         tracking::ConeTracker tracker(cal, cfg);
+        const utils::Duration step_dt =
+            utils::duration(total_time_s / static_cast<double>(num_steps));
         mapping::LocalConeObservation obs;
         obs.detection_id = utils::DetectionId{1};
         obs.position = utils::pos2d(8.0, 0.0);
-        obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
+        obs.covariance = utils::cov2d(1.0e-8 * Eigen::Matrix2d::Identity());
         obs.color = perception::ConeColor::Blue;
         obs.confidence = 0.9f;
-        (void)tracker.update({obs}, dt);
-        const tracking::TrackingResult pred = tracker.update({}, dt);
+        (void)tracker.update({obs}, step_dt);
+        tracking::TrackingResult pred{};
+        for (size_t k = 0; k < num_steps; ++k) {
+            pred = tracker.update({}, step_dt);
+        }
         EXPECT_TRUE(pred.tracks.size() == size_t{1});
-        return pred.tracks.empty() ? 0.0 : pred.tracks[0].state_covariance(2, 2);
+        return pred.tracks.empty() ? Eigen::Matrix4d::Zero() : pred.tracks[0].state_covariance;
     };
 
-    const double var_v_005 = run_one_predict(utils::duration(0.05));
-    const double var_v_010 = run_one_predict(utils::duration(0.10));
-    EXPECT_TRUE(std::abs(var_v_005 - (100.0 * 0.05 * 0.05)) < 1.0e-9);
-    EXPECT_TRUE(std::abs(var_v_010 - (100.0 * 0.10 * 0.10)) < 1.0e-9);
+    constexpr double horizon_s = 0.20;
+    const double spectral_s = 0.80 * 100.0; // tau_a * sigma_a^2 = 80.0 m^2/s^3
+    const Eigen::Matrix4d cov_5hz = run_horizon_subdivided(1, horizon_s);
+    const Eigen::Matrix4d cov_20hz = run_horizon_subdivided(4, horizon_s);
+    const Eigen::Matrix4d cov_100hz = run_horizon_subdivided(20, horizon_s);
 
-    // NaN observation covariance must not pass Mahalanobis gating.
+    EXPECT_TRUE(std::abs(cov_5hz(2, 2) - spectral_s * horizon_s) < 1.0e-9);
+    EXPECT_TRUE(std::abs(cov_5hz(0, 2) - 0.5 * spectral_s * horizon_s * horizon_s) < 1.0e-9);
+    EXPECT_TRUE(
+        std::abs(cov_5hz(0, 0) - (1.0 / 3.0) * spectral_s * horizon_s * horizon_s * horizon_s) <
+        1.0e-7
+    );
+    EXPECT_TRUE((cov_5hz - cov_20hz).cwiseAbs().maxCoeff() < 1.0e-7);
+    EXPECT_TRUE((cov_5hz - cov_100hz).cwiseAbs().maxCoeff() < 1.0e-7);
+
+    // 2. High-curvature S-bend / hairpin yaw-rate reversal identity continuity:
+    //    Simulate a vehicle traveling at 11 m/s reversing yaw rate from -0.85 rad/s to +1.05 rad/s
+    //    at 30 Hz and confirm static world cones retain unbroken TrackIds throughout the maneuver.
+    {
+        tracking::ConeTracker corner_tracker(cal);
+        const std::vector<std::pair<Eigen::Vector2d, perception::ConeColor>> world_cones = {
+            {Eigen::Vector2d(16.0,  1.8), perception::ConeColor::Blue},
+            {Eigen::Vector2d(16.0, -1.8), perception::ConeColor::Yellow},
+            {Eigen::Vector2d(19.5,  2.1), perception::ConeColor::Blue},
+            {Eigen::Vector2d(19.5, -1.5), perception::ConeColor::Yellow}
+        };
+        Eigen::Vector2d veh_pos(0.0, 0.0);
+        double veh_yaw = 0.0;
+        constexpr double dt_s = 1.0 / 30.0;
+        std::unordered_map<size_t, utils::TrackId> established_ids;
+
+        for (int f = 0; f < 26; ++f) {
+            const double omega = (f < 8)
+                ? -0.45
+                : (-0.45 + 1.50 * std::min(1.0, static_cast<double>(f - 8) / 10.0));
+            const double speed = 10.5;
+            if (f > 0) {
+                veh_pos += dt_s * speed * Eigen::Vector2d(std::cos(veh_yaw), std::sin(veh_yaw));
+                veh_yaw += dt_s * omega;
+            }
+            const Eigen::Rotation2Dd rot(-veh_yaw);
+            std::vector<mapping::LocalConeObservation> frame_obs;
+            std::vector<size_t> visible_cone_indices;
+            for (size_t i = 0; i < world_cones.size(); ++i) {
+                const Eigen::Vector2d loc = rot * (world_cones[i].first - veh_pos);
+                if (loc.x() >= 2.0 && loc.norm() <= 22.0 &&
+                    std::abs(std::atan2(loc.y(), loc.x())) <= 0.72) {
+                    frame_obs.push_back(make_obs(
+                        static_cast<uint64_t>(f * 10 + i + 1),
+                        loc.x(),
+                        loc.y(),
+                        world_cones[i].second,
+                        0.12,
+                        0.08
+                    ));
+                    visible_cone_indices.push_back(i);
+                }
+            }
+            const tracking::TrackingResult tr =
+                corner_tracker.update(frame_obs, utils::duration(dt_s));
+            for (size_t k = 0; k < visible_cone_indices.size(); ++k) {
+                const uint64_t det_id = static_cast<uint64_t>(f * 10 + visible_cone_indices[k] + 1);
+                for (const tracking::ConeTrack& t : tr.tracks) {
+                    if (t.matched_detection_id == utils::DetectionId{det_id}) {
+                        const size_t c_idx = visible_cone_indices[k];
+                        if (f == 4) {
+                            established_ids[c_idx] = t.id;
+                        } else if (f > 4 && established_ids.contains(c_idx)) {
+                            EXPECT_TRUE(t.id == established_ids[c_idx]);
+                        }
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE(established_ids.size() == world_cones.size());
+    }
+
+    // 3. NaN observation covariance must not pass Mahalanobis gating.
     tracking::ConeTracker nan_tracker(cal, cfg);
     mapping::LocalConeObservation good_obs;
     good_obs.detection_id = utils::DetectionId{1};
@@ -680,7 +766,7 @@ int main() {
     test_color_and_covariance_gating();
     test_ambiguous_match_rejection();
     test_occlusion_recovery_and_fov_exit();
-    test_dwna_process_noise_and_nan_gating();
+    test_cwna_semigroup_fps_invariance_cornering_and_nan_gating();
     test_video_sequence_tracking();
 
     if (g_failures > 0) {

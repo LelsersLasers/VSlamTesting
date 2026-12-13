@@ -290,13 +290,15 @@ tracking:
   misses_to_lost_frames: 2
   max_lost_misses_frames: 6
   max_out_of_fov_misses_frames: 2
-  # Motion model & DWNA process noise parameters.
-  # Units: m/s, m/s^2, rad/s^2, m^2, dimless. Impact: Controls Kalman prediction spread and coasting responsiveness.
+  # Motion model & FPS-invariant CWNA maneuver/cornering process noise parameters.
+  # Units: m/s, m/s^2, rad/s^2, rad/s, s, m^2, dimless. Impact: Controls Kalman prediction spread and cornering continuity.
   default_ego_forward_speed_mps: 5.0
   initial_velocity_sigma_mps: 6.0
   longitudinal_accel_sigma_mps2: 8.0
   lateral_accel_sigma_mps2: 8.0
   yaw_accel_sigma_radps2: 2.5
+  yaw_rate_sigma_radps: 0.75
+  maneuver_correlation_time_s: 0.80
   position_process_variance_floor_m2: 1.0e-3
   coasting_velocity_damping: 0.92
   # Prediction timestep safety clamps.

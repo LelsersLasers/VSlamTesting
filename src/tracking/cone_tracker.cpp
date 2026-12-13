@@ -72,35 +72,41 @@ struct AssociationMatrices {
     f_mat(0, 2) = dt_s;
     f_mat(1, 3) = dt_s;
 
-    // Apparent acceleration from unmeasured ego yaw acceleration $\ddot{\psi}$ is $(-\ddot{\psi} p_y,\; \ddot{\psi} p_x)^\top$.
+    // Apparent acceleration of a static cone in the rotating, accelerating vehicle frame:
+    // $$ \dot{\mathbf{v}}_v = -\mathbf{a}_{\text{ego}} - \dot{\boldsymbol{\omega}} \times \mathbf{p}_v - \boldsymbol{\omega} \times \mathbf{v}_v $$
+    const double lon_accel = utils::siValue(config.longitudinal_accel_sigma);
+    const double lat_accel = utils::siValue(config.lateral_accel_sigma);
     const double yaw_accel = utils::siValue(config.yaw_accel_sigma);
-    const double sigma_ax = std::hypot(
-        utils::siValue(config.longitudinal_accel_sigma),
-        yaw_accel * std::abs(pos_m.y())
-    );
-    const double sigma_ay = std::hypot(
-        utils::siValue(config.lateral_accel_sigma),
-        yaw_accel * std::abs(pos_m.x())
-    );
+    const double yaw_rate = utils::siValue(config.yaw_rate_sigma);
+    const double var_ax =
+        lon_accel * lon_accel +
+        (yaw_accel * pos_m.y()) * (yaw_accel * pos_m.y()) +
+        (yaw_rate * vel_mps.y()) * (yaw_rate * vel_mps.y());
+    const double var_ay =
+        lat_accel * lat_accel +
+        (yaw_accel * pos_m.x()) * (yaw_accel * pos_m.x()) +
+        (yaw_rate * vel_mps.x()) * (yaw_rate * vel_mps.x());
 
-    // Discrete White-Noise Acceleration (DWNA) process covariance for piecewise-constant acceleration $\sigma_a$ [m/s^2]:
-    // $$ Q_{\text{DWNA}} = \sigma_a^2 \begin{bmatrix} \frac{1}{4}\Delta t^4 & \frac{1}{2}\Delta t^3 \\ \frac{1}{2}\Delta t^3 & \Delta t^2 \end{bmatrix} $$
+    // Continuous-time White-Noise Acceleration (CWNA) process covariance with maneuver correlation
+    // timescale $\tau_a$ [s], giving spectral density $S_a = \tau_a \sigma_a^2$ [m^2/s^3] that is
+    // dimensionally exact and satisfies the FPS-invariant semigroup property $Q(\Delta t_1 + \Delta t_2)$:
+    // $$ Q_{\text{CWNA}}(\Delta t) = S_a \begin{bmatrix} \frac{1}{3}\Delta t^3 & \frac{1}{2}\Delta t^2 \\ \frac{1}{2}\Delta t^2 & \Delta t \end{bmatrix} $$
+    const double tau_a_s = std::max(0.0, utils::siValue(config.maneuver_correlation_time));
+    const double spectral_ax = tau_a_s * var_ax;
+    const double spectral_ay = tau_a_s * var_ay;
     const double dt2 = dt_s * dt_s;
     const double dt3 = dt2 * dt_s;
-    const double dt4 = dt2 * dt2;
-    const double var_ax = sigma_ax * sigma_ax;
-    const double var_ay = sigma_ay * sigma_ay;
     const double floor_m2 = utils::siValue(config.position_process_variance_floor);
 
     Eigen::Matrix4d q_mat = Eigen::Matrix4d::Zero();
-    q_mat(0, 0) = 0.25 * dt4 * var_ax + floor_m2;
-    q_mat(1, 1) = 0.25 * dt4 * var_ay + floor_m2;
-    q_mat(0, 2) = 0.5 * dt3 * var_ax;
+    q_mat(0, 0) = (1.0 / 3.0) * dt3 * spectral_ax + floor_m2;
+    q_mat(1, 1) = (1.0 / 3.0) * dt3 * spectral_ay + floor_m2;
+    q_mat(0, 2) = 0.5 * dt2 * spectral_ax;
     q_mat(2, 0) = q_mat(0, 2);
-    q_mat(1, 3) = 0.5 * dt3 * var_ay;
+    q_mat(1, 3) = 0.5 * dt2 * spectral_ay;
     q_mat(3, 1) = q_mat(1, 3);
-    q_mat(2, 2) = dt2 * var_ax;
-    q_mat(3, 3) = dt2 * var_ay;
+    q_mat(2, 2) = dt_s * spectral_ax;
+    q_mat(3, 3) = dt_s * spectral_ay;
 
     predicted.state_covariance =
         (f_mat * track.state_covariance * f_mat.transpose() + q_mat).eval();

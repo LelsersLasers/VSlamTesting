@@ -98,6 +98,18 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "cone_tracker.mahalanobis_gate"
     );
     expect_near(
+        utils::siValue(loaded.cone_tracker.maneuver_correlation_time),
+        utils::siValue(def.cone_tracker.maneuver_correlation_time),
+        1e-12,
+        "cone_tracker.maneuver_correlation_time"
+    );
+    expect_near(
+        utils::siValue(loaded.cone_tracker.yaw_rate_sigma),
+        utils::siValue(def.cone_tracker.yaw_rate_sigma),
+        1e-12,
+        "cone_tracker.yaw_rate_sigma"
+    );
+    expect_near(
         loaded.odometry.registration.pitch_decoupling_depth_noise_scale,
         def.odometry.registration.pitch_decoupling_depth_noise_scale,
         1e-12,
