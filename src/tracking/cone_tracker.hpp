@@ -58,8 +58,8 @@ struct ConeTrackerConfig {
     utils::Acceleration longitudinal_accel_sigma{utils::acceleration(8.0)};
     utils::Acceleration lateral_accel_sigma{utils::acceleration(8.0)};
     utils::AngularAcceleration yaw_accel_sigma{utils::angularAcceleration(2.5)};
-    utils::AngularSpeed yaw_rate_sigma{utils::angularSpeed(0.35)};
-    utils::Duration maneuver_correlation_time{utils::duration(0.12)};
+    utils::AngularSpeed yaw_rate_sigma{utils::angularSpeed(0.30)};
+    utils::Duration maneuver_correlation_time{utils::duration(0.20)};
     utils::Area position_process_variance_floor{utils::area(1.0e-3)};
     double coasting_velocity_damping{0.92};
 
