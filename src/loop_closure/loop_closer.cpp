@@ -140,15 +140,20 @@ struct PoseCluster {
     return candidates;
 }
 
+struct LockedInterPassCorrespondence {
+    VerifiedLandmarkCorrespondence correspondence{};
+    double inverse_variance_weight{1.0};
+};
+
 // Collects active multi-pass locked correspondences when local tracks already own earlier-pass Confirmed landmarks.
-[[nodiscard]] std::vector<VerifiedLandmarkCorrespondence> collect_locked_inter_pass_correspondences(
+[[nodiscard]] std::vector<LockedInterPassCorrespondence> collect_locked_inter_pass_correspondences(
     std::span<const tracking::ConeTrack> tracks,
     std::span<const mapping::GlobalLandmark> landmarks,
     uint64_t current_frame,
     const geometry::Pose2d& current_pose,
     const LoopClosureConfig& config
 ) {
-    std::vector<VerifiedLandmarkCorrespondence> locked;
+    std::vector<LockedInterPassCorrespondence> locked;
     for (const mapping::GlobalLandmark& lm : landmarks) {
         if (lm.status != mapping::LandmarkStatus::Confirmed ||
             !lm.latest_track_id.has_value()) {
@@ -164,18 +169,29 @@ struct PoseCluster {
                 t.id == *lm.latest_track_id) {
                 const utils::Position2d proj_world =
                     current_pose.transform_point(t.latest_observation.position);
-                locked.push_back(VerifiedLandmarkCorrespondence{
-                    .track_id = t.id,
-                    .detection_id = *t.matched_detection_id,
-                    .landmark_id = lm.id,
-                    .landmark_created_pose_id = lm.created_pose_id,
-                    .landmark_created_frame = lm.created_frame,
-                    .color = lm.color,
-                    .local_position = t.latest_observation.position,
-                    .world_landmark_position = lm.position,
-                    .projected_world_position = proj_world,
-                    .residual_distance = utils::distance(proj_world, lm.position),
-                    .mahalanobis_distance = 0.0
+                const double obs_var_m2 =
+                    utils::siValue(t.latest_observation.covariance).trace();
+                const double lm_local_var_m2 =
+                    geometry::invert_2x2_spd(lm.local_information).trace();
+                const double total_var_m2 = std::max(
+                    config.kabsch_min_point_variance_m2,
+                    obs_var_m2 + lm_local_var_m2
+                );
+                locked.push_back(LockedInterPassCorrespondence{
+                    .correspondence = VerifiedLandmarkCorrespondence{
+                        .track_id = t.id,
+                        .detection_id = *t.matched_detection_id,
+                        .landmark_id = lm.id,
+                        .landmark_created_pose_id = lm.created_pose_id,
+                        .landmark_created_frame = lm.created_frame,
+                        .color = lm.color,
+                        .local_position = t.latest_observation.position,
+                        .world_landmark_position = lm.position,
+                        .projected_world_position = proj_world,
+                        .residual_distance = utils::distance(proj_world, lm.position),
+                        .mahalanobis_distance = 0.0
+                    },
+                    .inverse_variance_weight = 1.0 / total_var_m2
                 });
                 break;
             }
@@ -993,15 +1009,18 @@ void score_pose_cluster(
     }
     LoopClosureCandidate& best = candidates.front();
 
-    // Check against competing distinct hypotheses (e.g., periodic cone patterns along a straight or slalom).
+    // Check against competing distinct hypotheses (e.g., periodic cone patterns along a straight or
+    // slalom, or boundary partial-overlap hypotheses where a tight 3-cone true pose competes with a
+    // high-residual shifted alias). Note `total_cost` already adds `gate_m^2` per unmatched query cone.
+    const size_t min_competing_dof_inliers =
+        std::min<size_t>(3, config.min_verified_inliers);
     const double max_competing_cost =
         std::max(config.min_competing_candidate_cost, best.total_cost) *
         config.ambiguous_cost_ratio_margin;
     for (size_t i = 1; i < candidates.size(); ++i) {
         LoopClosureCandidate& alt = candidates[i];
-        if (!alt.has_cross_track_diversity ||
-            alt.rms_residual > config.max_verified_rms_residual ||
-            alt.inlier_count < config.min_verified_inliers ||
+        if (alt.rms_residual > config.max_verified_rms_residual ||
+            alt.inlier_count < min_competing_dof_inliers ||
             alt.spatial_spread < config.min_constellation_spread ||
             alt.lateral_span < config.min_lateral_span) {
             continue;
@@ -1011,7 +1030,11 @@ void score_pose_cluster(
         }
         const bool comparable_inliers =
             (alt.inlier_count + config.competing_candidate_inlier_margin >= best.inlier_count);
-        if (comparable_inliers && alt.total_cost <= max_competing_cost) {
+        const bool tighter_partial_boundary_fit =
+            (alt.inlier_count >= min_competing_dof_inliers) &&
+            (alt.rms_residual < best.rms_residual);
+        if ((comparable_inliers || tighter_partial_boundary_fit) &&
+            alt.total_cost <= max_competing_cost) {
             best.status = LoopClosureStatus::RejectedAmbiguousPattern;
             alt.status = LoopClosureStatus::RejectedAmbiguousPattern;
             return LoopClosureStatus::RejectedAmbiguousPattern;
@@ -1324,6 +1347,8 @@ void LoopCloser::reset() noexcept {
     this->prev_pose_ = geometry::Pose2d::identity();
     this->total_arc_length_m_ = 0.0;
     this->current_lap_arc_length_m_ = 0.0;
+    this->last_full_se2_arc_length_m_ = 0.0;
+    this->has_full_se2_lock_history_ = false;
     this->max_excursion_from_start_m_ = 0.0;
     this->departed_start_zone_ = false;
     this->completed_lap_count_ = 0;
@@ -1371,9 +1396,16 @@ LoopClosureResult LoopCloser::evaluate(
     result.diagnostics.completed_lap_count = this->completed_lap_count_;
     result.diagnostics.first_lap_completion_frame = this->first_lap_completion_frame_;
 
+    const std::vector<QueryCone> query_cones =
+        collect_query_cones(tracks, this->config_);
+    result.diagnostics.query_cones_count = query_cones.size();
+
     // Phase 2: Check active multi-pass track locks when already tracking confirmed earlier-pass landmarks
     // (or on sparse synthetic maps where constellation verification is not applicable).
-    std::vector<VerifiedLandmarkCorrespondence> locked_corrs =
+    // If Phase 2 is under-constrained in yaw (1 cone, or narrow baseline spread < min_track_lock_kabsch_spread_m2)
+    // or has high alignment residual while a full constellation is visible ahead, retain Phase 2 as a
+    // continuity fallback and let Phase 1 attempt full-DOF constellation alignment first.
+    std::vector<LockedInterPassCorrespondence> locked_pairs =
         collect_locked_inter_pass_correspondences(
             tracks,
             landmarks,
@@ -1381,26 +1413,47 @@ LoopClosureResult LoopCloser::evaluate(
             predicted_odometry.current_pose,
             this->config_
         );
-    const size_t active_mp_locks = locked_corrs.size();
+    const size_t active_mp_locks = locked_pairs.size();
+    const bool sparse_map_or_queries =
+        (candidate_landmarks.size() < this->config_.min_constellation_landmarks) ||
+        (query_cones.size() < this->config_.min_verified_inliers);
     const bool allow_phase2_track_lock =
         in_closed_loop ||
         (candidate_landmarks.size() < this->config_.min_constellation_landmarks);
+
+    std::optional<LoopClosureResult> phase2_fallback{};
+    bool phase2_yaw_observable = false;
+    bool phase2_anchor_valid = false;
+    Eigen::Vector2d phase2_mean_loc_m = Eigen::Vector2d::Zero();
+    Eigen::Vector2d phase2_mean_world_m = Eigen::Vector2d::Zero();
     if (allow_phase2_track_lock &&
         (active_mp_locks >= 2 || (active_mp_locks == 1 && in_closed_loop))) {
+        LoopClosureResult p2_res = result;
+        std::vector<VerifiedLandmarkCorrespondence> locked_corrs;
+        locked_corrs.reserve(active_mp_locks);
+
+        double sum_w = 0.0;
         Eigen::Vector2d mean_loc = Eigen::Vector2d::Zero();
         Eigen::Vector2d mean_world = Eigen::Vector2d::Zero();
+        Eigen::Vector2d unweighted_mean_loc = Eigen::Vector2d::Zero();
         uint64_t earliest_frame = current_frame;
         std::optional<utils::PoseId> earliest_pose_id{};
-        for (const VerifiedLandmarkCorrespondence& c : locked_corrs) {
-            mean_loc += utils::siValue(c.local_position);
-            mean_world += utils::siValue(c.world_landmark_position);
+        for (const LockedInterPassCorrespondence& lp : locked_pairs) {
+            const VerifiedLandmarkCorrespondence& c = lp.correspondence;
+            const double w = lp.inverse_variance_weight;
+            sum_w += w;
+            mean_loc += w * utils::siValue(c.local_position);
+            mean_world += w * utils::siValue(c.world_landmark_position);
+            unweighted_mean_loc += utils::siValue(c.local_position);
             if (c.landmark_created_frame < earliest_frame) {
                 earliest_frame = c.landmark_created_frame;
                 earliest_pose_id = c.landmark_created_pose_id;
             }
+            locked_corrs.push_back(c);
         }
-        mean_loc /= static_cast<double>(active_mp_locks);
-        mean_world /= static_cast<double>(active_mp_locks);
+        mean_loc /= std::max(1.0e-9, sum_w);
+        mean_world /= std::max(1.0e-9, sum_w);
+        unweighted_mean_loc /= static_cast<double>(active_mp_locks);
 
         double aligned_yaw_rad = pred_yaw_rad;
         double yaw_corr_abs_rad = 0.0;
@@ -1408,14 +1461,30 @@ LoopClosureResult LoopCloser::evaluate(
             double cross_sum = 0.0;
             double dot_sum = 0.0;
             double spread_sq = 0.0;
-            for (const VerifiedLandmarkCorrespondence& c : locked_corrs) {
-                const Eigen::Vector2d dl = utils::siValue(c.local_position) - mean_loc;
-                const Eigen::Vector2d dw = utils::siValue(c.world_landmark_position) - mean_world;
-                cross_sum += dl.x() * dw.y() - dl.y() * dw.x();
-                dot_sum += dl.dot(dw);
-                spread_sq += dl.squaredNorm();
+            double lon_spread_sq = 0.0;
+            for (size_t k = 0; k < active_mp_locks; ++k) {
+                const VerifiedLandmarkCorrespondence& c = locked_corrs[k];
+                const double w = locked_pairs[k].inverse_variance_weight;
+                const Eigen::Vector2d p_loc = utils::siValue(c.local_position);
+                const Eigen::Vector2d dl_w = p_loc - mean_loc;
+                const Eigen::Vector2d dw_w =
+                    utils::siValue(c.world_landmark_position) - mean_world;
+                cross_sum += w * (dl_w.x() * dw_w.y() - dl_w.y() * dw_w.x());
+                dot_sum += w * dl_w.dot(dw_w);
+
+                const Eigen::Vector2d dl_u = p_loc - unweighted_mean_loc;
+                spread_sq += dl_u.squaredNorm();
+                lon_spread_sq += dl_u.x() * dl_u.x();
             }
+            // Monocular cameras have tight lateral bearing precision but larger longitudinal depth
+            // noise: a 2-cone cross-track gate at the same forward range (lon_spread_sq ~ 0) cannot
+            // constrain yaw accurately without turning depth noise into bogus rotation + lever-arm
+            // lateral shift. Require either >= 3 cones or longitudinal baseline separation for 2 cones.
+            const bool bearing_constrains_yaw =
+                (active_mp_locks >= 3) ||
+                (lon_spread_sq >= 0.5 * this->config_.min_track_lock_kabsch_spread_m2);
             if (spread_sq >= this->config_.min_track_lock_kabsch_spread_m2 &&
+                bearing_constrains_yaw &&
                 (cross_sum * cross_sum + dot_sum * dot_sum) > 1.0e-6) {
                 const double kabsch_yaw = std::atan2(cross_sum, dot_sum);
                 const double dyaw =
@@ -1423,6 +1492,7 @@ LoopClosureResult LoopCloser::evaluate(
                 if (std::abs(dyaw) <= utils::siValue(this->config_.max_pose_yaw_correction)) {
                     aligned_yaw_rad = kabsch_yaw;
                     yaw_corr_abs_rad = std::abs(dyaw);
+                    phase2_yaw_observable = true;
                 }
             }
         }
@@ -1432,37 +1502,64 @@ LoopClosureResult LoopCloser::evaluate(
             geometry::Pose2d{.yaw = utils::angle(aligned_yaw_rad)}.rotation_matrix();
         const Eigen::Vector2d aligned_t = mean_world - r_aligned * mean_loc;
         const double shift_m = (aligned_t - pred_pos_m).norm();
-        if (shift_m <= utils::siValue(this->config_.max_track_lock_translation_correction)) {
-            result.aligned_odometry.current_pose.yaw = utils::angle(aligned_yaw_rad);
-            result.aligned_odometry.current_pose.translation = utils::pos2d(aligned_t);
-            result.diagnostics.pose_yaw_correction = utils::angle(yaw_corr_abs_rad);
-            result.diagnostics.pose_translation_correction = utils::length(shift_m);
+        const bool shift_within_bounds =
+            (shift_m <= utils::siValue(this->config_.max_track_lock_translation_correction));
+        double sum_sq_res_m2 = 0.0;
+        if (shift_within_bounds) {
+            p2_res.aligned_odometry.current_pose.yaw = utils::angle(aligned_yaw_rad);
+            p2_res.aligned_odometry.current_pose.translation = utils::pos2d(aligned_t);
+            p2_res.diagnostics.pose_yaw_correction = utils::angle(yaw_corr_abs_rad);
+            p2_res.diagnostics.pose_translation_correction = utils::length(shift_m);
             for (VerifiedLandmarkCorrespondence& c : locked_corrs) {
                 c.projected_world_position =
-                    result.aligned_odometry.current_pose.transform_point(c.local_position);
+                    p2_res.aligned_odometry.current_pose.transform_point(c.local_position);
                 c.residual_distance =
                     utils::distance(c.projected_world_position, c.world_landmark_position);
+                const double r_m = utils::siValue(c.residual_distance);
+                sum_sq_res_m2 += r_m * r_m;
+            }
+        } else {
+            for (const VerifiedLandmarkCorrespondence& c : locked_corrs) {
+                const double r_m = utils::siValue(c.residual_distance);
+                sum_sq_res_m2 += r_m * r_m;
             }
         }
+        const double p2_rms_m =
+            std::sqrt(sum_sq_res_m2 / static_cast<double>(active_mp_locks));
+        if (shift_within_bounds &&
+            p2_rms_m <= utils::siValue(this->config_.max_verified_rms_residual)) {
+            phase2_anchor_valid = true;
+            phase2_mean_loc_m = mean_loc;
+            phase2_mean_world_m = mean_world;
+        }
 
-        this->pending_global_reloc_.reset();
-        result.status = LoopClosureStatus::TrackingClosedLoop;
-        result.allow_inter_pass_reobservation = true;
-        result.closure_triggered_this_frame = !in_closed_loop;
-        result.earliest_matched_pose_id = earliest_pose_id;
-        result.earliest_matched_frame = earliest_frame;
-        result.active_correspondences = std::move(locked_corrs);
-        result.diagnostics.status = result.status;
-        result.diagnostics.verified_inlier_count = active_mp_locks;
-        result.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
-        result.diagnostics.total_closures_verified = this->total_closures_verified_;
-        result.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
-        return result;
+        p2_res.status = LoopClosureStatus::TrackingClosedLoop;
+        p2_res.allow_inter_pass_reobservation = true;
+        p2_res.closure_triggered_this_frame = !in_closed_loop;
+        p2_res.earliest_matched_pose_id = earliest_pose_id;
+        p2_res.earliest_matched_frame = earliest_frame;
+        p2_res.active_correspondences = std::move(locked_corrs);
+        p2_res.diagnostics.status = p2_res.status;
+        p2_res.diagnostics.verified_inlier_count = active_mp_locks;
+        p2_res.diagnostics.verified_rms_residual = utils::length(p2_rms_m);
+        p2_res.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
+        p2_res.diagnostics.total_closures_verified = this->total_closures_verified_;
+        p2_res.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
+
+        const bool phase2_full_se2_healthy =
+            phase2_yaw_observable &&
+            shift_within_bounds &&
+            (p2_rms_m <= utils::siValue(this->config_.max_verified_rms_residual));
+        if (phase2_full_se2_healthy) {
+            this->last_full_se2_arc_length_m_ = this->total_arc_length_m_;
+            this->has_full_se2_lock_history_ = true;
+        }
+        if (phase2_full_se2_healthy || sparse_map_or_queries) {
+            this->pending_global_reloc_.reset();
+            return p2_res;
+        }
+        phase2_fallback = std::move(p2_res);
     }
-
-    const std::vector<QueryCone> query_cones =
-        collect_query_cones(tracks, this->config_);
-    result.diagnostics.query_cones_count = query_cones.size();
 
     // Helper running pose-prior-free global full-map relocalization ONLY after a full lap is
     // completed and closed-loop tracking has genuinely lost lock (!in_closed_loop).
@@ -1624,6 +1721,9 @@ LoopClosureResult LoopCloser::evaluate(
     // Scale the open-loop translation and yaw search bounds with accumulated arc length
     // (~3.5% translation drift, ~0.045 deg/m yaw drift) so long-lap drift does not clip the
     // true pose while leaving closer 1-cone-shifted aliases uncontested.
+    // When `in_closed_loop` has degraded to unobservable yaw (!phase2_yaw_observable), allow yaw
+    // refinement up to `max_verification_heading_diff` so high-curvature cornering yaw slip is
+    // immediately re-locked by visible constellations without waiting out the 45-frame hold window.
     LoopClosureConfig phase1_cfg = this->config_;
     if (!in_closed_loop) {
         const double drift_scaled_trans_m = std::min(
@@ -1643,6 +1743,28 @@ LoopClosureResult LoopCloser::evaluate(
             this->config_.max_pose_yaw_correction,
             utils::Angle{utils::degAngle(drift_scaled_yaw_deg)}
         );
+    } else {
+        if (!phase2_yaw_observable) {
+            phase1_cfg.max_pose_yaw_correction = std::max(
+                this->config_.max_pose_yaw_correction,
+                this->config_.max_verification_heading_diff
+            );
+        }
+        if (this->has_full_se2_lock_history_) {
+            const double ds_since_lock_m =
+                std::max(0.0, this->total_arc_length_m_ - this->last_full_se2_arc_length_m_);
+            const double base_local_tol_m =
+                2.5 * utils::siValue(this->config_.verification_inlier_radius);
+            const double kinematic_drift_bound_m =
+                base_local_tol_m +
+                std::sin(utils::siValue(this->config_.max_verification_heading_diff)) *
+                    ds_since_lock_m;
+            phase1_cfg.max_pose_translation_correction = utils::length(std::clamp(
+                kinematic_drift_bound_m,
+                base_local_tol_m,
+                utils::siValue(this->config_.max_pose_translation_correction)
+            ));
+        }
     }
 
     const std::vector<RawPoseHypothesis> raw_hypotheses =
@@ -1701,12 +1823,41 @@ LoopClosureResult LoopCloser::evaluate(
     result.status = verification_status;
     result.diagnostics.status = verification_status;
 
+    const bool phase1_consistent_with_locked_anchor =
+        !phase2_anchor_valid ||
+        (!evaluated_candidates.empty() &&
+         utils::siValue(utils::distance(
+             evaluated_candidates.front().candidate_pose.transform_point(
+                 utils::pos2d(phase2_mean_loc_m)
+             ),
+             utils::pos2d(phase2_mean_world_m)
+         )) <= 2.0 * utils::siValue(this->config_.verification_inlier_radius));
+
     if (verification_status == LoopClosureStatus::Verified &&
-        !evaluated_candidates.empty()) {
+        !evaluated_candidates.empty() &&
+        phase1_consistent_with_locked_anchor) {
         this->pending_global_reloc_.reset();
-        ++this->total_closures_verified_;
+        this->last_full_se2_arc_length_m_ = this->total_arc_length_m_;
+        this->has_full_se2_lock_history_ = true;
         populate_accepted_closure_result(result, evaluated_candidates.front(), current_frame);
+        if (in_closed_loop) {
+            result.status = LoopClosureStatus::TrackingClosedLoop;
+            result.diagnostics.status = LoopClosureStatus::TrackingClosedLoop;
+            result.closure_triggered_this_frame = false;
+        } else {
+            ++this->total_closures_verified_;
+        }
         result.candidates = std::move(evaluated_candidates);
+    } else if (phase2_fallback.has_value()) {
+        this->pending_global_reloc_.reset();
+        phase2_fallback->candidates = std::move(evaluated_candidates);
+        phase2_fallback->diagnostics.raw_pair_hypotheses_count =
+            result.diagnostics.raw_pair_hypotheses_count;
+        phase2_fallback->diagnostics.distinct_candidates_count =
+            result.diagnostics.distinct_candidates_count;
+        phase2_fallback->diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
+        phase2_fallback->diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
+        return std::move(*phase2_fallback);
     } else {
         if (in_closed_loop) {
             result.allow_inter_pass_reobservation = true;
@@ -1811,6 +1962,10 @@ void LoopCloser::update_post_association(
 
     if (result.closure_triggered_this_frame || inter_pass_matches > 0) {
         this->last_inter_pass_match_frame_ = current_frame;
+        if (result.closure_triggered_this_frame || inter_pass_matches >= 2) {
+            this->last_full_se2_arc_length_m_ = this->total_arc_length_m_;
+            this->has_full_se2_lock_history_ = true;
+        }
         if (earliest_matched_frame < current_frame) {
             result.earliest_matched_frame = earliest_matched_frame;
             result.earliest_matched_pose_id = earliest_pose_id;

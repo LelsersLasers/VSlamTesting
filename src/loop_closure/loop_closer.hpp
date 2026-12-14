@@ -279,6 +279,8 @@ private:
     geometry::Pose2d prev_pose_{geometry::Pose2d::identity()};
     double total_arc_length_m_{0.0};
     double current_lap_arc_length_m_{0.0};
+    double last_full_se2_arc_length_m_{0.0};
+    bool has_full_se2_lock_history_{false};
     double max_excursion_from_start_m_{0.0};
     bool departed_start_zone_{false};
     uint32_t completed_lap_count_{0};

@@ -1147,7 +1147,221 @@ void test_global_map_relocalization_recovers_from_arbitrary_pose_loss() {
     }
 }
 
-// 5. End-to-end real video full-lap loop closure and lap completion verification on bcn_trackdrive.
+// 8. Verifies boundary partial-overlap ambiguity rejection, monocular cross-track 2-cone depth-noise
+// yaw immunity, and full-constellation closed-loop yaw recovery under kinematic drift bounds.
+void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() {
+    // Part A: Approaching a curved start-zone map boundary where 3 non-colinear outer-rail Pass-1
+    // cones match the true pre-boundary pose with zero residual while 5 cones roughly match a +3.5m
+    // forward-shifted alias with ~0.38m RMS. The lower-cost 3-cone full-DOF boundary fit must flag
+    // RejectedAmbiguousPattern rather than snapping +3.5m ahead onto the shifted alias.
+    {
+        const std::vector<mapping::GlobalLandmark> boundary_landmarks = {
+            make_confirmed_landmark(1, utils::pos2d(4.2, -1.85), perception::ConeColor::Blue,   1, 4, 0.0),
+            make_confirmed_landmark(2, utils::pos2d(7.7, -1.45), perception::ConeColor::Blue,   2, 5, 0.0),
+            make_confirmed_landmark(3, utils::pos2d(11.2, -0.60), perception::ConeColor::Blue,  3, 6, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(5.0,  1.85), perception::ConeColor::Yellow, 1, 4, 0.0),
+            make_confirmed_landmark(5, utils::pos2d(6.8,  2.10), perception::ConeColor::Yellow, 2, 5, 0.0),
+            make_confirmed_landmark(6, utils::pos2d(11.4, 2.45), perception::ConeColor::Yellow, 3, 6, 0.0)
+        };
+
+        // True pose is (-3.5, 0.0, 0.0), 3.5m before the start boundary; drifted odometry sits near (-1.5, 0.0, 0.0).
+        const std::vector<tracking::ConeTrack> pre_boundary_tracks = {
+            make_test_track(401, 130, utils::pos2d(7.7, -1.85), perception::ConeColor::Blue,   0.015),
+            make_test_track(402, 130, utils::pos2d(11.2,-1.45), perception::ConeColor::Blue,   0.015),
+            make_test_track(403, 130, utils::pos2d(14.7,-0.60), perception::ConeColor::Blue,   0.015),
+            make_test_track(404, 130, utils::pos2d(4.2, -1.47), perception::ConeColor::Blue,   0.015),
+            make_test_track(405, 130, utils::pos2d(5.0,  1.47), perception::ConeColor::Yellow, 0.015),
+            make_test_track(406, 130, utils::pos2d(6.8,  1.72), perception::ConeColor::Yellow, 0.015),
+            make_test_track(407, 130, utils::pos2d(11.4, 2.07), perception::ConeColor::Yellow, 0.015),
+            make_test_track(408, 130, utils::pos2d(3.0,  1.20), perception::ConeColor::Yellow, 0.015)
+        };
+        const geometry::Pose2d drifted_pre_boundary{
+            .translation = utils::pos2d(-1.5, 0.0),
+            .yaw = utils::angle(0.0)
+        };
+
+        loop_closure::LoopCloser closer;
+        const loop_closure::LoopClosureResult pre_res = closer.evaluate(
+            pre_boundary_tracks,
+            make_test_odom(130, drifted_pre_boundary),
+            boundary_landmarks
+        );
+        EXPECT_TRUE(pre_res.status == loop_closure::LoopClosureStatus::RejectedAmbiguousPattern);
+        EXPECT_TRUE(!pre_res.is_verified());
+
+        // Once the vehicle advances inside the start boundary so all 6 Pass-1 landmarks are observed,
+        // constellation verification succeeds unambiguously to < 0.02 m and < 0.2 deg.
+        const geometry::Pose2d gt_inside{
+            .translation = utils::pos2d(0.2, -0.05),
+            .yaw = utils::degAngle(1.5)
+        };
+        const geometry::Pose2d drifted_inside{
+            .translation = utils::pos2d(2.3, 0.40),
+            .yaw = utils::degAngle(-3.0)
+        };
+        std::vector<tracking::ConeTrack> inside_tracks;
+        for (size_t i = 0; i < boundary_landmarks.size(); ++i) {
+            inside_tracks.push_back(make_test_track(
+                450 + i,
+                135,
+                gt_inside.inverse_transform_point(boundary_landmarks[i].position),
+                boundary_landmarks[i].color,
+                0.015
+            ));
+        }
+        const loop_closure::LoopClosureResult inside_res = closer.evaluate(
+            inside_tracks,
+            make_test_odom(135, drifted_inside),
+            boundary_landmarks
+        );
+        EXPECT_TRUE(inside_res.status == loop_closure::LoopClosureStatus::Verified);
+        EXPECT_TRUE(inside_res.is_verified());
+        EXPECT_TRUE(
+            utils::siValue(utils::distance(inside_res.aligned_odometry.current_pose.translation, gt_inside.translation)) < 0.02
+        );
+    }
+
+    // Part B1: A 2-cone cross-track locked gate at the same forward depth (lon_spread_sq < 1.0 m^2)
+    // with opposite +-0.28m monocular range errors (~8.85 deg apparent gate rotation) must NOT convert
+    // range noise into bogus vehicle yaw or a ~1.4m lever-arm lateral swing.
+    {
+        loop_closure::LoopCloser closer;
+        mapping::GlobalLandmark gate_left =
+            make_confirmed_landmark(1, utils::pos2d(9.0,  1.8), perception::ConeColor::Blue,   1, 135, 0.0);
+        mapping::GlobalLandmark gate_right =
+            make_confirmed_landmark(2, utils::pos2d(9.0, -1.8), perception::ConeColor::Yellow, 1, 135, 0.0);
+        gate_left.latest_track_id = utils::TrackId{601};
+        gate_right.latest_track_id = utils::TrackId{602};
+        std::vector<mapping::GlobalLandmark> gate_map = {
+            gate_left,
+            gate_right,
+            make_confirmed_landmark(3, utils::pos2d(15.0,  1.8), perception::ConeColor::Blue,   2, 6, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(15.0, -1.8), perception::ConeColor::Yellow, 2, 6, 0.0)
+        };
+
+        loop_closure::LoopClosureResult seed_res{};
+        seed_res.closure_triggered_this_frame = true;
+        const std::vector<mapping::FrameLandmarkAssociation> seed_assocs = {
+            mapping::FrameLandmarkAssociation{
+                .track_id = utils::TrackId{601},
+                .detection_id = utils::DetectionId{601},
+                .landmark_id = utils::LandmarkId{1},
+                .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+                .mahalanobis_distance = 0.1
+            },
+            mapping::FrameLandmarkAssociation{
+                .track_id = utils::TrackId{602},
+                .detection_id = utils::DetectionId{602},
+                .landmark_id = utils::LandmarkId{2},
+                .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+                .mahalanobis_distance = 0.1
+            }
+        };
+        closer.update_post_association(135, geometry::Pose2d::identity(), gate_map, seed_assocs, seed_res);
+
+        const std::vector<tracking::ConeTrack> depth_noisy_gate = {
+            make_test_track(601, 136, utils::pos2d(9.28,  1.8), perception::ConeColor::Blue,   0.12),
+            make_test_track(602, 136, utils::pos2d(8.72, -1.8), perception::ConeColor::Yellow, 0.12)
+        };
+        const loop_closure::LoopClosureResult p2_gate_res = closer.evaluate(
+            depth_noisy_gate,
+            make_test_odom(136, geometry::Pose2d::identity()),
+            gate_map
+        );
+        EXPECT_TRUE(p2_gate_res.status == loop_closure::LoopClosureStatus::TrackingClosedLoop);
+        EXPECT_NEAR(utils::siValue(p2_gate_res.diagnostics.pose_yaw_correction), 0.0, 1.0e-9);
+        EXPECT_NEAR(utils::siValue(p2_gate_res.aligned_odometry.current_pose.yaw), 0.0, 1.0e-9);
+        EXPECT_NEAR(utils::siValue(p2_gate_res.aligned_odometry.current_pose.y()), 0.0, 1.0e-6);
+    }
+
+    // Part B2: When closed-loop tracking degrades to 1 locked cone (yaw-unobservable in Phase 2)
+    // and predicted yaw slips by 14.5 deg (> 10 deg default cap) in a hairpin while a 5-cone
+    // constellation is visible ahead (plus a +5.5m shifted periodic copy), Phase 1 recovers full
+    // SE(2) yaw withinTrackingClosedLoop while the kinematic drift bound rejects the +5.5m teleport.
+    {
+        loop_closure::LoopCloser closer;
+        const double pass1_corner_yaw = utils::siValue(utils::degAngle(12.0));
+        std::vector<mapping::GlobalLandmark> corner_map = {
+            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 135, pass1_corner_yaw),
+            make_confirmed_landmark(2, utils::pos2d(4.2, -1.7), perception::ConeColor::Yellow, 1, 5,   pass1_corner_yaw),
+            make_confirmed_landmark(3, utils::pos2d(7.1,  2.3), perception::ConeColor::Blue,   2, 6,   pass1_corner_yaw),
+            make_confirmed_landmark(4, utils::pos2d(7.5, -1.2), perception::ConeColor::Yellow, 2, 6,   pass1_corner_yaw),
+            make_confirmed_landmark(5, utils::pos2d(10.8, 3.1), perception::ConeColor::Blue,   3, 7,   pass1_corner_yaw)
+        };
+        corner_map[0].latest_track_id = utils::TrackId{701};
+
+        // Add a +5.5m shifted copy of the constellation (within 7.5m open-loop cap, outside closed-loop kinematic bound).
+        for (size_t i = 0; i < 5; ++i) {
+            const Eigen::Vector2d p = utils::siValue(corner_map[i].position) + Eigen::Vector2d(5.5, 0.9);
+            corner_map.push_back(make_confirmed_landmark(
+                10 + i,
+                utils::pos2d(p),
+                corner_map[i].color,
+                10 + i,
+                15 + i,
+                pass1_corner_yaw
+            ));
+        }
+
+        loop_closure::LoopClosureResult init_res{};
+        init_res.closure_triggered_this_frame = true;
+        const std::vector<mapping::FrameLandmarkAssociation> init_assocs = {
+            mapping::FrameLandmarkAssociation{
+                .track_id = utils::TrackId{701},
+                .detection_id = utils::DetectionId{701},
+                .landmark_id = utils::LandmarkId{1},
+                .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+                .mahalanobis_distance = 0.1
+            },
+            mapping::FrameLandmarkAssociation{
+                .track_id = utils::TrackId{702},
+                .detection_id = utils::DetectionId{702},
+                .landmark_id = utils::LandmarkId{2},
+                .outcome = mapping::LandmarkAssociationOutcome::MatchedExisting,
+                .mahalanobis_distance = 0.1
+            }
+        };
+        closer.update_post_association(135, geometry::Pose2d::identity(), corner_map, init_assocs, init_res);
+
+        const geometry::Pose2d gt_corner_pose{
+            .translation = utils::pos2d(0.45, 0.10),
+            .yaw = utils::degAngle(14.5)
+        };
+        const geometry::Pose2d yaw_slipped_pred{
+            .translation = utils::pos2d(0.30, -0.05),
+            .yaw = utils::degAngle(0.0)
+        };
+        std::vector<tracking::ConeTrack> corner_tracks;
+        for (size_t i = 0; i < 5; ++i) {
+            corner_tracks.push_back(make_test_track(
+                701 + i,
+                136,
+                gt_corner_pose.inverse_transform_point(corner_map[i].position),
+                corner_map[i].color,
+                0.015
+            ));
+        }
+
+        const loop_closure::LoopClosureResult rec_res = closer.evaluate(
+            corner_tracks,
+            make_test_odom(136, yaw_slipped_pred),
+            corner_map
+        );
+        EXPECT_TRUE(rec_res.status == loop_closure::LoopClosureStatus::TrackingClosedLoop);
+        EXPECT_TRUE(rec_res.is_verified());
+        EXPECT_TRUE(!rec_res.closure_triggered_this_frame);
+        const double pos_err_m = utils::siValue(
+            utils::distance(rec_res.aligned_odometry.current_pose.translation, gt_corner_pose.translation)
+        );
+        const double yaw_err_deg = std::abs(utils::degValue(
+            geometry::wrap_angle(rec_res.aligned_odometry.current_pose.yaw - gt_corner_pose.yaw)
+        ));
+        EXPECT_TRUE(pos_err_m < 0.05);
+        EXPECT_TRUE(yaw_err_deg < 0.5);
+    }
+}
+
+// 9. End-to-end real video full-lap loop closure and lap completion verification on bcn_trackdrive.
 void test_real_video_full_lap_loop_closure() {
     const std::string video_path =
         std::filesystem::exists("input/bcn_trackdrive/video.mp4")
@@ -1328,6 +1542,7 @@ int main() {
     test_post_lap_map_anchoring_and_sliding_window_relocalization();
     test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection();
     test_global_map_relocalization_recovers_from_arbitrary_pose_loss();
+    test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery();
     test_real_video_full_lap_loop_closure();
 
     if (g_failures > 0) {
