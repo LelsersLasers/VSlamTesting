@@ -297,8 +297,8 @@ tracking:
   longitudinal_accel_sigma_mps2: 8.0
   lateral_accel_sigma_mps2: 8.0
   yaw_accel_sigma_radps2: 2.5
-  yaw_rate_sigma_radps: 0.75
-  maneuver_correlation_time_s: 0.80
+  yaw_rate_sigma_radps: 0.35
+  maneuver_correlation_time_s: 0.12
   position_process_variance_floor_m2: 1.0e-3
   coasting_velocity_damping: 0.92
   # Prediction timestep safety clamps.
