@@ -1358,6 +1358,18 @@ void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() 
         ));
         EXPECT_TRUE(pos_err_m < 0.05);
         EXPECT_TRUE(yaw_err_deg < 0.5);
+
+        // If all multi-pass locks drop out on frame 137 (0 active locks, last match at frame 135),
+        // re-acquiring the constellation on frame 145 (still inside closed_loop_hold_frames = 45)
+        // must publish Verified + closure_triggered_this_frame = true so SlamBackend snaps & bridges.
+        corner_map[0].latest_track_id.reset();
+        const loop_closure::LoopClosureResult dropout_rec_res = closer.evaluate(
+            corner_tracks,
+            make_test_odom(145, yaw_slipped_pred),
+            corner_map
+        );
+        EXPECT_TRUE(dropout_rec_res.status == loop_closure::LoopClosureStatus::Verified);
+        EXPECT_TRUE(dropout_rec_res.closure_triggered_this_frame);
     }
 }
 

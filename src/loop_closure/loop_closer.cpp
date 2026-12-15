@@ -1840,7 +1840,12 @@ LoopClosureResult LoopCloser::evaluate(
         this->last_full_se2_arc_length_m_ = this->total_arc_length_m_;
         this->has_full_se2_lock_history_ = true;
         populate_accepted_closure_result(result, evaluated_candidates.front(), current_frame);
-        if (in_closed_loop) {
+        const bool recovering_from_lock_dropout =
+            !in_closed_loop ||
+            (active_mp_locks == 0 &&
+             this->last_inter_pass_match_frame_.has_value() &&
+             (*this->last_inter_pass_match_frame_ + 1 < current_frame));
+        if (!recovering_from_lock_dropout) {
             result.status = LoopClosureStatus::TrackingClosedLoop;
             result.diagnostics.status = LoopClosureStatus::TrackingClosedLoop;
             result.closure_triggered_this_frame = false;

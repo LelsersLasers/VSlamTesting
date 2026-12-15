@@ -788,12 +788,7 @@ SlamBackendResult SlamBackend::update(
         }
         const bool closes_to_start_zone =
             !build_cfg.fix_historical_poses_outside_window &&
-            (loop_closure.diagnostics.lap_completed ||
-             (loop_closure.is_verified() &&
-              loop_closure.diagnostics.active_inter_pass_matches >=
-                  this->config_.full_lap_latch_min_matches &&
-              loop_closure.earliest_matched_frame > 0 &&
-              loop_closure.earliest_matched_frame <= this->config_.reobservation_min_frame_gap));
+            loop_closure.diagnostics.lap_completed;
         if (closes_to_start_zone && !this->full_lap_closure_optimized_) {
             this->full_lap_closure_optimized_ = true;
             this->anchored_landmark_positions_.clear();

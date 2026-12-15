@@ -862,7 +862,6 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_scalar("max_historical_obs_per_landmark", sb.max_historical_obs_per_landmark);
         r.read_scalar("min_active_pass1_obs_per_landmark", sb.min_active_pass1_obs_per_landmark);
         r.read_scalar("anchored_gauge_min_landmarks", sb.anchored_gauge_min_landmarks);
-        r.read_scalar("full_lap_latch_min_matches", sb.full_lap_latch_min_matches);
         r.read_scalar("fix_historical_poses_outside_window", sb.fix_historical_poses_outside_window);
         r.read_scalar("min_active_pose_index", sb.min_active_pose_index);
         r.read_length_m("anchored_landmark_prior_sigma_m", sb.anchored_landmark_prior_sigma);

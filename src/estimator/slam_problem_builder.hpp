@@ -46,7 +46,6 @@ struct SlamBackendConfig {
     size_t max_historical_obs_per_landmark{8};
     size_t min_active_pass1_obs_per_landmark{2};
     size_t anchored_gauge_min_landmarks{2};
-    size_t full_lap_latch_min_matches{2};
     bool fix_historical_poses_outside_window{false};
     size_t min_active_pose_index{0};
     utils::Length anchored_landmark_prior_sigma{utils::length(0.05)};

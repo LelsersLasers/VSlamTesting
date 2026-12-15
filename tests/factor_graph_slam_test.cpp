@@ -1664,6 +1664,57 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
         (void)backend.update(raw_traj, landmarks);
     }
 
+    // Pre-lap standstill guard: even if start-zone landmarks (created_frame = 1) are re-verified
+    // after > 90 frames while still sitting on the start grid (!lap_completed), SlamBackend must NOT
+    // prematurely latch post-lap sliding-window anchoring before Lap 1 actually completes.
+    {
+        estimator::SlamBackendConfig tiny_win_cfg = cfg;
+        tiny_win_cfg.closed_loop_sliding_pose_window = 2;
+        estimator::SlamBackend grid_backend(tiny_win_cfg);
+        (void)grid_backend.update(raw_traj, landmarks);
+
+        std::vector<odometry::TrajectoryNode> grid_traj = raw_traj;
+        grid_traj.push_back(odometry::TrajectoryNode{
+            .pose_id = utils::PoseId{95},
+            .frame_index = 95,
+            .timestamp = utils::duration(95.0 * 0.04),
+            .world_from_vehicle = grid_traj.back().world_from_vehicle,
+            .pose_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .relative_motion = geometry::Pose2d::identity(),
+            .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .pose_observable = true,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .inlier_count = 4
+        });
+        loop_closure::LoopClosureResult grid_lc{};
+        grid_lc.status = loop_closure::LoopClosureStatus::Verified;
+        grid_lc.closure_triggered_this_frame = true;
+        grid_lc.earliest_matched_frame = 1;
+        grid_lc.aligned_odometry.frame_index = 95;
+        grid_lc.aligned_odometry.current_pose = grid_traj.back().world_from_vehicle;
+        grid_lc.diagnostics.lap_completed = false;
+        grid_lc.diagnostics.active_inter_pass_matches = 4;
+        (void)grid_backend.update(grid_traj, landmarks, grid_lc);
+
+        grid_traj.push_back(odometry::TrajectoryNode{
+            .pose_id = utils::PoseId{96},
+            .frame_index = 96,
+            .timestamp = utils::duration(96.0 * 0.04),
+            .world_from_vehicle = grid_traj.back().world_from_vehicle,
+            .pose_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .relative_motion = geometry::Pose2d::identity(),
+            .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .pose_observable = true,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .inlier_count = 4
+        });
+        const estimator::SlamBackendResult after_grid = grid_backend.update(grid_traj, landmarks);
+        EXPECT_TRUE(after_grid.diagnostics.optimized_this_frame);
+        EXPECT_TRUE(after_grid.diagnostics.pose_variables == grid_traj.size());
+    }
+
     // Frame 100: Complete Lap 1 back at origin (latches full_lap_closure_optimized_).
     append_raw_step(
         100,
