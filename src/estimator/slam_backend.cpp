@@ -231,6 +231,51 @@ void synchronize_optimized_trajectory_kinematics(
     return snap;
 }
 
+// Smoothly bridges intermediate poses `(k_prev, k_curr)` between two fixed SE(2) endpoints using
+// uniform per-step yaw-rate correction along the raw odometry chain plus linear endpoint translation closure.
+void interpolate_se2_trajectory_span(
+    std::vector<odometry::TrajectoryNode>& opt_trajectory,
+    const std::vector<odometry::TrajectoryNode>& raw_trajectory,
+    size_t k_prev,
+    size_t k_curr
+) noexcept {
+    if (k_curr <= k_prev + 1 ||
+        k_curr >= opt_trajectory.size() ||
+        k_curr >= raw_trajectory.size()) {
+        return;
+    }
+
+    geometry::Pose2d open_chain = opt_trajectory[k_prev].world_from_vehicle;
+    for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+        open_chain = open_chain.compose(raw_trajectory[j].relative_motion);
+    }
+    const geometry::Pose2d& target_end = opt_trajectory[k_curr].world_from_vehicle;
+    const double inv_span = 1.0 / static_cast<double>(k_curr - k_prev);
+    const utils::Angle dyaw_per_step = utils::angle(
+        inv_span * utils::siValue(geometry::wrap_angle(target_end.yaw - open_chain.yaw))
+    );
+
+    geometry::Pose2d arc_chain = opt_trajectory[k_prev].world_from_vehicle;
+    for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+        geometry::Pose2d corrected_step = raw_trajectory[j].relative_motion;
+        corrected_step.yaw = geometry::wrap_angle(corrected_step.yaw + dyaw_per_step);
+        arc_chain = arc_chain.compose(corrected_step);
+        if (j < k_curr) {
+            opt_trajectory[j].world_from_vehicle = arc_chain;
+        }
+    }
+
+    const Eigen::Vector2d dt_err_m =
+        utils::siValue(target_end.translation) - utils::siValue(arc_chain.translation);
+    for (size_t j = k_prev + 1; j < k_curr; ++j) {
+        const double alpha = static_cast<double>(j - k_prev) * inv_span;
+        geometry::Pose2d& interp_pose = opt_trajectory[j].world_from_vehicle;
+        interp_pose.translation = utils::pos2d(
+            utils::siValue(interp_pose.translation) + alpha * dt_err_m
+        );
+    }
+}
+
 } // namespace
 
 SlamBackend::SlamBackend(const SlamBackendConfig& config)
@@ -245,6 +290,7 @@ void SlamBackend::reset() noexcept {
     this->closure_trigger_frame_ = 0;
     this->last_closure_opt_frame_ = 0;
     this->closed_loop_window_min_pose_index_ = 0;
+    this->last_verified_pose_index_.reset();
     this->pre_closure_trajectory_poses_.clear();
     this->pre_closure_landmark_positions_.clear();
     this->anchored_landmark_positions_.clear();
@@ -484,6 +530,9 @@ SlamBackendResult SlamBackend::update(
             this->latest_result_.optimized_trajectory.size();
         this->latest_result_.diagnostics.landmark_variables =
             this->latest_result_.optimized_landmarks.size();
+        if (loop_closure.is_verified()) {
+            this->last_verified_pose_index_ = trajectory.size() - 1;
+        }
         return this->latest_result_;
     }
 
@@ -492,6 +541,7 @@ SlamBackendResult SlamBackend::update(
         build_cfg.fix_historical_poses_outside_window = true;
     }
 
+    std::optional<size_t> bridged_reloc_gap_start{};
     if ((is_post_lap_relocalization ||
          loop_closure.closure_triggered_this_frame ||
          (loop_closure.is_verified() && !this->full_lap_closure_optimized_)) &&
@@ -508,7 +558,12 @@ SlamBackendResult SlamBackend::update(
             if (shift_trans >= this->config_.relocalization_reset_trans_threshold ||
                 shift_yaw >= this->config_.relocalization_reset_yaw_threshold) {
                 // Break the closed-loop sliding window cleanly at the relocalized frame so drifted
-                // open-loop poses prior to relocalization cannot pull the vehicle back off the map.
+                // open-loop poses prior to relocalization cannot pull the vehicle back off the map,
+                // and mark any unlocalized dropout span since the last verified pose for SE(2) bridging.
+                if (this->last_verified_pose_index_.has_value() &&
+                    *this->last_verified_pose_index_ + 1 < trajectory.size() - 1) {
+                    bridged_reloc_gap_start = *this->last_verified_pose_index_;
+                }
                 this->closed_loop_window_min_pose_index_ = trajectory.size() - 1;
             }
         }
@@ -610,43 +665,23 @@ SlamBackendResult SlamBackend::update(
         result.optimized_trajectory[k] = std::move(opt_node);
     }
 
-    // Smoothly interpolate any intermediate historical poses between strided active keyframes on SE(2).
+    // Smoothly interpolate any intermediate historical poses between strided active keyframes on SE(2),
+    // as well as any unlocalized open-loop dropout gap bridged by a post-lap relocalization event.
     for (size_t m = 1; m < active_indices.size(); ++m) {
-        const size_t k_prev = active_indices[m - 1];
-        const size_t k_curr = active_indices[m];
-        if (k_curr <= k_prev + 1) {
-            continue;
-        }
-        geometry::Pose2d open_chain = result.optimized_trajectory[k_prev].world_from_vehicle;
-        for (size_t j = k_prev + 1; j <= k_curr; ++j) {
-            open_chain = open_chain.compose(trajectory[j].relative_motion);
-        }
-        const geometry::Pose2d& target_end =
-            result.optimized_trajectory[k_curr].world_from_vehicle;
-        const double inv_span = 1.0 / static_cast<double>(k_curr - k_prev);
-        const utils::Angle dyaw_per_step = utils::angle(
-            inv_span * utils::siValue(geometry::wrap_angle(target_end.yaw - open_chain.yaw))
+        interpolate_se2_trajectory_span(
+            result.optimized_trajectory,
+            trajectory,
+            active_indices[m - 1],
+            active_indices[m]
         );
-
-        geometry::Pose2d arc_chain = result.optimized_trajectory[k_prev].world_from_vehicle;
-        for (size_t j = k_prev + 1; j <= k_curr; ++j) {
-            geometry::Pose2d corrected_step = trajectory[j].relative_motion;
-            corrected_step.yaw = geometry::wrap_angle(corrected_step.yaw + dyaw_per_step);
-            arc_chain = arc_chain.compose(corrected_step);
-            if (j < k_curr) {
-                result.optimized_trajectory[j].world_from_vehicle = arc_chain;
-            }
-        }
-
-        const Eigen::Vector2d dt_err_m =
-            utils::siValue(target_end.translation) - utils::siValue(arc_chain.translation);
-        for (size_t j = k_prev + 1; j < k_curr; ++j) {
-            const double alpha = static_cast<double>(j - k_prev) * inv_span;
-            geometry::Pose2d& interp_pose = result.optimized_trajectory[j].world_from_vehicle;
-            interp_pose.translation = utils::pos2d(
-                utils::siValue(interp_pose.translation) + alpha * dt_err_m
-            );
-        }
+    }
+    if (bridged_reloc_gap_start.has_value()) {
+        interpolate_se2_trajectory_span(
+            result.optimized_trajectory,
+            trajectory,
+            *bridged_reloc_gap_start,
+            trajectory.size() - 1
+        );
     }
 
     utils::Position2d min_pos = result.optimized_trajectory.front().world_from_vehicle.translation;
@@ -738,6 +773,18 @@ SlamBackendResult SlamBackend::update(
                     );
                 }
             }
+            if (bridged_reloc_gap_start.has_value()) {
+                for (size_t j = *bridged_reloc_gap_start + 1; j + 1 < result.optimized_trajectory.size(); ++j) {
+                    const utils::VariableId bridged_var =
+                        utils::pose_variable_id(result.optimized_trajectory[j].pose_id);
+                    if (bridged_var.is_valid()) {
+                        this->warm_start_state_.set_pose(
+                            bridged_var,
+                            result.optimized_trajectory[j].world_from_vehicle
+                        );
+                    }
+                }
+            }
         }
         const bool closes_to_start_zone =
             !build_cfg.fix_historical_poses_outside_window &&
@@ -813,6 +860,10 @@ SlamBackendResult SlamBackend::update(
         .initial_cost = opt_summary.initial_cost,
         .final_cost = opt_summary.final_cost
     };
+
+    if (loop_closure.is_verified()) {
+        this->last_verified_pose_index_ = trajectory.size() - 1;
+    }
 
     this->latest_result_ = result;
     return result;

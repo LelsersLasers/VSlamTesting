@@ -1574,6 +1574,227 @@ void test_video_sequence_factor_graph_slam() {
     EXPECT_TRUE(max_ext_backend_ms < 41.7);
 }
 
+void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
+    estimator::SlamBackendConfig cfg;
+    cfg.optimize_every_n_frames = 3;
+    estimator::SlamBackend backend(cfg);
+
+    const std::vector<utils::Position2d> gt_cones = {
+        utils::pos2d(5.0,  1.8),
+        utils::pos2d(5.0, -1.8),
+        utils::pos2d(16.0, 1.8),
+        utils::pos2d(16.0,-1.8)
+    };
+    const Eigen::Matrix2d obs_cov = 0.02 * Eigen::Matrix2d::Identity();
+
+    std::vector<mapping::GlobalLandmark> landmarks;
+    for (size_t i = 0; i < gt_cones.size(); ++i) {
+        mapping::GlobalLandmark lm;
+        lm.id = utils::LandmarkId{static_cast<uint64_t>(i + 1)};
+        lm.status = mapping::LandmarkStatus::Confirmed;
+        lm.position = gt_cones[i];
+        lm.marginal_covariance = utils::cov2d(obs_cov);
+        lm.created_pose_id = utils::PoseId{1};
+        lm.created_frame = 1;
+        lm.last_observed_pose_id = utils::PoseId{2};
+        lm.last_observed_frame = 2;
+        lm.observation_count = 2;
+        landmarks.push_back(std::move(lm));
+    }
+
+    std::vector<odometry::TrajectoryNode> raw_traj;
+    auto append_raw_step = [&](uint64_t frame_idx, const geometry::Pose2d& rel_step) {
+        const geometry::Pose2d world_pose = raw_traj.empty()
+            ? rel_step
+            : raw_traj.back().world_from_vehicle.compose(rel_step);
+        const Eigen::Matrix3d step_cov =
+            Eigen::Vector3d(0.01, 0.01, 4.0e-4).asDiagonal();
+        raw_traj.push_back(odometry::TrajectoryNode{
+            .pose_id = utils::PoseId{frame_idx},
+            .frame_index = frame_idx,
+            .timestamp = utils::duration(static_cast<double>(frame_idx) * 0.04),
+            .world_from_vehicle = world_pose,
+            .pose_covariance = step_cov,
+            .relative_motion = raw_traj.empty() ? geometry::Pose2d::identity() : rel_step,
+            .relative_covariance = step_cov,
+            .pose_observable = true,
+            .estimator_state = odometry::EstimatorState::Tracking,
+            .scale_observability = odometry::ScaleObservability::Approximate,
+            .inlier_count = 4
+        });
+    };
+
+    auto add_obs = [&](size_t lm_idx, uint64_t frame_idx, const geometry::Pose2d& gt_pose) {
+        mapping::GlobalLandmark& lm = landmarks[lm_idx];
+        mapping::LocalConeObservation lobs{
+            .detection_id = utils::DetectionId{frame_idx * 10 + lm_idx},
+            .position = gt_pose.inverse_transform_point(gt_cones[lm_idx]),
+            .covariance = utils::cov2d(obs_cov)
+        };
+        lm.observation_history.push_back(mapping::LandmarkObservationRecord{
+            .pose_id = utils::PoseId{frame_idx},
+            .frame_index = frame_idx,
+            .track_id = utils::TrackId{static_cast<uint64_t>(lm_idx + 1)},
+            .detection_id = lobs.detection_id,
+            .local_observation = lobs,
+            .world_position = gt_cones[lm_idx],
+            .world_observation_covariance = utils::cov2d(obs_cov),
+            .vehicle_yaw = gt_pose.yaw
+        });
+        lm.last_observed_pose_id = utils::PoseId{frame_idx};
+        lm.last_observed_frame = frame_idx;
+        ++lm.observation_count;
+    };
+
+    // Frames 1..3: Pass-1 start observations.
+    for (uint64_t f = 1; f <= 3; ++f) {
+        const geometry::Pose2d gt_pose{
+            .translation = utils::pos2d(static_cast<double>(f - 1), 0.0),
+            .yaw = utils::angle(0.0)
+        };
+        append_raw_step(
+            f,
+            (f == 1)
+                ? gt_pose
+                : geometry::Pose2d{.translation = utils::pos2d(1.0, 0.0), .yaw = utils::angle(0.0)}
+        );
+        for (size_t i = 0; i < 4; ++i) {
+            add_obs(i, f, gt_pose);
+        }
+        (void)backend.update(raw_traj, landmarks);
+    }
+
+    // Frame 100: Complete Lap 1 back at origin (latches full_lap_closure_optimized_).
+    append_raw_step(
+        100,
+        geometry::Pose2d{.translation = utils::pos2d(-2.0, 0.0), .yaw = utils::angle(0.0)}
+    );
+    const geometry::Pose2d gt_100 = geometry::Pose2d::identity();
+    add_obs(0, 100, gt_100);
+    add_obs(1, 100, gt_100);
+    loop_closure::LoopClosureResult lap1_lc{};
+    lap1_lc.status = loop_closure::LoopClosureStatus::Verified;
+    lap1_lc.closure_triggered_this_frame = true;
+    lap1_lc.earliest_matched_frame = 1;
+    lap1_lc.aligned_odometry.frame_index = 100;
+    lap1_lc.aligned_odometry.current_pose = gt_100;
+    lap1_lc.diagnostics.lap_completed = true;
+    lap1_lc.diagnostics.completed_lap_count = 1;
+    lap1_lc.diagnostics.active_inter_pass_matches = 2;
+    const estimator::SlamBackendResult lap1_res = backend.update(raw_traj, landmarks, lap1_lc);
+
+    // Frame 101 (pose index 4): Verified closed-loop step at x = 1.0 m.
+    const geometry::Pose2d gt_101{
+        .translation = utils::pos2d(1.0, 0.0),
+        .yaw = utils::angle(0.0)
+    };
+    append_raw_step(
+        101,
+        geometry::Pose2d{.translation = utils::pos2d(1.0, 0.0), .yaw = utils::angle(0.0)}
+    );
+    add_obs(0, 101, gt_101);
+    add_obs(1, 101, gt_101);
+    loop_closure::LoopClosureResult track_lc{};
+    track_lc.status = loop_closure::LoopClosureStatus::TrackingClosedLoop;
+    track_lc.aligned_odometry.frame_index = 101;
+    track_lc.aligned_odometry.current_pose = gt_101;
+    track_lc.diagnostics.lap_completed = true;
+    track_lc.diagnostics.completed_lap_count = 1;
+    (void)backend.update(raw_traj, landmarks, track_lc);
+
+    // Frames 102..111 (pose indices 5..14): 10-frame unlocalized open-loop dropout where raw
+    // odometry drifts +2.0 deg/step (+20 deg total, ~1.57 m lateral excursion at frame 111).
+    estimator::SlamBackendResult pre_reloc_res{};
+    for (uint64_t f = 102; f <= 111; ++f) {
+        append_raw_step(
+            f,
+            geometry::Pose2d{
+                .translation = utils::pos2d(1.0, 0.0),
+                .yaw = utils::degAngle(2.0)
+            }
+        );
+        loop_closure::LoopClosureResult lost_lc{};
+        lost_lc.status = loop_closure::LoopClosureStatus::RejectedInsufficientInliers;
+        lost_lc.diagnostics.lap_completed = true;
+        lost_lc.diagnostics.completed_lap_count = 1;
+        pre_reloc_res = backend.update(raw_traj, landmarks, lost_lc);
+    }
+    // Before relocalization, the tail pose has drifted > 1.2 m laterally off y = 0.
+    EXPECT_TRUE(std::abs(utils::siValue(pre_reloc_res.current_pose.y())) > 1.20);
+
+    // Frame 112 (pose index 15): Post-lap Verified relocalization back onto true pose (12.0, 0.0, 0.0).
+    const geometry::Pose2d gt_112{
+        .translation = utils::pos2d(12.0, 0.0),
+        .yaw = utils::angle(0.0)
+    };
+    append_raw_step(
+        112,
+        geometry::Pose2d{
+            .translation = utils::pos2d(1.0, 0.0),
+            .yaw = utils::degAngle(2.0)
+        }
+    );
+    add_obs(2, 112, gt_112);
+    add_obs(3, 112, gt_112);
+    loop_closure::LoopClosureResult reloc_lc{};
+    reloc_lc.status = loop_closure::LoopClosureStatus::Verified;
+    reloc_lc.closure_triggered_this_frame = true;
+    reloc_lc.earliest_matched_frame = 1;
+    reloc_lc.aligned_odometry.frame_index = 112;
+    reloc_lc.aligned_odometry.current_pose = gt_112;
+    reloc_lc.diagnostics.lap_completed = true;
+    reloc_lc.diagnostics.completed_lap_count = 1;
+    reloc_lc.diagnostics.active_inter_pass_matches = 2;
+    const estimator::SlamBackendResult reloc_res = backend.update(raw_traj, landmarks, reloc_lc);
+
+    // 1. Relocalized tail pose aligns to ground truth (12.0, 0.0, 0.0).
+    EXPECT_TRUE(utils::siValue(utils::distance(reloc_res.current_pose.translation, gt_112.translation)) < 0.05);
+    EXPECT_TRUE(std::abs(utils::degValue(reloc_res.current_pose.yaw)) < 0.5);
+
+    // 2. Intermediate unlocalized dropout poses [5..14] (frames 102..111) are smoothly SE(2)-bridged
+    // without leaving a 1.4m spike or a discontinuous step cliff at frame 112.
+    for (size_t k = 5; k <= 14; ++k) {
+        const double expected_x = static_cast<double>(k - 3);
+        const geometry::Pose2d& bridged = reloc_res.optimized_trajectory[k].world_from_vehicle;
+        EXPECT_TRUE(std::abs(utils::siValue(bridged.x()) - expected_x) < 0.12);
+        EXPECT_TRUE(std::abs(utils::siValue(bridged.y())) < 0.08);
+    }
+    for (size_t k = 4; k < 15; ++k) {
+        const double step_m = utils::siValue(utils::distance(
+            reloc_res.optimized_trajectory[k].world_from_vehicle.translation,
+            reloc_res.optimized_trajectory[k + 1].world_from_vehicle.translation
+        ));
+        EXPECT_TRUE(step_m > 0.85 && step_m < 1.15);
+    }
+
+    // 3. Earlier converged Lap-1 poses [0..3] remain invariant, and a subsequent non-optimizing step
+    // (frame 113) preserves the bridged poses in warm_start_state().
+    for (size_t k = 0; k <= 3; ++k) {
+        const double hist_shift_m = utils::siValue(utils::distance(
+            reloc_res.optimized_trajectory[k].world_from_vehicle.translation,
+            lap1_res.optimized_trajectory[k].world_from_vehicle.translation
+        ));
+        EXPECT_TRUE(hist_shift_m < 1.0e-3);
+    }
+
+    append_raw_step(
+        113,
+        geometry::Pose2d{.translation = utils::pos2d(1.0, 0.0), .yaw = utils::angle(0.0)}
+    );
+    loop_closure::LoopClosureResult next_lc = track_lc;
+    next_lc.aligned_odometry.frame_index = 113;
+    next_lc.aligned_odometry.current_pose =
+        geometry::Pose2d{.translation = utils::pos2d(13.0, 0.0), .yaw = utils::angle(0.0)};
+    const estimator::SlamBackendResult next_res = backend.update(raw_traj, landmarks, next_lc);
+    for (size_t k = 5; k <= 14; ++k) {
+        const double persist_shift_m = utils::siValue(utils::distance(
+            next_res.optimized_trajectory[k].world_from_vehicle.translation,
+            reloc_res.optimized_trajectory[k].world_from_vehicle.translation
+        ));
+        EXPECT_TRUE(persist_shift_m < 1.0e-9);
+    }
+}
+
 void test_slam_snapshot_retroactive_publication() {
     odometry::TrajectoryNode raw_n0{
         .pose_id = utils::PoseId{1},
@@ -1734,6 +1955,7 @@ int main() {
     test_first_observation_high_variance_gate();
     test_high_drift_landmark_confirmation_and_loop_reassociation();
     test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks();
+    test_post_lap_relocalization_bridges_dropout_trajectory_span();
     test_slam_snapshot_retroactive_publication();
     test_video_sequence_factor_graph_slam();
 
