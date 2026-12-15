@@ -439,11 +439,16 @@ global_mapping:
     far_only_max_log_odds: 2.25
     confirm_log_odds: 0.0
     reject_log_odds: -1.50
-    # Tentative miss/expiry limits, per-visit corroboration, and active inter-pass match gate.
-    # Units: frames / observations / correspondences. Impact: Prevents drift or coasting frames from eroding map cones.
+    # Tentative miss/expiry limits, close-range per-visit corroboration, and active inter-pass match gate.
+    # Units: frames / m / observations / 1/m / deg / correspondences. Impact: Requires genuine close-range corroboration while preventing drift from eroding map cones.
     max_tentative_consecutive_misses: 3
     max_tentative_unseen_frames: 24
+    close_corroboration_max_range_m: 6.5
+    min_close_observations_to_certify_pass: 1
     min_observations_to_certify_pass: 5
+    same_pass_refutation_approach_margin_m: 0.35
+    max_approach_curvature_inv_m: 0.18
+    max_approach_yaw_difference_deg: 75.0
     min_inter_pass_matches_for_pruning: 3
     max_pruning_closure_rms_residual_m: 0.45
     unexplained_detection_radius_m: 1.35
@@ -453,7 +458,7 @@ global_mapping:
     min_visibility_x_m: 1.5
     tentative_max_visibility_range_m: 14.0
     confirmed_verification_min_range_m: 3.5
-    confirmed_verification_max_range_m: 8.5
+    confirmed_verification_max_range_m: 9.2
     visibility_fov_margin_deg: -4.0
     roi_border_margin_px: 6
     # 3D cone-on-cone pixel occlusion & NMS shadow margins.
@@ -465,8 +470,8 @@ global_mapping:
     # Physical ego-chassis footprint where no standing cone can physically exist without collision.
     # Units: meters (m). Impact: Sweeps phantom cones lying directly under the car's trajectory.
     chassis_footprint_min_x_m: -0.50
-    chassis_footprint_max_x_m: 6.50
-    chassis_footprint_half_width_m: 1.25
+    chassis_footprint_max_x_m: 2.20
+    chassis_footprint_half_width_m: 0.75
     # Pass-by hygiene for depth-unverified far-only hypotheses never corroborated within far_only_min_range_m.
     # Units: meters (m), observations. Impact: Prunes peripheral far-field ghosts once passed abeam.
     far_only_min_range_m: 9.5

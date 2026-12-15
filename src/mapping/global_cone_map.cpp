@@ -848,7 +848,9 @@ void fuse_observation_into_landmark(
         .observation_count = 1,
         .current_pass_observations = 1,
         .current_pass_close_observations =
-            (local_obs_range <= config.existence.far_only_min_range) ? uint32_t{1} : uint32_t{0},
+            (local_obs_range <= config.existence.close_corroboration_max_range)
+                ? uint32_t{1}
+                : uint32_t{0},
         .consecutive_misses = 0
     };
     if (meets_landmark_confirmation_criteria(lm, marginal_cov_m2.trace(), config)) {

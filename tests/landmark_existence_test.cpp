@@ -856,6 +856,196 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
     }
 }
 
+// 9. Verifies that:
+//    (a) A corner-entry ghost confirmed at intermediate range (8.8m > close_corroboration_max_range = 6.5m)
+//        does NOT certify Pass 1 and is refuted to Rejected on Pass 1 itself as the vehicle drives through
+//        the close verification zone, whereas a real rail cone corroborated within <= 6.5m certifies Pass 1
+//        and remains Confirmed through close sensor exit;
+//    (b) On a verified Lap-2 revisit after a +32 deg same-corridor corner turn (> 22 deg base heading gate),
+//        a landmark observed on Pass 1 only from pre-corner range 9.2m is shielded if a compatible detection
+//        is physically present in detected_local_cones, and refuted to Rejected when absent, while a 180 deg
+//        opposite-lane landmark stays strictly immune.
+void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
+    const mapping::CameraCalibration cal = make_test_calibration();
+
+    // Part A: Same-pass uncorroborated ghost (seen 5x at 8.8m) vs close-corroborated real rail cone.
+    {
+        mapping::GlobalConeMap gmap(cal);
+        const utils::Position2d ghost_world = utils::pos2d(10.0, -0.4);
+        const utils::Position2d real_rail_world = utils::pos2d(10.2, -2.1);
+
+        // Frames 1..5: Vehicle approaches from x = 1.2m -> 1.4m; both ghost (~8.7m) and real cone (~8.9m) are seen 5 times.
+        for (uint64_t f = 1; f <= 5; ++f) {
+            const geometry::Pose2d pose{
+                .translation = utils::pos2d(1.15 + 0.05 * static_cast<double>(f), 0.0),
+                .yaw = utils::angle(0.0)
+            };
+            (void)gmap.update(
+                {
+                    make_track(1, f, pose.inverse_transform_point(ghost_world), perception::ConeColor::Yellow),
+                    make_track(2, f, pose.inverse_transform_point(real_rail_world), perception::ConeColor::Yellow)
+                },
+                make_odom(f, pose)
+            );
+        }
+        EXPECT_TRUE(gmap.landmarks().size() == 2);
+        EXPECT_TRUE(gmap.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(gmap.landmarks()[0].current_pass_close_observations == 0);
+
+        // Frames 6..15: Vehicle drives closer (x = 2.4m -> 6.0m). Only the real rail cone continues to be detected
+        // down to ~4.7m (certifying Pass 1 with >= 2 close observations <= 6.5m), while the mid-lane ghost vanishes.
+        for (uint64_t f = 6; f <= 15; ++f) {
+            const geometry::Pose2d pose{
+                .translation = utils::pos2d(2.0 + 0.40 * static_cast<double>(f - 5), 0.0),
+                .yaw = utils::angle(0.0)
+            };
+            (void)gmap.update(
+                {make_track(2, f, pose.inverse_transform_point(real_rail_world), perception::ConeColor::Yellow)},
+                make_odom(f, pose)
+            );
+        }
+        EXPECT_TRUE(gmap.landmarks()[0].status == mapping::LandmarkStatus::Rejected);
+        EXPECT_TRUE(gmap.landmarks()[1].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(
+            gmap.landmarks()[1].current_pass_close_observations >=
+            mapping::LandmarkExistenceConfig{}.min_close_observations_to_certify_pass
+        );
+
+        // Frames 16..20: Real rail cone passes into close sensor exit (unseen at ~4.0m while a forward cone keeps
+        // the camera channel active); certified Pass-1 immunity must preserve its log-odds with zero decay.
+        const double certified_log_odds = gmap.landmarks()[1].existence_log_odds;
+        const utils::Position2d forward_cone_world = utils::pos2d(14.0, 1.9);
+        for (uint64_t f = 16; f <= 20; ++f) {
+            const geometry::Pose2d pose{
+                .translation = utils::pos2d(6.2, 0.0),
+                .yaw = utils::angle(0.0)
+            };
+            (void)gmap.update(
+                {make_track(3, f, pose.inverse_transform_point(forward_cone_world), perception::ConeColor::Blue)},
+                make_odom(f, pose)
+            );
+        }
+        EXPECT_TRUE(gmap.landmarks()[1].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(std::abs(gmap.landmarks()[1].existence_log_odds - certified_log_odds) < 1.0e-12);
+    }
+
+    // Part B: Pre-corner cross-lap curvature-consistent heading allowance (+32 deg > 22 deg base gate).
+    {
+        const mapping::GlobalMapConfig cfg{};
+        const geometry::Pose2d lap2_corner_pose{
+            .translation = utils::pos2d(4.5, 0.5),
+            .yaw = utils::degAngle(32.0)
+        };
+        const utils::Position2d pre_corner_local_on_lap2 = utils::pos2d(5.4, -0.6);
+        const utils::Position2d pre_corner_world =
+            lap2_corner_pose.transform_point(pre_corner_local_on_lap2);
+
+        mapping::LandmarkObservationRecord pass1_far_rec{};
+        pass1_far_rec.pose_id = utils::PoseId{5};
+        pass1_far_rec.frame_index = 5;
+        pass1_far_rec.track_id = utils::TrackId{1};
+        pass1_far_rec.detection_id = utils::DetectionId{1};
+        pass1_far_rec.local_observation =
+            make_track(1, 5, utils::pos2d(9.0, -2.0), perception::ConeColor::Yellow).latest_observation;
+        pass1_far_rec.world_position = pre_corner_world;
+        pass1_far_rec.vehicle_yaw = utils::degAngle(0.0);
+
+        std::vector<mapping::GlobalLandmark> lms(2);
+        lms[0].id = utils::LandmarkId{1};
+        lms[0].status = mapping::LandmarkStatus::Confirmed;
+        lms[0].position = pre_corner_world;
+        lms[0].color = perception::ConeColor::Yellow;
+        lms[0].created_frame = 1;
+        lms[0].last_observed_frame = 5;
+        lms[0].observation_count = 5;
+        lms[0].min_observed_range = utils::length(9.22);
+        lms[0].existence_log_odds = 2.25;
+        lms[0].observation_history = {pass1_far_rec};
+
+        // Second landmark is an opposite-direction (-148 deg -> 180 deg delta from +32 deg) adjacent-lane cone.
+        mapping::LandmarkObservationRecord opp_lane_rec = pass1_far_rec;
+        opp_lane_rec.vehicle_yaw = utils::degAngle(-148.0);
+        lms[1] = lms[0];
+        lms[1].id = utils::LandmarkId{2};
+        lms[1].position = lap2_corner_pose.transform_point(utils::pos2d(5.6, 1.5));
+        lms[1].color = perception::ConeColor::Blue;
+        lms[1].observation_history = {opp_lane_rec};
+
+        const odometry::OdometryResult odom = make_odom(140, lap2_corner_pose);
+        loop_closure::LoopClosureResult lc{};
+        lc.status = loop_closure::LoopClosureStatus::TrackingClosedLoop;
+        lc.aligned_odometry = odom;
+        lc.allow_inter_pass_reobservation = true;
+        lc.diagnostics.active_inter_pass_matches = 3;
+        lc.active_correspondences = {
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(5.0, 2.0),
+                .world_landmark_position = lap2_corner_pose.transform_point(utils::pos2d(5.0, 2.0))
+            },
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(5.0, -2.2),
+                .world_landmark_position = lap2_corner_pose.transform_point(utils::pos2d(5.0, -2.2))
+            },
+            loop_closure::VerifiedLandmarkCorrespondence{
+                .local_position = utils::pos2d(8.2, 2.0),
+                .world_landmark_position = lap2_corner_pose.transform_point(utils::pos2d(8.2, 2.0))
+            }
+        };
+
+        const std::vector<uint8_t> exempt = {0, 0};
+        mapping::GlobalMapDiagnostics diag{};
+
+        // (i) When a Yellow cone IS detected right at pre_corner_local_on_lap2 (even if matched elsewhere so
+        //     unmatched_local_cones is empty), protective_detections (detected_local_cones) shields lms[0].
+        const mapping::LocalConeObservation present_yellow =
+            make_track(70, 140, pre_corner_local_on_lap2, perception::ConeColor::Yellow).latest_observation;
+        const std::vector<mapping::LocalConeObservation> dets_with_yellow = {present_yellow};
+        mapping::update_negative_landmark_existence(
+            lms,
+            mapping::LandmarkExistenceFrameContext{
+                .current_frame = 140,
+                .aligned_odometry = odom,
+                .loop_closure = lc,
+                .calibration = cal,
+                .roi_mask = nullptr,
+                .detected_local_cones = dets_with_yellow,
+                .unmatched_local_cones = {},
+                .exempt_landmark_mask = exempt
+            },
+            cfg,
+            diag
+        );
+        EXPECT_TRUE(std::abs(lms[0].existence_log_odds - 2.25) < 1.0e-12);
+        EXPECT_TRUE(std::abs(lms[1].existence_log_odds - 2.25) < 1.0e-12);
+
+        // (ii) Across 5 localized corner frames with NO compatible detection near pre_corner_local_on_lap2,
+        //      lms[0] decays to Rejected, while opposite-lane lms[1] loses zero log-odds.
+        const mapping::LocalConeObservation rail_yellow =
+            make_track(71, 140, utils::pos2d(5.2, -2.5), perception::ConeColor::Yellow).latest_observation;
+        const std::vector<mapping::LocalConeObservation> dets_rail_only = {rail_yellow};
+        for (uint64_t f = 141; f <= 145; ++f) {
+            mapping::update_negative_landmark_existence(
+                lms,
+                mapping::LandmarkExistenceFrameContext{
+                    .current_frame = f,
+                    .aligned_odometry = make_odom(f, lap2_corner_pose),
+                    .loop_closure = lc,
+                    .calibration = cal,
+                    .roi_mask = nullptr,
+                    .detected_local_cones = dets_rail_only,
+                    .unmatched_local_cones = {},
+                    .exempt_landmark_mask = exempt
+                },
+                cfg,
+                diag
+            );
+        }
+        EXPECT_TRUE(lms[0].status == mapping::LandmarkStatus::Rejected);
+        EXPECT_TRUE(lms[1].status == mapping::LandmarkStatus::Confirmed);
+        EXPECT_TRUE(std::abs(lms[1].existence_log_odds - 2.25) < 1.0e-12);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -867,6 +1057,7 @@ int main() {
     test_roi_mask_ego_polygon_and_horizon_immunity();
     test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly();
     test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity();
+    test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning();
 
     if (g_failures > 0) {
         std::println(stderr, "landmark_existence_test: {} check(s) failed.", g_failures);

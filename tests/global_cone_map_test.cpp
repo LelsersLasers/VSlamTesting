@@ -1030,7 +1030,8 @@ void test_video_sequence_global_map_stability() {
     std::ranges::sort(position_drifts_m);
     const double median_shift_m = position_drifts_m.empty()
         ? 0.0
-        : position_drifts_m[position_drifts_m.size() / 2];
+        : 0.5 * (position_drifts_m[(position_drifts_m.size() - 1) / 2] +
+                 position_drifts_m[position_drifts_m.size() / 2]);
 
     std::println(
         "[Video Global Map Check (f=0..120)] confirmed: {} | tentative: {} | rejected: {} | matched obs: {} | multi-track landmarks: {} | median post-confirm shift: {:.3f}m",

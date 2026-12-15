@@ -314,7 +314,7 @@ void record_landmark_existence_hit(
         landmark.current_pass_close_observations = 0;
     }
     ++landmark.current_pass_observations;
-    if (local_obs_range <= config.existence.far_only_min_range) {
+    if (local_obs_range <= config.existence.close_corroboration_max_range) {
         ++landmark.current_pass_close_observations;
     }
     landmark.min_observed_range = std::min(landmark.min_observed_range, local_obs_range);
@@ -463,7 +463,7 @@ void update_negative_landmark_existence(
             lm.current_pass_close_observations = 0;
         }
         if (lm.status == LandmarkStatus::Confirmed &&
-            lm.current_pass_close_observations > 0 &&
+            lm.current_pass_close_observations >= ex_cfg.min_close_observations_to_certify_pass &&
             lm.current_pass_observations >= ex_cfg.min_observations_to_certify_pass) {
             continue;
         }
@@ -481,6 +481,19 @@ void update_negative_landmark_existence(
         const double xv = utils::siValue(utils::x(pos_veh));
         const double yv = utils::siValue(utils::y(pos_veh));
         const double range_m = std::hypot(xv, yv);
+
+        // Same-pass detector-flicker immunity: if a landmark already accumulated >= min_observations_to_certify_pass
+        // on this visit, exempt it while the vehicle has not approached significantly closer than min_observed_range
+        // (protecting stationary/distant boundary cones from threshold flicker while still refuting corner-entry
+        // ghosts once the vehicle drives closer into the verification zone without close corroboration).
+        const double approach_margin_m =
+            std::max(0.0, utils::siValue(ex_cfg.same_pass_refutation_approach_margin));
+        if (is_same_pass &&
+            lm.status == LandmarkStatus::Confirmed &&
+            lm.current_pass_observations >= ex_cfg.min_observations_to_certify_pass &&
+            range_m + approach_margin_m >= utils::siValue(lm.min_observed_range)) {
+            continue;
+        }
 
         // 2. Same-pass pass-by hygiene for depth-unverified far-only hypotheses that pass abeam
         //    of the vehicle without ever obtaining a close-range corroborating observation.
@@ -504,6 +517,7 @@ void update_negative_landmark_existence(
         if (lm.status == LandmarkStatus::Confirmed && !camera_channel_active) {
             continue;
         }
+        bool association_gated_by_heading = false;
         if (!is_same_pass) {
             if (!cross_lap_pose_verified) {
                 continue;
@@ -512,27 +526,43 @@ void update_negative_landmark_existence(
                 range_m > max_reobs_assoc_range_m) {
                 continue;
             }
-            if (!lm.observation_history.empty()) {
-                const double ref_yaw = loop_closure::find_pass1_vehicle_yaw_at_range(
-                    lm,
-                    range_m,
-                    config.reobservation_min_frame_gap
-                );
+            if (const LandmarkObservationRecord* ref_rec =
+                    lm.find_pass1_observation_at_range(range_m, config.reobservation_min_frame_gap)) {
                 const utils::Angle dyaw = geometry::wrap_angle(
-                    world_from_vehicle.yaw - utils::angle(ref_yaw)
+                    world_from_vehicle.yaw - ref_rec->vehicle_yaw
                 );
-                if (utils::abs(dyaw) > config.max_reobservation_yaw_difference) {
+                const utils::Angle abs_dyaw = utils::abs(dyaw);
+                const double ref_range_m =
+                    utils::siValue(ref_rec->local_observation.position).norm();
+                const double pre_corner_gap_m = std::max(0.0, ref_range_m - range_m);
+                const double approach_curvature =
+                    std::max(0.0, utils::siValue(ex_cfg.max_approach_curvature));
+                const double base_yaw_allow_rad =
+                    std::max(0.0, utils::siValue(config.max_reobservation_yaw_difference));
+                const double cap_yaw_allow_rad = std::max(
+                    base_yaw_allow_rad,
+                    utils::siValue(ex_cfg.max_approach_yaw_difference)
+                );
+                const double max_allowed_dyaw_rad = std::min(
+                    cap_yaw_allow_rad,
+                    base_yaw_allow_rad + approach_curvature * pre_corner_gap_m
+                );
+                if (utils::siValue(abs_dyaw) > max_allowed_dyaw_rad) {
                     continue;
                 }
+                association_gated_by_heading =
+                    (abs_dyaw > config.max_reobservation_yaw_difference);
             }
         }
 
+        const std::span<const LocalConeObservation> protective_detections =
+            association_gated_by_heading ? ctx.detected_local_cones : ctx.unmatched_local_cones;
         if (lm.status == LandmarkStatus::Confirmed &&
             has_nearby_unexplained_compatible_detection(
                 pos_veh,
                 range_m,
                 lm.color,
-                ctx.unmatched_local_cones,
+                protective_detections,
                 unexplained_radius_m,
                 ex_cfg.unexplained_pose_sigma_scale,
                 pose_trans_sigma_m,
@@ -542,20 +572,14 @@ void update_negative_landmark_existence(
         }
 
         // 4. Evaluate 3D projective camera/ROI/non-occlusion observability or swept ego-corridor occupancy.
-        const bool is_close_corroborated_confirmed =
-            (lm.status == LandmarkStatus::Confirmed) &&
-            (lm.min_observed_range <= ex_cfg.far_only_min_range);
-        const std::optional<ProjectedConeBox> lm_box =
-            is_close_corroborated_confirmed
-                ? project_cone_pixel_box(
-                      pos_veh,
-                      lm.color,
-                      ctx.calibration,
-                      cam_to_veh,
-                      config.cone_geometry,
-                      ex_cfg
-                  )
-                : std::nullopt;
+        const std::optional<ProjectedConeBox> lm_box = project_cone_pixel_box(
+            pos_veh,
+            lm.color,
+            ctx.calibration,
+            cam_to_veh,
+            config.cone_geometry,
+            ex_cfg
+        );
         const bool occluded_by_closer_cone =
             lm_box.has_value() &&
             is_occluded_by_closer_detection(*lm_box, detected_boxes, occ_depth_gap_m);
@@ -567,9 +591,8 @@ void update_negative_landmark_existence(
              std::abs(yv) <= chassis_half_w_m);
 
         bool in_unoccluded_camera_view = false;
-        const double min_verify_range_m = is_close_corroborated_confirmed
-            ? confirmed_min_range_m
-            : 0.0;
+        const double min_verify_range_m =
+            (lm.status == LandmarkStatus::Confirmed) ? confirmed_min_range_m : 0.0;
         const double max_verify_range_m = (lm.status == LandmarkStatus::Tentative)
             ? tentative_max_range_m
             : confirmed_max_range_m;
@@ -583,7 +606,7 @@ void update_negative_landmark_existence(
                 ex_cfg.min_visibility_x,
                 ex_cfg.visibility_fov_margin
             )) {
-            if (!is_close_corroborated_confirmed) {
+            if (!ctx.calibration.has_observable_metric_scale()) {
                 in_unoccluded_camera_view = true;
             } else if (lm_box.has_value()) {
                 in_unoccluded_camera_view = is_projected_cone_unmasked(

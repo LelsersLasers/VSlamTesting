@@ -261,9 +261,15 @@ void validate_system_config(const SystemConfig& cfg) {
     }
     if (utils::siValue(ex.max_pruning_closure_rms_residual) <= 0.0 ||
         utils::siValue(ex.unexplained_detection_radius) < 0.0 ||
-        ex.unexplained_pose_sigma_scale < 0.0) {
+        ex.unexplained_pose_sigma_scale < 0.0 ||
+        utils::siValue(ex.close_corroboration_max_range) <= 0.0 ||
+        utils::siValue(ex.close_corroboration_max_range) > utils::siValue(ex.far_only_min_range) ||
+        utils::siValue(ex.same_pass_refutation_approach_margin) < 0.0 ||
+        utils::siValue(ex.max_approach_curvature) < 0.0 ||
+        utils::degValue(ex.max_approach_yaw_difference) <= 0.0 ||
+        utils::degValue(ex.max_approach_yaw_difference) >= 90.0) {
         throw std::runtime_error(
-            "global_mapping.existence pruning RMS and unexplained-detection bounds are invalid."
+            "global_mapping.existence pruning RMS, corroboration range, and approach-heading bounds are invalid."
         );
     }
 }
@@ -613,9 +619,29 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
                 ex.max_tentative_consecutive_misses
             );
             ex_r.read_scalar("max_tentative_unseen_frames", ex.max_tentative_unseen_frames);
+            ex_r.read_length_m(
+                "close_corroboration_max_range_m",
+                ex.close_corroboration_max_range
+            );
+            ex_r.read_scalar(
+                "min_close_observations_to_certify_pass",
+                ex.min_close_observations_to_certify_pass
+            );
             ex_r.read_scalar(
                 "min_observations_to_certify_pass",
                 ex.min_observations_to_certify_pass
+            );
+            ex_r.read_length_m(
+                "same_pass_refutation_approach_margin_m",
+                ex.same_pass_refutation_approach_margin
+            );
+            ex_r.read_curvature_inv_m(
+                "max_approach_curvature_inv_m",
+                ex.max_approach_curvature
+            );
+            ex_r.read_deg_angle(
+                "max_approach_yaw_difference_deg",
+                ex.max_approach_yaw_difference
             );
             ex_r.read_scalar(
                 "min_inter_pass_matches_for_pruning",

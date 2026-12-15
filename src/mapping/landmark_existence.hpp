@@ -52,10 +52,23 @@ struct LandmarkExistenceConfig {
     uint32_t max_tentative_consecutive_misses{3};
     uint64_t max_tentative_unseen_frames{24};
 
-    // Observations within the current visit (including >= 1 close observation <= far_only_min_range)
-    // required to certify that the landmark was physically present on this pass, preventing sensor-exit
-    // blind-spot erosion while resetting to 0 on every subsequent lap/revisit.
+    // Observations within the current visit (including >= min_close_observations_to_certify_pass
+    // close observations <= close_corroboration_max_range) required to certify that the landmark
+    // was physically corroborated up close on this pass, preventing close sensor-exit blind-spot
+    // erosion while resetting to 0 on every subsequent lap/revisit. Uncorroborated same-pass
+    // landmarks (>= min_observations_to_certify_pass) are also shielded from detector-threshold
+    // flicker until the vehicle approaches at least same_pass_refutation_approach_margin closer
+    // than min_observed_range.
+    utils::Length close_corroboration_max_range{utils::length(6.5)};
+    uint32_t min_close_observations_to_certify_pass{1};
     uint32_t min_observations_to_certify_pass{5};
+    utils::Length same_pass_refutation_approach_margin{utils::length(0.35)};
+
+    // Curvature-consistent cross-lap heading allowance $\Delta\psi_{\text{reobs}} + \kappa_{\max}\max(0, r_{\text{ref}} - r)$
+    // (clamped to max_approach_yaw_difference < 90 deg) when a landmark only has pre-corner Pass-1 observations
+    // at range $r_{\text{ref}} > r$, preserving opposite-lane immunity while refuting corner-entry ghosts.
+    utils::Curvature max_approach_curvature{utils::curvature(0.18)};
+    utils::Angle max_approach_yaw_difference{utils::degAngle(75.0)};
 
     // Minimum active current-frame inter-pass landmark correspondences and maximum alignment RMS
     // residual required before applying cross-lap negative observability decay to Confirmed landmarks.
@@ -72,7 +85,7 @@ struct LandmarkExistenceConfig {
     utils::Length min_visibility_x{utils::length(1.5)};
     utils::Length tentative_max_visibility_range{utils::length(14.0)};
     utils::Length confirmed_verification_min_range{utils::length(3.5)};
-    utils::Length confirmed_verification_max_range{utils::length(8.5)};
+    utils::Length confirmed_verification_max_range{utils::length(9.2)};
     utils::Angle visibility_fov_margin{utils::degAngle(-4.0)};
     int32_t roi_border_margin_px{6};
 
@@ -82,11 +95,11 @@ struct LandmarkExistenceConfig {
     double occlusion_height_padding_ratio{0.20};
     double occlusion_min_padding_px{3.0};
 
-    // Physical swept ego-chassis corridor directly ahead of the nosecone mask where no standing cone
+    // Physical swept ego-chassis corridor directly under the vehicle body/wheels where no standing cone
     // can physically remain as the vehicle drives through (already-corroborated pass cones are exempt).
     utils::Length chassis_footprint_min_x{utils::length(-0.50)};
-    utils::Length chassis_footprint_max_x{utils::length(6.50)};
-    utils::Length chassis_footprint_half_width{utils::length(1.25)};
+    utils::Length chassis_footprint_max_x{utils::length(2.20)};
+    utils::Length chassis_footprint_half_width{utils::length(0.75)};
 
     // Pass-by hygiene for depth-unverified far-only landmarks (min_observed_range > far_only_min_range)
     // that pass abeam of the vehicle without ever obtaining a close-range corroborating observation.
