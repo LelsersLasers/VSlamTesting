@@ -529,7 +529,7 @@ void update_negative_landmark_existence(
             if (const LandmarkObservationRecord* ref_rec =
                     lm.find_pass1_observation_at_range(range_m, config.reobservation_min_frame_gap)) {
                 const utils::Angle dyaw = geometry::wrap_angle(
-                    world_from_vehicle.yaw - ref_rec->vehicle_yaw
+                    world_from_vehicle.yaw - ref_rec->vehicle_yaw_or_zero()
                 );
                 const utils::Angle abs_dyaw = utils::abs(dyaw);
                 const double ref_range_m =

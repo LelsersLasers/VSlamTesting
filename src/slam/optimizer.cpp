@@ -273,7 +273,7 @@ struct AnalyzedPatternCache {
             summary.final_step_norm = step->norm();
             if (summary.final_step_norm <= config.step_norm_tol) {
                 const bool lambda_not_inflated =
-                    (lambda <= std::max(1.0, config.initial_lambda * config.lm_inflated_lambda_factor)) ||
+                    (lambda <= config.initial_lambda * config.lm_inflated_lambda_factor) ||
                     (summary.final_gradient_inf_norm <= config.gradient_inf_tol);
                 if (trial == 0 && lambda_not_inflated) {
                     ++summary.iterations;
@@ -331,7 +331,7 @@ struct AnalyzedPatternCache {
         if (!step_accepted) {
             ++summary.iterations;
             if (summary.accepted_steps > 0) {
-                summary.status = OptimizationStatus::ConvergedRelativeCost;
+                summary.status = OptimizationStatus::TrustRegionStalled;
             } else if (any_linear_solve_succeeded) {
                 summary.status = OptimizationStatus::MaxIterationsReached;
             } else {
@@ -367,6 +367,8 @@ const char* optimization_status_to_label(OptimizationStatus status) noexcept {
             return "TRIVIAL";
         case OptimizationStatus::LinearSolverFailure:
             return "SOLVER_FAIL";
+        case OptimizationStatus::TrustRegionStalled:
+            return "LM_STALLED";
     }
     return "TRIVIAL";
 }

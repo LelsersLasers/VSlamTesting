@@ -20,7 +20,8 @@ enum class OptimizationStatus : uint8_t {
     ConvergedGradient = 2,
     MaxIterationsReached = 3,
     TrivialGraph = 4,
-    LinearSolverFailure = 5
+    LinearSolverFailure = 5,
+    TrustRegionStalled = 6
 };
 
 // Tunable convergence tolerances and Levenberg-Marquardt trust-region parameters.

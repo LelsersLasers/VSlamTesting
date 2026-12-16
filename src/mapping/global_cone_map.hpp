@@ -109,7 +109,11 @@ struct LandmarkObservationRecord {
     LocalConeObservation local_observation{};
     utils::Position2d world_position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d world_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
-    utils::Angle vehicle_yaw{utils::angle(0.0)};
+    std::optional<utils::Angle> vehicle_yaw{};
+
+    [[nodiscard]] constexpr utils::Angle vehicle_yaw_or_zero() const noexcept {
+        return this->vehicle_yaw.value_or(utils::angle(0.0));
+    }
 };
 
 // Persistent 2D cone landmark maintained in the world coordinate frame $\mathcal{F}_w$.

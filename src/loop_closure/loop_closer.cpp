@@ -1331,7 +1331,7 @@ double find_pass1_vehicle_yaw_at_range(
 ) noexcept {
     if (const mapping::LandmarkObservationRecord* rec =
             landmark.find_pass1_observation_at_range(obs_range_m, reobservation_min_frame_gap)) {
-        return utils::siValue(rec->vehicle_yaw);
+        return utils::siValue(rec->vehicle_yaw_or_zero());
     }
     return 0.0;
 }

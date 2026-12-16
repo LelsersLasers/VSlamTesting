@@ -279,7 +279,9 @@ private:
         recent_start / max_hist_kf
     );
 
-    mask[0] = 1;
+    if (utils::pose_variable_id(trajectory[0].pose_id).is_valid()) {
+        mask[0] = 1;
+    }
     for (size_t k = 0; k < recent_start; k += stride) {
         if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
             mask[k] = 1;
@@ -336,13 +338,13 @@ private:
         }
 
         if (active_pass1_count < config.min_active_pass1_obs_per_landmark) {
-            if (first_idx < n) {
+            if (first_idx < n && utils::pose_variable_id(trajectory[first_idx].pose_id).is_valid()) {
                 mask[first_idx] = 1;
             }
-            if (min_range_idx < n) {
+            if (min_range_idx < n && utils::pose_variable_id(trajectory[min_range_idx].pose_id).is_valid()) {
                 mask[min_range_idx] = 1;
             }
-            if (last_pass1_idx < n) {
+            if (last_pass1_idx < n && utils::pose_variable_id(trajectory[last_pass1_idx].pose_id).is_valid()) {
                 mask[last_pass1_idx] = 1;
             }
         }
@@ -498,7 +500,7 @@ void collect_valid_landmark_observations(
     const utils::VariableId cur_pose_var =
         utils::pose_variable_id(rec.pose_id);
 
-    double state_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw);
+    double state_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw_or_zero());
     if (ref_pose_var.is_valid() && initial_state.contains(ref_pose_var)) {
         state_ref_yaw = utils::siValue(initial_state.pose(ref_pose_var).yaw);
     } else if (warm_start_state != nullptr && ref_pose_var.is_valid() &&
@@ -512,11 +514,9 @@ void collect_valid_landmark_observations(
     ));
     double effective_dyaw = state_dyaw;
 
-    const double rec_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw);
-    const double rec_cur_yaw = utils::siValue(rec.vehicle_yaw);
-    if (std::abs(rec_ref_yaw) > 1.0e-9 || std::abs(rec_cur_yaw) > 1.0e-9) {
+    if (best_pass1_rec->vehicle_yaw.has_value() && rec.vehicle_yaw.has_value()) {
         const double rec_dyaw = std::abs(utils::siValue(
-            geometry::wrap_angle(utils::angle(rec_cur_yaw - rec_ref_yaw))
+            geometry::wrap_angle(*rec.vehicle_yaw - *best_pass1_rec->vehicle_yaw)
         ));
         effective_dyaw = std::min(state_dyaw, rec_dyaw);
     }
@@ -586,15 +586,6 @@ void collect_valid_landmark_observations(
         if (warm_start_state != nullptr && warm_start_state->contains(lm_var)) {
             init_lm_pos = warm_start_state->landmark(lm_var);
         }
-        bool landmark_registered = false;
-        auto ensure_landmark_registered = [&]() {
-            if (!landmark_registered) {
-                problem.initial_state.set_landmark(lm_var, init_lm_pos);
-                ++problem.landmark_variable_count;
-                landmark_registered = true;
-            }
-        };
-
         const bool has_fixed_anchor_pos =
             (anchored_landmark_positions != nullptr) &&
             anchored_landmark_positions->contains(lm_var);
@@ -603,31 +594,38 @@ void collect_valid_landmark_observations(
             (historical_obs_count > 0 || has_fixed_anchor_pos) &&
             ((warm_start_state != nullptr && warm_start_state->contains(lm_var)) ||
              has_fixed_anchor_pos);
-        if (anchored_by_fixed_history) {
-            ensure_landmark_registered();
-            const utils::Position2d prior_lm_pos = has_fixed_anchor_pos
-                ? anchored_landmark_positions->at(lm_var)
-                : init_lm_pos;
-            const size_t effective_hist_obs = std::max<size_t>(
-                1,
-                std::min<size_t>(
-                    std::max<size_t>(historical_obs_count, 1),
-                    config.max_historical_obs_per_landmark
-                )
-            );
-            const double scaled_var_m2 =
-                (base_prior_sigma_m * base_prior_sigma_m) /
-                static_cast<double>(effective_hist_obs);
-            const Eigen::Matrix2d lm_prior_cov =
-                scaled_var_m2 * Eigen::Matrix2d::Identity();
-            problem.graph.emplace_factor<slam::LandmarkPriorFactor>(
-                lm_var,
-                prior_lm_pos,
-                lm_prior_cov
-            );
-            ++problem.prior_factor_count;
-            ++anchored_landmark_count;
-        }
+        bool landmark_registered = false;
+        auto ensure_landmark_registered = [&]() {
+            if (!landmark_registered) {
+                problem.initial_state.set_landmark(lm_var, init_lm_pos);
+                ++problem.landmark_variable_count;
+                landmark_registered = true;
+                if (anchored_by_fixed_history) {
+                    const utils::Position2d prior_lm_pos = has_fixed_anchor_pos
+                        ? anchored_landmark_positions->at(lm_var)
+                        : init_lm_pos;
+                    const size_t effective_hist_obs = std::max<size_t>(
+                        1,
+                        std::min<size_t>(
+                            std::max<size_t>(historical_obs_count, 1),
+                            config.max_historical_obs_per_landmark
+                        )
+                    );
+                    const double scaled_var_m2 =
+                        (base_prior_sigma_m * base_prior_sigma_m) /
+                        static_cast<double>(effective_hist_obs);
+                    const Eigen::Matrix2d lm_prior_cov =
+                        scaled_var_m2 * Eigen::Matrix2d::Identity();
+                    problem.graph.emplace_factor<slam::LandmarkPriorFactor>(
+                        lm_var,
+                        prior_lm_pos,
+                        lm_prior_cov
+                    );
+                    ++problem.prior_factor_count;
+                    ++anchored_landmark_count;
+                }
+            }
+        };
 
         const ObservationPassPartition partition =
             partition_observation_passes(valid_records, config);

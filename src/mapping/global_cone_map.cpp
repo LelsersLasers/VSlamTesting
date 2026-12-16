@@ -262,9 +262,9 @@ struct LandmarkAssociationMatrices {
         !earlier_pass_lm.observation_history.empty() &&
         !current_pass_lm.observation_history.empty()) {
         const utils::Angle earlier_yaw =
-            earlier_pass_lm.observation_history.front().vehicle_yaw;
+            earlier_pass_lm.observation_history.front().vehicle_yaw_or_zero();
         const utils::Angle current_yaw =
-            current_pass_lm.observation_history.front().vehicle_yaw;
+            current_pass_lm.observation_history.front().vehicle_yaw_or_zero();
         const utils::Angle dyaw = geometry::wrap_angle(current_yaw - earlier_yaw);
         if (utils::abs(dyaw) > config.max_inter_pass_heading_diff) {
             return false;
@@ -524,7 +524,7 @@ void enforce_symmetric_track_ownership_and_handoff(
                     lm,
                     utils::siValue(obs.record.local_observation.position).norm(),
                     current_frame,
-                    utils::siValue(obs.record.vehicle_yaw),
+                    utils::siValue(obs.record.vehicle_yaw_or_zero()),
                     is_same_recent_track,
                     allow_inter_pass_reobs,
                     landmarks.size(),
@@ -664,7 +664,7 @@ void enforce_symmetric_track_ownership_and_handoff(
                 lm,
                 utils::siValue(frame_obs[c].record.local_observation.position).norm(),
                 frame_obs[c].record.frame_index,
-                utils::siValue(frame_obs[c].record.vehicle_yaw),
+                utils::siValue(frame_obs[c].record.vehicle_yaw_or_zero()),
                 owns_same_recent_track,
                 allow_inter_pass_reobs,
                 landmarks.size(),
@@ -1030,7 +1030,8 @@ void deduplicate_converged_landmarks(
                         config.reobservation_min_frame_gap
                     );
                     const utils::Angle dyaw = geometry::wrap_angle(
-                        utils::angle(yaw_earlier) - later_lm.observation_history.front().vehicle_yaw
+                        utils::angle(yaw_earlier) -
+                        later_lm.observation_history.front().vehicle_yaw_or_zero()
                     );
                     if (utils::abs(dyaw) > config.max_inter_pass_heading_diff) {
                         continue;
@@ -1539,7 +1540,7 @@ void GlobalConeMap::sync_optimized_landmarks(
 
         const std::optional<utils::Angle> prev_created_yaw =
             !lm.observation_history.empty()
-                ? std::optional<utils::Angle>(lm.observation_history.front().vehicle_yaw)
+                ? lm.observation_history.front().vehicle_yaw
                 : std::nullopt;
         lm.position = opt.position;
         lm.marginal_covariance = opt.marginal_covariance;
@@ -1556,7 +1557,8 @@ void GlobalConeMap::sync_optimized_landmarks(
             }
         } else if (opt.optimized_created_yaw.has_value() && !lm.observation_history.empty()) {
             const utils::Angle dyaw = geometry::wrap_angle(
-                *opt.optimized_created_yaw - lm.observation_history.front().vehicle_yaw
+                *opt.optimized_created_yaw -
+                lm.observation_history.front().vehicle_yaw_or_zero()
             );
             if (std::abs(utils::siValue(dyaw)) > 1.0e-9) {
                 for (LandmarkObservationRecord& rec : lm.observation_history) {
@@ -1564,16 +1566,18 @@ void GlobalConeMap::sync_optimized_landmarks(
                         lm.created_frame + this->config.reobservation_min_frame_gap) {
                         break;
                     }
-                    rec.vehicle_yaw = geometry::wrap_angle(rec.vehicle_yaw + dyaw);
+                    rec.vehicle_yaw = geometry::wrap_angle(rec.vehicle_yaw_or_zero() + dyaw);
                 }
             }
         }
 
         // Rotate cumulative local measurement Fisher information by any SLAM heading correction
         // on the landmark's creation pose without injecting global open-loop pose uncertainty from T_0.
-        if (prev_created_yaw.has_value() && !lm.observation_history.empty()) {
+        if (prev_created_yaw.has_value() &&
+            !lm.observation_history.empty() &&
+            lm.observation_history.front().vehicle_yaw.has_value()) {
             const utils::Angle created_dyaw = geometry::wrap_angle(
-                lm.observation_history.front().vehicle_yaw - *prev_created_yaw
+                *lm.observation_history.front().vehicle_yaw - *prev_created_yaw
             );
             if (std::abs(utils::siValue(created_dyaw)) > 1.0e-9) {
                 const Eigen::Matrix2d r_delta =
