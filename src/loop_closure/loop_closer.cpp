@@ -1012,8 +1012,10 @@ void score_pose_cluster(
     // Check against competing distinct hypotheses (e.g., periodic cone patterns along a straight or
     // slalom, or boundary partial-overlap hypotheses where a tight 3-cone true pose competes with a
     // high-residual shifted alias). Note `total_cost` already adds `gate_m^2` per unmatched query cone.
-    const size_t min_competing_dof_inliers =
-        std::min<size_t>(3, config.min_verified_inliers);
+    const size_t min_competing_dof_inliers = std::min(
+        config.min_competing_candidate_inliers,
+        config.min_verified_inliers
+    );
     const double max_competing_cost =
         std::max(config.min_competing_candidate_cost, best.total_cost) *
         config.ambiguous_cost_ratio_margin;
@@ -1481,8 +1483,10 @@ LoopClosureResult LoopCloser::evaluate(
             // constrain yaw accurately without turning depth noise into bogus rotation + lever-arm
             // lateral shift. Require either >= 3 cones or longitudinal baseline separation for 2 cones.
             const bool bearing_constrains_yaw =
-                (active_mp_locks >= 3) ||
-                (lon_spread_sq >= 0.5 * this->config_.min_track_lock_kabsch_spread_m2);
+                (active_mp_locks >= this->config_.min_track_lock_full_bearing_cones) ||
+                (lon_spread_sq >=
+                 this->config_.min_track_lock_lon_spread_ratio *
+                     this->config_.min_track_lock_kabsch_spread_m2);
             if (spread_sq >= this->config_.min_track_lock_kabsch_spread_m2 &&
                 bearing_constrains_yaw &&
                 (cross_sum * cross_sum + dot_sum * dot_sum) > 1.0e-6) {
@@ -1754,7 +1758,8 @@ LoopClosureResult LoopCloser::evaluate(
             const double ds_since_lock_m =
                 std::max(0.0, this->total_arc_length_m_ - this->last_full_se2_arc_length_m_);
             const double base_local_tol_m =
-                2.5 * utils::siValue(this->config_.verification_inlier_radius);
+                this->config_.closed_loop_base_trans_inlier_scale *
+                utils::siValue(this->config_.verification_inlier_radius);
             const double kinematic_drift_bound_m =
                 base_local_tol_m +
                 std::sin(utils::siValue(this->config_.max_verification_heading_diff)) *
@@ -1831,7 +1836,8 @@ LoopClosureResult LoopCloser::evaluate(
                  utils::pos2d(phase2_mean_loc_m)
              ),
              utils::pos2d(phase2_mean_world_m)
-         )) <= 2.0 * utils::siValue(this->config_.verification_inlier_radius));
+         )) <= this->config_.track_lock_anchor_consistency_inlier_scale *
+                   utils::siValue(this->config_.verification_inlier_radius));
 
     if (verification_status == LoopClosureStatus::Verified &&
         !evaluated_candidates.empty() &&

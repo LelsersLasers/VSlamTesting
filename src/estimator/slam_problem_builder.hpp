@@ -55,6 +55,7 @@ struct SlamBackendConfig {
     utils::Angle closed_loop_window_prior_yaw_sigma{utils::degAngle(15.0)};
     utils::Length relocalization_reset_trans_threshold{utils::length(0.75)};
     utils::Angle relocalization_reset_yaw_threshold{utils::degAngle(4.0)};
+    size_t relocalization_anchor_min_matches{2};
 
     // Huber-gated trailing window parameters for synchronizing trajectory velocity/yaw-rate kinematics.
     utils::Speed max_kinematic_sync_dv{utils::speed(3.5)};

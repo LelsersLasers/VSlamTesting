@@ -89,6 +89,7 @@ struct GlobalMapConfig {
     utils::Length corridor_max_initialization_range{utils::length(9.0)};
     utils::Length corridor_min_distinct_separation{utils::length(1.60)};
     utils::Length inter_pass_handoff_max_distance{utils::length(1.45)};
+    size_t post_lap_new_landmark_min_matches{2};
     uint64_t closed_loop_hold_frames{45};
 
     utils::Length duplicate_merge_max_distance{utils::length(0.65)};

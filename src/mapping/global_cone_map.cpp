@@ -1712,7 +1712,7 @@ GlobalMapResult GlobalConeMap::update(
          has_observable_inter_pass_se2_lock(
              loop_res,
              loop_res.aligned_odometry.current_pose,
-             2,
+             this->config.post_lap_new_landmark_min_matches,
              this->config.loop_closure.min_track_lock_kabsch_spread_m2,
              this->config.loop_closure.max_verified_rms_residual
          ));

@@ -441,7 +441,7 @@ global_mapping:
     reject_log_odds: -1.50
     # Tentative miss/expiry limits, close-range per-visit corroboration, and active inter-pass match gate.
     # Units: frames / m / observations / 1/m / deg / correspondences. Impact: Requires genuine close-range corroboration while preventing drift from eroding map cones.
-    max_tentative_consecutive_misses: 3
+    max_tentative_consecutive_misses_frames: 3
     max_tentative_unseen_frames: 24
     close_corroboration_max_range_m: 6.5
     min_close_observations_to_certify_pass: 1
@@ -496,6 +496,7 @@ global_mapping:
   corridor_max_initialization_range_m: 9.0
   corridor_min_distinct_separation_m: 1.60
   inter_pass_handoff_max_distance_m: 1.45
+  post_lap_new_landmark_min_matches: 2
   # Converged duplicate landmark merging.
   # Units: m, sigma, ratio. Impact: Merges split landmarks without fusing distinct nearby cones.
   duplicate_merge_max_distance_m: 0.65
@@ -529,6 +530,8 @@ loop_closure:
   open_loop_trans_drift_per_m: 0.035
   open_loop_yaw_drift_deg_per_m: 0.045
   max_drift_search_radius_fraction: 0.65
+  closed_loop_base_trans_inlier_scale: 2.5
+  track_lock_anchor_consistency_inlier_scale: 2.0
   # Global full-map relocalization (active post-lap only when local tracking loses lock).
   # Units: count, m, deg, ratio, frames. Impact: Requires multi-frame temporal confirmation to prevent false snaps.
   global_reloc_min_inliers: 5
@@ -565,8 +568,9 @@ loop_closure:
   min_competing_candidate_cost: 0.02
   competing_candidate_min_overlap_ratio: 0.5
   competing_candidate_inlier_margin: 1
+  min_competing_candidate_inliers: 3
   # Correspondence cost weighting, color evidence penalties, and Kabsch conditioning.
-  # Units: cost, m^2, m^2/sigma. Impact: Balances geometric residual vs color evidence in constellation alignment.
+  # Units: cost, m^2, m^2/sigma, count, ratio. Impact: Balances geometric residual vs color evidence and monocular yaw observability.
   unknown_color_evidence_penalty: 0.15
   uninformative_color_mismatch_penalty: 0.10
   max_color_cosine_penalty: 0.25
@@ -575,6 +579,8 @@ loop_closure:
   correspondence_max_color_cost_allowance: 0.50
   kabsch_min_point_variance_m2: 0.02
   min_track_lock_kabsch_spread_m2: 2.0
+  min_track_lock_full_bearing_cones: 3
+  min_track_lock_lon_spread_ratio: 0.5
   # Lap completion gate criteria.
   # Units: frames, m, deg, count, ratio. Impact: Certifies full-lap return to start/finish zone.
   start_zone_max_frame: 60
@@ -648,6 +654,7 @@ slam_backend:
   closed_loop_window_prior_yaw_sigma_deg: 15.0
   relocalization_reset_trans_threshold_m: 0.75
   relocalization_reset_yaw_threshold_deg: 4.0
+  relocalization_anchor_min_matches: 2
   # Huber-gated trailing window for synchronizing SLAM-optimized velocity & yaw rate.
   # Units: m/s, rad/s, frames, s. Impact: Smoothly transfers SLAM trajectory corrections to speed telemetry.
   max_kinematic_sync_dv_mps: 3.5

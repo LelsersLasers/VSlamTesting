@@ -267,9 +267,24 @@ void validate_system_config(const SystemConfig& cfg) {
         utils::siValue(ex.same_pass_refutation_approach_margin) < 0.0 ||
         utils::siValue(ex.max_approach_curvature) < 0.0 ||
         utils::degValue(ex.max_approach_yaw_difference) <= 0.0 ||
-        utils::degValue(ex.max_approach_yaw_difference) >= 90.0) {
+        utils::degValue(ex.max_approach_yaw_difference) >= 90.0 ||
+        utils::siValue(ex.tentative_max_visibility_range) <= 0.0 ||
+        utils::siValue(ex.confirmed_verification_min_range) < 0.0 ||
+        utils::siValue(ex.confirmed_verification_min_range) >
+            utils::siValue(ex.confirmed_verification_max_range) ||
+        utils::siValue(ex.chassis_footprint_min_x) >
+            utils::siValue(ex.chassis_footprint_max_x) ||
+        utils::siValue(ex.chassis_footprint_half_width) < 0.0) {
         throw std::runtime_error(
-            "global_mapping.existence pruning RMS, corroboration range, and approach-heading bounds are invalid."
+            "global_mapping.existence pruning RMS, corroboration/visibility range, chassis, and approach-heading bounds are invalid."
+        );
+    }
+    const auto& lc = cfg.global_map.loop_closure;
+    if (lc.closed_loop_base_trans_inlier_scale <= 0.0 ||
+        lc.track_lock_anchor_consistency_inlier_scale <= 0.0 ||
+        lc.min_track_lock_lon_spread_ratio < 0.0) {
+        throw std::runtime_error(
+            "loop_closure track-lock inlier and longitudinal spread scales must be valid."
         );
     }
 }
@@ -615,7 +630,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             ex_r.read_scalar("confirm_log_odds", ex.confirm_log_odds);
             ex_r.read_scalar("reject_log_odds", ex.reject_log_odds);
             ex_r.read_scalar(
-                "max_tentative_consecutive_misses",
+                "max_tentative_consecutive_misses_frames",
                 ex.max_tentative_consecutive_misses
             );
             ex_r.read_scalar("max_tentative_unseen_frames", ex.max_tentative_unseen_frames);
@@ -727,6 +742,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_length_m("corridor_max_initialization_range_m", gm.corridor_max_initialization_range);
         r.read_length_m("corridor_min_distinct_separation_m", gm.corridor_min_distinct_separation);
         r.read_length_m("inter_pass_handoff_max_distance_m", gm.inter_pass_handoff_max_distance);
+        r.read_scalar("post_lap_new_landmark_min_matches", gm.post_lap_new_landmark_min_matches);
         r.read_length_m("duplicate_merge_max_distance_m", gm.duplicate_merge_max_distance);
         r.read_scalar(
             "duplicate_merge_mahalanobis_gate_sigma",
@@ -763,6 +779,14 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_scalar("open_loop_trans_drift_per_m", lc.open_loop_trans_drift_per_m);
         r.read_scalar("open_loop_yaw_drift_deg_per_m", lc.open_loop_yaw_drift_deg_per_m);
         r.read_scalar("max_drift_search_radius_fraction", lc.max_drift_search_radius_fraction);
+        r.read_scalar(
+            "closed_loop_base_trans_inlier_scale",
+            lc.closed_loop_base_trans_inlier_scale
+        );
+        r.read_scalar(
+            "track_lock_anchor_consistency_inlier_scale",
+            lc.track_lock_anchor_consistency_inlier_scale
+        );
         r.read_scalar("global_reloc_min_inliers", lc.global_reloc_min_inliers);
         r.read_length_m("global_reloc_max_rms_residual_m", lc.global_reloc_max_rms_residual);
         r.read_length_m(
@@ -819,6 +843,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             lc.competing_candidate_min_overlap_ratio
         );
         r.read_scalar("competing_candidate_inlier_margin", lc.competing_candidate_inlier_margin);
+        r.read_scalar("min_competing_candidate_inliers", lc.min_competing_candidate_inliers);
         r.read_scalar("unknown_color_evidence_penalty", lc.unknown_color_evidence_penalty);
         r.read_scalar(
             "uninformative_color_mismatch_penalty",
@@ -836,6 +861,14 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         );
         r.read_scalar("kabsch_min_point_variance_m2", lc.kabsch_min_point_variance_m2);
         r.read_scalar("min_track_lock_kabsch_spread_m2", lc.min_track_lock_kabsch_spread_m2);
+        r.read_scalar(
+            "min_track_lock_full_bearing_cones",
+            lc.min_track_lock_full_bearing_cones
+        );
+        r.read_scalar(
+            "min_track_lock_lon_spread_ratio",
+            lc.min_track_lock_lon_spread_ratio
+        );
         r.read_scalar("start_zone_max_frame", lc.start_zone_max_frame);
         r.read_length_m("start_zone_landmark_radius_m", lc.start_zone_landmark_radius);
         r.read_length_m("min_lap_arc_length_m", lc.min_lap_arc_length);
@@ -909,6 +942,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             "relocalization_reset_yaw_threshold_deg",
             sb.relocalization_reset_yaw_threshold
         );
+        r.read_scalar("relocalization_anchor_min_matches", sb.relocalization_anchor_min_matches);
         r.read_speed_mps("max_kinematic_sync_dv_mps", sb.max_kinematic_sync_dv);
         r.read_ang_speed_radps("max_kinematic_sync_dw_radps", sb.max_kinematic_sync_dw);
         r.read_scalar("kinematic_sync_window_frames", sb.kinematic_sync_window_frames);

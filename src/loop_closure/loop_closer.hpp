@@ -65,6 +65,8 @@ struct LoopClosureConfig {
     double open_loop_trans_drift_per_m{0.035};
     double open_loop_yaw_drift_deg_per_m{0.045};
     double max_drift_search_radius_fraction{0.65};
+    double closed_loop_base_trans_inlier_scale{2.5};
+    double track_lock_anchor_consistency_inlier_scale{2.0};
 
     // Global full-map relocalization fallback parameters (active ONLY once a full lap has
     // completed and local closed-loop tracking has genuinely lost lock).
@@ -102,6 +104,7 @@ struct LoopClosureConfig {
     double min_competing_candidate_cost{0.02};
     double competing_candidate_min_overlap_ratio{0.5};
     size_t competing_candidate_inlier_margin{1};
+    size_t min_competing_candidate_inliers{3};
 
     // Correspondence cost weighting, color evidence penalties, and Kabsch conditioning.
     double unknown_color_evidence_penalty{0.15};
@@ -112,6 +115,8 @@ struct LoopClosureConfig {
     double correspondence_max_color_cost_allowance{0.50};
     double kabsch_min_point_variance_m2{0.02};
     double min_track_lock_kabsch_spread_m2{2.0};
+    size_t min_track_lock_full_bearing_cones{3};
+    double min_track_lock_lon_spread_ratio{0.5};
 
     // Lap completion verification parameters.
     uint64_t start_zone_max_frame{60};

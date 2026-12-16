@@ -21,8 +21,6 @@ namespace ui {
 namespace {
 
 inline constexpr size_t CONE_RING_SEGMENTS = 8;
-inline constexpr double CONE_TOP_RADIUS_RATIO = 0.22;
-inline constexpr float SCREEN_CULL_MARGIN_PX = 140.0f;
 
 // Single 3D cone instance in the vehicle frame $\mathcal{F}_v$ queued for painter-sorted AR rendering.
 struct ConeOverlayItem {

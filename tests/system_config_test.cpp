@@ -133,8 +133,14 @@ void test_top_level_yaml_strict_and_matches_defaults() {
     );
     expect_true(
         loaded.global_map.existence.min_inter_pass_matches_for_pruning ==
-            def.global_map.existence.min_inter_pass_matches_for_pruning,
-        "global_map.existence.min_inter_pass_matches_for_pruning"
+            def.global_map.existence.min_inter_pass_matches_for_pruning &&
+            loaded.global_map.existence.max_tentative_consecutive_misses ==
+                def.global_map.existence.max_tentative_consecutive_misses &&
+            loaded.global_map.existence.min_close_observations_to_certify_pass ==
+                def.global_map.existence.min_close_observations_to_certify_pass &&
+            loaded.global_map.post_lap_new_landmark_min_matches ==
+                def.global_map.post_lap_new_landmark_min_matches,
+        "global_map existence and post-lap match counts"
     );
     expect_near(
         utils::siValue(loaded.global_map.existence.unexplained_detection_radius),
@@ -143,10 +149,58 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "global_map.existence.unexplained_detection_radius"
     );
     expect_near(
+        utils::siValue(loaded.global_map.existence.close_corroboration_max_range),
+        utils::siValue(def.global_map.existence.close_corroboration_max_range),
+        1e-12,
+        "global_map.existence.close_corroboration_max_range"
+    );
+    expect_near(
+        utils::siValue(loaded.global_map.existence.max_approach_curvature),
+        utils::siValue(def.global_map.existence.max_approach_curvature),
+        1e-12,
+        "global_map.existence.max_approach_curvature"
+    );
+    expect_near(
+        utils::degValue(loaded.global_map.existence.max_approach_yaw_difference),
+        utils::degValue(def.global_map.existence.max_approach_yaw_difference),
+        1e-9,
+        "global_map.existence.max_approach_yaw_difference"
+    );
+    expect_near(
         loaded.global_map.loop_closure.open_loop_trans_drift_per_m,
         def.global_map.loop_closure.open_loop_trans_drift_per_m,
         1e-12,
         "loop_closure.open_loop_trans_drift_per_m"
+    );
+    expect_true(
+        loaded.global_map.loop_closure.min_competing_candidate_inliers ==
+            def.global_map.loop_closure.min_competing_candidate_inliers &&
+            loaded.global_map.loop_closure.min_track_lock_full_bearing_cones ==
+                def.global_map.loop_closure.min_track_lock_full_bearing_cones,
+        "loop_closure competing/bearing cone counts"
+    );
+    expect_near(
+        loaded.global_map.loop_closure.min_track_lock_lon_spread_ratio,
+        def.global_map.loop_closure.min_track_lock_lon_spread_ratio,
+        1e-12,
+        "loop_closure.min_track_lock_lon_spread_ratio"
+    );
+    expect_near(
+        loaded.global_map.loop_closure.closed_loop_base_trans_inlier_scale,
+        def.global_map.loop_closure.closed_loop_base_trans_inlier_scale,
+        1e-12,
+        "loop_closure.closed_loop_base_trans_inlier_scale"
+    );
+    expect_near(
+        loaded.global_map.loop_closure.track_lock_anchor_consistency_inlier_scale,
+        def.global_map.loop_closure.track_lock_anchor_consistency_inlier_scale,
+        1e-12,
+        "loop_closure.track_lock_anchor_consistency_inlier_scale"
+    );
+    expect_true(
+        loaded.slam_backend.relocalization_anchor_min_matches ==
+            def.slam_backend.relocalization_anchor_min_matches,
+        "slam_backend.relocalization_anchor_min_matches"
     );
     expect_near(
         loaded.slam_backend.optimizer.lm_min_shrink_factor,
@@ -278,6 +332,38 @@ void test_validation_and_error_handling() {
             (void)config::load_system_config(bad_range, config::ConfigLoadMode::AllowDefaults);
         },
         "inverted min/max track width rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_tau = YAML::Load(
+                "tracking:\n  maneuver_correlation_time_s: 0.0\n"
+            );
+            (void)config::load_system_config(bad_tau, config::ConfigLoadMode::AllowDefaults);
+        },
+        "non-positive tracking.maneuver_correlation_time_s rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_log_odds = YAML::Load(
+                "global_mapping:\n  existence:\n    reject_log_odds: 0.5\n    confirm_log_odds: 0.0\n"
+            );
+            (void)config::load_system_config(bad_log_odds, config::ConfigLoadMode::AllowDefaults);
+        },
+        "inconsistent existence log-odds bounds rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_verify = YAML::Load(
+                "global_mapping:\n  existence:\n"
+                "    confirmed_verification_min_range_m: 10.0\n"
+                "    confirmed_verification_max_range_m: 5.0\n"
+            );
+            (void)config::load_system_config(bad_verify, config::ConfigLoadMode::AllowDefaults);
+        },
+        "inverted existence confirmed_verification range rejected"
     );
 }
 

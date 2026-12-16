@@ -532,7 +532,8 @@ SlamBackendResult SlamBackend::update(
             this->latest_result_.optimized_landmarks.size();
         if (loop_closure.is_verified() &&
             (!this->full_lap_closure_optimized_ ||
-             loop_closure.diagnostics.active_inter_pass_matches >= 2)) {
+             loop_closure.diagnostics.active_inter_pass_matches >=
+                 this->config_.relocalization_anchor_min_matches)) {
             this->last_verified_pose_index_ = trajectory.size() - 1;
         }
         return this->latest_result_;
@@ -860,7 +861,8 @@ SlamBackendResult SlamBackend::update(
 
     if (loop_closure.is_verified() &&
         (!this->full_lap_closure_optimized_ ||
-         loop_closure.diagnostics.active_inter_pass_matches >= 2)) {
+         loop_closure.diagnostics.active_inter_pass_matches >=
+             this->config_.relocalization_anchor_min_matches)) {
         this->last_verified_pose_index_ = trajectory.size() - 1;
     }
 
