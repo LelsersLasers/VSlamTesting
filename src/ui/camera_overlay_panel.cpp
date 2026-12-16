@@ -302,10 +302,16 @@ void collect_and_draw_cones_3d(
         }
     }
 
-    // Painter's algorithm: farthest cones first; at equal depth draw global fill before local wireframe.
+    // Painter's algorithm: farthest cones first; quantize depth to millimeter buckets for strict weak ordering
+    // so equal-depth cones deterministically draw global fill before local wireframe.
     std::ranges::sort(items, [](const ConeOverlayItem& a, const ConeOverlayItem& b) {
-        if (std::abs(a.camera_depth_m - b.camera_depth_m) > 1.0e-3) {
-            return a.camera_depth_m > b.camera_depth_m;
+        const auto depth_bucket = [](double d) noexcept -> int64_t {
+            return static_cast<int64_t>(std::llround(d * 1000.0));
+        };
+        const int64_t bucket_a = depth_bucket(a.camera_depth_m);
+        const int64_t bucket_b = depth_bucket(b.camera_depth_m);
+        if (bucket_a != bucket_b) {
+            return bucket_a > bucket_b;
         }
         return !a.is_local && b.is_local;
     });

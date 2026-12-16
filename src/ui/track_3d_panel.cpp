@@ -75,6 +75,9 @@ void draw_world_ground_grid(
 ) {
     const double step_m = utils::siValue(cfg.grid_step);
     const double half_span_m = utils::siValue(cfg.grid_half_span);
+    if (!std::isfinite(step_m) || step_m <= 1.0e-3 || !std::isfinite(half_span_m) || half_span_m <= 0.0) {
+        return;
+    }
     const double veh_x_m = utils::siValue(current_pose.x());
     const double veh_y_m = utils::siValue(current_pose.y());
 

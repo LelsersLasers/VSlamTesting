@@ -31,10 +31,12 @@ static void draw_map_background(
     const ImU32 axis_col = IM_COL32(75, 85, 100, 255);
     const ImU32 text_col = IM_COL32(150, 160, 175, 220);
 
+    const utils::Length safe_grid_step = std::max(utils::length(0.25), cfg.grid_step);
+
     // Draw horizontal grid lines at longitudinal increments along $+X_v$.
     for (utils::Length x_line = utils::length(0.0);
          x_line <= cfg.max_x;
-         x_line += cfg.grid_step) {
+         x_line += safe_grid_step) {
         const ImVec2 left_pt = tf.to_screen(utils::vector2(x_line, cfg.half_y));
         const ImVec2 right_pt = tf.to_screen(utils::vector2(x_line, -cfg.half_y));
         const ImU32 col = (x_line == utils::length(0.0)) ? axis_col : grid_col;
@@ -53,7 +55,7 @@ static void draw_map_background(
     // Draw vertical grid lines at lateral increments along $+Y_v$ (left) and $-Y_v$ (right).
     for (utils::Length y_line = -cfg.half_y;
          y_line <= cfg.half_y;
-         y_line += cfg.grid_step) {
+         y_line += safe_grid_step) {
         const ImVec2 bottom_pt = tf.to_screen(utils::vector2(cfg.min_x, y_line));
         const ImVec2 top_pt = tf.to_screen(utils::vector2(cfg.max_x, y_line));
         const ImU32 col = (y_line == utils::length(0.0)) ? axis_col : grid_col;

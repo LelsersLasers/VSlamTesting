@@ -40,8 +40,21 @@ int main(int argc, char** argv) {
     std::vector<std::string> positional_args;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--config" && i + 1 < argc) {
+        if (arg == "--help" || arg == "-h") {
+            std::println(
+                "Usage: vslam [video_path] [camera_config_path] [system_config_path] [--config <path>]"
+            );
+            return 0;
+        }
+        if (arg == "--config") {
+            if (i + 1 >= argc) {
+                std::println(stderr, "Missing path argument after --config");
+                return 1;
+            }
             system_config_path = argv[++i];
+        } else if (arg.starts_with("--")) {
+            std::println(stderr, "Unknown CLI option: {}", arg);
+            return 1;
         } else {
             positional_args.push_back(arg);
         }

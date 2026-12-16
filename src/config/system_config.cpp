@@ -1,5 +1,6 @@
 #include "config/system_config.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
