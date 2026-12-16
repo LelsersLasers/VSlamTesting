@@ -31,7 +31,6 @@ struct ConeOverlayItem {
     bool is_local{false};
     bool is_confirmed{false};
     bool is_highlighted{false};
-    bool is_coasting{false};
     double camera_depth_m{0.0};
 };
 
@@ -190,20 +189,16 @@ void draw_global_cone_3d(
     draw_list->AddLine(frustum.base_px[max_x_idx], frustum.top_px[max_x_idx], outline_col, 1.3f);
 }
 
-// Renders a single local detected cone track as a crisp cyan-accented 3D wireframe frustum.
+// Renders a single current-frame local detected cone as a crisp cyan-accented 3D wireframe frustum.
 void draw_local_cone_3d(
     ImDrawList* draw_list,
     const ProjectedConeFrustum& frustum,
     const ConeOverlayItem& item,
     double depth_fade
 ) {
-    const double base_alpha = item.is_coasting
-        ? 135.0
-        : (item.is_confirmed ? 235.0 : 180.0);
+    const double base_alpha = item.is_confirmed ? 235.0 : 180.0;
     const auto wire_alpha = static_cast<uint8_t>(std::lround(base_alpha * depth_fade));
-    const ImU32 cyan_col = item.is_coasting
-        ? IM_COL32(130, 210, 235, wire_alpha)
-        : IM_COL32(85, 245, 255, wire_alpha);
+    const ImU32 cyan_col = IM_COL32(85, 245, 255, wire_alpha);
     const float stroke_w = item.is_confirmed ? 1.5f : 1.1f;
 
     // Ground base ring and top ring.
@@ -275,7 +270,6 @@ void collect_and_draw_cones_3d(
                 .is_local = false,
                 .is_confirmed = (lm.status == mapping::LandmarkStatus::Confirmed),
                 .is_highlighted = lm.is_observed_in_frame(slam_snapshot.frame_index),
-                .is_coasting = false,
                 .camera_depth_m = z_cam
             });
         }
@@ -283,14 +277,15 @@ void collect_and_draw_cones_3d(
 
     if (options.show_local_cones) {
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > ui_config.max_coasting_frames) {
+            if (track.missed_frames > 0) {
                 continue;
             }
+            const utils::Position2d local_pos = track.current_observation_or_state_position();
             const double half_h =
                 0.5 * utils::siValue(ui_config.cone_geometry.height_for(track.color));
             const utils::Position3d center_cam = viewport.vehicle_to_camera(utils::pos3d(
-                utils::siValue(utils::x(track.position)),
-                utils::siValue(utils::y(track.position)),
+                utils::siValue(utils::x(local_pos)),
+                utils::siValue(utils::y(local_pos)),
                 half_h
             ));
             const double z_cam = utils::siValue(utils::z(center_cam));
@@ -299,12 +294,11 @@ void collect_and_draw_cones_3d(
             }
 
             items.push_back(ConeOverlayItem{
-                .pos_veh = track.position,
+                .pos_veh = local_pos,
                 .color = track.color,
                 .is_local = true,
                 .is_confirmed = (track.state == tracking::TrackState::Confirmed),
                 .is_highlighted = false,
-                .is_coasting = (track.missed_frames > 0),
                 .camera_depth_m = z_cam
             });
         }

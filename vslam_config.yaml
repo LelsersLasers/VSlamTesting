@@ -300,6 +300,8 @@ tracking:
   yaw_rate_sigma_radps: 0.30
   maneuver_correlation_time_s: 0.20
   position_process_variance_floor_m2: 1.0e-3
+  cross_ray_variance_fraction: 0.045
+  cone_base_sigma_floor_m: 0.03
   coasting_velocity_damping: 0.92
   # Prediction timestep safety clamps.
   # Units: seconds (s). Impact: Guards against zero or huge dt jumps.

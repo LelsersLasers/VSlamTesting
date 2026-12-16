@@ -61,6 +61,8 @@ struct ConeTrackerConfig {
     utils::AngularSpeed yaw_rate_sigma{utils::angularSpeed(0.30)};
     utils::Duration maneuver_correlation_time{utils::duration(0.20)};
     utils::Area position_process_variance_floor{utils::area(1.0e-3)};
+    double cross_ray_variance_fraction{0.045};
+    utils::Length cone_base_sigma_floor{utils::length(0.03)};
     double coasting_velocity_damping{0.92};
 
     utils::Duration min_prediction_dt{utils::duration(1.0e-3)};
@@ -101,6 +103,22 @@ struct ConeTrack {
     // Extracts the marginal 2x2 position covariance from the 4D state covariance matrix.
     [[nodiscard]] utils::Covariance2d position_covariance() const noexcept {
         return utils::cov2d(this->state_covariance.topLeftCorner<2, 2>());
+    }
+
+    // Returns the current-frame projective ground observation when matched on this frame,
+    // falling back to the Kalman state estimate for coasting or synthetic tracks.
+    [[nodiscard]] utils::Position2d current_observation_or_state_position() const noexcept {
+        return (this->missed_frames == 0 && this->matched_detection_id.has_value())
+            ? this->latest_observation.position
+            : this->position;
+    }
+
+    // Returns the current-frame projective observation covariance when matched on this frame,
+    // falling back to the marginal Kalman position covariance otherwise.
+    [[nodiscard]] utils::Covariance2d current_observation_or_state_covariance() const noexcept {
+        return (this->missed_frames == 0 && this->matched_detection_id.has_value())
+            ? this->latest_observation.covariance
+            : this->position_covariance();
     }
 };
 

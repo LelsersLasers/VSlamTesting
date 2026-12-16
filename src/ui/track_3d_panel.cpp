@@ -279,20 +279,20 @@ void draw_all_uncertainty_ellipses(
         }
     }
 
-    // 3. Local cone tracks' observation covariance ellipses on $Z_v = 0$.
+    // 3. Current-frame local cone observation covariance ellipses on $Z_v = 0$.
     if (options.show_local_cones) {
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > ui_config.max_coasting_frames) {
+            if (track.missed_frames > 0) {
                 continue;
             }
             const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
-            const uint8_t fill_a = (track.missed_frames > 0) ? 16 : (is_confirmed ? 38 : 22);
-            const uint8_t stroke_a = (track.missed_frames > 0) ? 105 : (is_confirmed ? 210 : 145);
+            const uint8_t fill_a = is_confirmed ? 38 : 22;
+            const uint8_t stroke_a = is_confirmed ? 210 : 145;
             draw_vehicle_ground_ellipse(
                 draw_list,
                 viewport,
-                track.position,
-                utils::siValue(track.position_covariance()),
+                track.current_observation_or_state_position(),
+                utils::siValue(track.current_observation_or_state_covariance()),
                 ui_config.ellipse_sigma,
                 cone_color_to_imgui(track.color, fill_a),
                 IM_COL32(95, 235, 255, stroke_a),
@@ -730,44 +730,39 @@ void draw_3d_cones_and_car(
         }
     }
 
-    // 3. Local cone tracks in $\mathcal{F}_v$.
+    // 3. Current-frame detected local cones in $\mathcal{F}_v$.
     if (options.show_local_cones) {
         const bool global_empty =
             !options.show_global_cones || slam_snapshot.landmarks.empty();
         for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > ui_config.max_coasting_frames) {
+            if (track.missed_frames > 0) {
                 continue;
             }
             const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
-            const bool is_coasting = (track.missed_frames > 0);
 
-            // When global landmarks are also shown, render local tracks with a translucent fill
-            // and bright cyan wireframe/base ring so local vs. global alignment is clearly visible.
+            // When global landmarks are also shown, render current-frame local detections with a
+            // translucent fill and bright cyan wireframe/base ring so local vs. global alignment is clearly visible.
             const uint8_t face_alpha = global_empty
-                ? (is_coasting ? 115 : (is_confirmed ? 235 : 165))
-                : (is_coasting ? 45  : (is_confirmed ? 95  : 65));
-            const ImU32 edge_col = is_coasting
-                ? IM_COL32(130, 210, 235, 145)
-                : IM_COL32(95, 245, 255, 225);
+                ? (is_confirmed ? 235 : 165)
+                : (is_confirmed ? 95  : 65);
+            const ImU32 edge_col = IM_COL32(95, 245, 255, 225);
 
             std::string label;
             if (options.show_labels) {
-                label = is_coasting
-                    ? std::format("T#{}~", track.id)
-                    : (is_confirmed
-                        ? std::format("T#{}", track.id)
-                        : std::format("T#{}?", track.id));
+                label = is_confirmed
+                    ? std::format("T#{}", track.id)
+                    : std::format("T#{}?", track.id);
             }
 
             meshes.push_back(build_cone_mesh(
                 viewport,
-                track.position,
+                track.current_observation_or_state_position(),
                 track.color,
                 face_alpha,
                 edge_col,
                 1.3f,
                 true,
-                IM_COL32(95, 245, 255, is_coasting ? 140 : 230),
+                IM_COL32(95, 245, 255, 230),
                 std::move(label),
                 IM_COL32(175, 245, 255, 235),
                 ui_config
@@ -795,12 +790,11 @@ void draw_3d_legend_overlay(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
     const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot,
-    uint32_t max_coasting_frames
+    const SlamSnapshot& slam_snapshot
 ) {
     size_t active_local_count = 0;
     for (const tracking::ConeTrack& t : local_tracks) {
-        if (t.missed_frames <= max_coasting_frames) {
+        if (t.missed_frames == 0) {
             ++active_local_count;
         }
     }
@@ -991,8 +985,7 @@ void draw_track_3d_panel(
                 canvas_min,
                 canvas_max,
                 local_tracks,
-                slam_snapshot,
-                ui_config.max_coasting_frames
+                slam_snapshot
             );
 
             draw_list->PopClipRect();

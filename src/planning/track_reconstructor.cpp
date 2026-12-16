@@ -78,13 +78,14 @@ struct AugmentedPlanningLandmarks {
         if (track.missed_frames > 0 || track.total_hits < min_hits) {
             continue;
         }
-        const double x_v = utils::siValue(utils::x(track.position));
-        const double range_m = utils::siValue(utils::norm(track.position));
+        const utils::Position2d local_pos = track.current_observation_or_state_position();
+        const double x_v = utils::siValue(utils::x(local_pos));
+        const double range_m = utils::siValue(utils::norm(local_pos));
         if (x_v < min_x_m || range_m > max_range_m) {
             continue;
         }
 
-        const utils::Position2d world_pos = pose.transform_point(track.position);
+        const utils::Position2d world_pos = pose.transform_point(local_pos);
         bool near_existing = false;
         for (const utils::Position2d& existing_pos : occupied_positions) {
             if (utils::distance(world_pos, existing_pos) <= dedup_radius) {

@@ -238,9 +238,12 @@ void validate_system_config(const SystemConfig& cfg) {
         throw std::runtime_error("ui.window_width_px and window_height_px must be > 0.");
     }
     if (utils::siValue(cfg.cone_tracker.maneuver_correlation_time) <= 0.0 ||
-        utils::siValue(cfg.cone_tracker.yaw_rate_sigma) < 0.0) {
+        utils::siValue(cfg.cone_tracker.yaw_rate_sigma) < 0.0 ||
+        cfg.cone_tracker.cross_ray_variance_fraction < 0.0 ||
+        cfg.cone_tracker.cross_ray_variance_fraction > 1.0 ||
+        utils::siValue(cfg.cone_tracker.cone_base_sigma_floor) < 0.0) {
         throw std::runtime_error(
-            "tracking.maneuver_correlation_time_s must be > 0 and yaw_rate_sigma_radps >= 0."
+            "tracking maneuver_correlation_time_s, yaw_rate_sigma_radps, and cross-ray conditioning bounds are invalid."
         );
     }
     const auto& ex = cfg.global_map.existence;
@@ -495,6 +498,8 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_ang_speed_radps("yaw_rate_sigma_radps", t.yaw_rate_sigma);
         r.read_duration_s("maneuver_correlation_time_s", t.maneuver_correlation_time);
         r.read_area_m2("position_process_variance_floor_m2", t.position_process_variance_floor);
+        r.read_scalar("cross_ray_variance_fraction", t.cross_ray_variance_fraction);
+        r.read_length_m("cone_base_sigma_floor_m", t.cone_base_sigma_floor);
         r.read_scalar("coasting_velocity_damping", t.coasting_velocity_damping);
         r.read_duration_s("min_prediction_dt_s", t.min_prediction_dt);
         r.read_duration_s("max_prediction_dt_s", t.max_prediction_dt);

@@ -199,7 +199,13 @@ struct AssociationMatrices {
     ConeTrack updated = predicted_track;
 
     const Eigen::Vector2d z_m = utils::siValue(obs.position);
-    const Eigen::Matrix2d r_cov = utils::siValue(obs.covariance);
+    // Condition extreme ray anisotropy so unrotated vehicle-frame prior ellipses do not trigger
+    // narrow-angle cross-ray triangulation spikes or runaway radial velocity kicks during turns.
+    const Eigen::Matrix2d r_cov = geometry::condition_covariance_2d(
+        utils::siValue(obs.covariance),
+        std::max(utils::length(1.0e-5), config.cone_base_sigma_floor),
+        config.cross_ray_variance_fraction
+    );
 
     Eigen::Vector4d x_pred;
     x_pred.head<2>() = utils::siValue(predicted_track.predicted_position);
