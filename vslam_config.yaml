@@ -300,8 +300,6 @@ tracking:
   yaw_rate_sigma_radps: 0.30
   maneuver_correlation_time_s: 0.20
   position_process_variance_floor_m2: 1.0e-3
-  cross_ray_variance_fraction: 0.045
-  cone_base_sigma_floor_m: 0.03
   coasting_velocity_damping: 0.92
   # Prediction timestep safety clamps.
   # Units: seconds (s). Impact: Guards against zero or huge dt jumps.
@@ -472,8 +470,8 @@ global_mapping:
     # Physical ego-chassis footprint where no standing cone can physically exist without collision.
     # Units: meters (m). Impact: Sweeps phantom cones lying directly under the car's trajectory.
     chassis_footprint_min_x_m: -0.50
-    chassis_footprint_max_x_m: 2.20
-    chassis_footprint_half_width_m: 0.75
+    chassis_footprint_max_x_m: 6.50
+    chassis_footprint_half_width_m: 1.25
     # Pass-by hygiene for depth-unverified far-only hypotheses never corroborated within far_only_min_range_m.
     # Units: meters (m), observations. Impact: Prunes peripheral far-field ghosts once passed abeam.
     far_only_min_range_m: 9.5

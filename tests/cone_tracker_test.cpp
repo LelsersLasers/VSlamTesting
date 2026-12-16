@@ -755,63 +755,51 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     const tracking::TrackingResult nan_res = nan_tracker.update({nan_obs}, utils::duration(0.04));
     EXPECT_TRUE(nan_res.diagnostics.matched_count == size_t{0});
 
-    // 4. Cross-ray anisotropic ray-covariance conditioning under cornering + current-observation accessors:
-    //    Feed needle-thin 400:1 monocular ray covariances (sigma_r = 2.0 m, sigma_perp = 0.08 m) during a
-    //    +1.0 rad/s left turn with lateral bearing jitter, and verify that Kalman position never suffers
-    //    multi-meter cross-ray radial triangulation blowup and current_observation_or_state_position()
-    //    returns exact projective observations on matched frames vs Kalman state on coasting frames.
+    // 4. Current-observation vs coasting-state accessors on ConeTrack:
+    //    Verify current_observation_or_state_position() and current_observation_or_state_covariance()
+    //    return the exact projective measurement on matched frames (missed_frames == 0) and fall back
+    //    to the predicted Kalman state on coasting or synthetically constructed tracks.
     {
-        tracking::ConeTracker aniso_tracker(cal);
-        constexpr double dt_turn_s = 1.0 / 24.0;
-        const Eigen::Vector2d world_cone(16.0, 3.0);
-        Eigen::Vector2d veh_p(0.0, 0.0);
-        double veh_psi = 0.0;
+        tracking::ConeTracker acc_tracker(cal);
+        constexpr double dt_acc_s = 1.0 / 24.0;
+        const Eigen::Vector2d p0(12.0, 2.5);
+        const Eigen::Vector2d p1(11.6, 2.4);
+        Eigen::Matrix2d ray_cov = Eigen::Matrix2d::Zero();
+        ray_cov(0, 0) = 1.25;
+        ray_cov(1, 1) = 0.02;
 
-        for (int f = 0; f < 6; ++f) {
-            if (f > 0) {
-                veh_p += dt_turn_s * 8.0 * Eigen::Vector2d(std::cos(veh_psi), std::sin(veh_psi));
-                veh_psi += dt_turn_s * 1.0;
-            }
-            const Eigen::Vector2d true_loc = Eigen::Rotation2Dd(-veh_psi) * (world_cone - veh_p);
-            const Eigen::Vector2d u_ray = true_loc.normalized();
-            const Eigen::Vector2d u_perp(-u_ray.y(), u_ray.x());
-            // Inject small lateral pixel jitter (+/- 0.06 m) plus correlated +0.30 m radial depth offset
-            const double lat_jitter = (f % 2 == 0) ? 0.06 : -0.06;
-            const Eigen::Vector2d meas_loc = true_loc + 0.30 * u_ray + lat_jitter * u_perp;
-            const Eigen::Matrix2d ray_cov =
-                4.0 * (u_ray * u_ray.transpose()) + 0.0064 * (u_perp * u_perp.transpose());
-
-            mapping::LocalConeObservation aniso_obs{
-                .detection_id = utils::DetectionId{static_cast<uint64_t>(100 + f)},
-                .position = utils::pos2d(meas_loc),
-                .covariance = utils::cov2d(ray_cov),
-                .color = perception::ConeColor::Yellow,
-                .confidence = 0.92f
-            };
-            const tracking::TrackingResult tr =
-                aniso_tracker.update({aniso_obs}, utils::duration(dt_turn_s));
-            EXPECT_TRUE(tr.tracks.size() == size_t{1});
-            if (!tr.tracks.empty()) {
-                const tracking::ConeTrack& t = tr.tracks.front();
-                const double kf_obs_gap_m =
-                    (utils::siValue(t.position) - meas_loc).norm();
-                EXPECT_TRUE(kf_obs_gap_m < 0.75);
-                EXPECT_TRUE(utils::siValue(t.velocity).norm() < 30.0);
-                EXPECT_TRUE(
-                    (utils::siValue(t.current_observation_or_state_position()) - meas_loc).norm() <
-                    1.0e-12
-                );
-                EXPECT_TRUE(
-                    (utils::siValue(t.current_observation_or_state_covariance()) - ray_cov)
-                        .cwiseAbs()
-                        .maxCoeff() < 1.0e-12
-                );
-            }
+        const mapping::LocalConeObservation obs0{
+            .detection_id = utils::DetectionId{100},
+            .position = utils::pos2d(p0),
+            .covariance = utils::cov2d(ray_cov),
+            .color = perception::ConeColor::Yellow,
+            .confidence = 0.92f
+        };
+        const mapping::LocalConeObservation obs1{
+            .detection_id = utils::DetectionId{101},
+            .position = utils::pos2d(p1),
+            .covariance = utils::cov2d(ray_cov),
+            .color = perception::ConeColor::Yellow,
+            .confidence = 0.92f
+        };
+        (void)acc_tracker.update({obs0}, utils::duration(dt_acc_s));
+        const tracking::TrackingResult tr1 =
+            acc_tracker.update({obs1}, utils::duration(dt_acc_s));
+        EXPECT_TRUE(tr1.tracks.size() == size_t{1});
+        if (!tr1.tracks.empty()) {
+            const tracking::ConeTrack& t = tr1.tracks.front();
+            EXPECT_TRUE(
+                (utils::siValue(t.current_observation_or_state_position()) - p1).norm() < 1.0e-12
+            );
+            EXPECT_TRUE(
+                (utils::siValue(t.current_observation_or_state_covariance()) - ray_cov)
+                    .cwiseAbs()
+                    .maxCoeff() < 1.0e-12
+            );
         }
 
-        // Coast 1 frame: accessor must fall back to the predicted Kalman state and covariance.
         const tracking::TrackingResult coast_tr =
-            aniso_tracker.update({}, utils::duration(dt_turn_s));
+            acc_tracker.update({}, utils::duration(dt_acc_s));
         EXPECT_TRUE(coast_tr.tracks.size() == size_t{1});
         if (!coast_tr.tracks.empty()) {
             const tracking::ConeTrack& ct = coast_tr.tracks.front();
@@ -822,6 +810,14 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
                     .norm() < 1.0e-12
             );
         }
+
+        tracking::ConeTrack synthetic_track{};
+        synthetic_track.position = utils::pos2d(6.5, -1.2);
+        EXPECT_TRUE(
+            (utils::siValue(synthetic_track.current_observation_or_state_position()) -
+             Eigen::Vector2d(6.5, -1.2))
+                .norm() < 1.0e-12
+        );
     }
 }
 

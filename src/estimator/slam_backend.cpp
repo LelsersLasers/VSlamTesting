@@ -530,7 +530,9 @@ SlamBackendResult SlamBackend::update(
             this->latest_result_.optimized_trajectory.size();
         this->latest_result_.diagnostics.landmark_variables =
             this->latest_result_.optimized_landmarks.size();
-        if (loop_closure.is_verified()) {
+        if (loop_closure.is_verified() &&
+            (!this->full_lap_closure_optimized_ ||
+             loop_closure.diagnostics.active_inter_pass_matches >= 2)) {
             this->last_verified_pose_index_ = trajectory.size() - 1;
         }
         return this->latest_result_;
@@ -856,7 +858,9 @@ SlamBackendResult SlamBackend::update(
         .final_cost = opt_summary.final_cost
     };
 
-    if (loop_closure.is_verified()) {
+    if (loop_closure.is_verified() &&
+        (!this->full_lap_closure_optimized_ ||
+         loop_closure.diagnostics.active_inter_pass_matches >= 2)) {
         this->last_verified_pose_index_ = trajectory.size() - 1;
     }
 

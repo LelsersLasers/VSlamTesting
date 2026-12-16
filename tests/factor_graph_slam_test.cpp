@@ -1751,10 +1751,13 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     track_lc.aligned_odometry.current_pose = gt_101;
     track_lc.diagnostics.lap_completed = true;
     track_lc.diagnostics.completed_lap_count = 1;
+    track_lc.diagnostics.active_inter_pass_matches = 2;
     (void)backend.update(raw_traj, landmarks, track_lc);
 
     // Frames 102..111 (pose indices 5..14): 10-frame unlocalized open-loop dropout where raw
     // odometry drifts +2.0 deg/step (+20 deg total, ~1.57 m lateral excursion at frame 111).
+    // Include hold-window coasting frames (TrackingClosedLoop with 0/1 active_inter_pass_matches)
+    // to verify they never overwrite last_verified_pose_index_ before relocalization.
     estimator::SlamBackendResult pre_reloc_res{};
     for (uint64_t f = 102; f <= 111; ++f) {
         append_raw_step(
@@ -1765,9 +1768,12 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
             }
         );
         loop_closure::LoopClosureResult lost_lc{};
-        lost_lc.status = loop_closure::LoopClosureStatus::RejectedInsufficientInliers;
+        lost_lc.status = (f <= 107)
+            ? loop_closure::LoopClosureStatus::TrackingClosedLoop
+            : loop_closure::LoopClosureStatus::RejectedInsufficientInliers;
         lost_lc.diagnostics.lap_completed = true;
         lost_lc.diagnostics.completed_lap_count = 1;
+        lost_lc.diagnostics.active_inter_pass_matches = (f == 103) ? 1 : 0;
         pre_reloc_res = backend.update(raw_traj, landmarks, lost_lc);
     }
     // Before relocalization, the tail pose has drifted > 1.2 m laterally off y = 0.

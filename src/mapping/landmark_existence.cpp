@@ -572,14 +572,17 @@ void update_negative_landmark_existence(
         }
 
         // 4. Evaluate 3D projective camera/ROI/non-occlusion observability or swept ego-corridor occupancy.
-        const std::optional<ProjectedConeBox> lm_box = project_cone_pixel_box(
-            pos_veh,
-            lm.color,
-            ctx.calibration,
-            cam_to_veh,
-            config.cone_geometry,
-            ex_cfg
-        );
+        const bool is_confirmed = (lm.status == LandmarkStatus::Confirmed);
+        const std::optional<ProjectedConeBox> lm_box = is_confirmed
+            ? project_cone_pixel_box(
+                  pos_veh,
+                  lm.color,
+                  ctx.calibration,
+                  cam_to_veh,
+                  config.cone_geometry,
+                  ex_cfg
+              )
+            : std::nullopt;
         const bool occluded_by_closer_cone =
             lm_box.has_value() &&
             is_occluded_by_closer_detection(*lm_box, detected_boxes, occ_depth_gap_m);
@@ -591,11 +594,9 @@ void update_negative_landmark_existence(
              std::abs(yv) <= chassis_half_w_m);
 
         bool in_unoccluded_camera_view = false;
-        const double min_verify_range_m =
-            (lm.status == LandmarkStatus::Confirmed) ? confirmed_min_range_m : 0.0;
-        const double max_verify_range_m = (lm.status == LandmarkStatus::Tentative)
-            ? tentative_max_range_m
-            : confirmed_max_range_m;
+        const double min_verify_range_m = is_confirmed ? confirmed_min_range_m : 0.0;
+        const double max_verify_range_m =
+            is_confirmed ? confirmed_max_range_m : tentative_max_range_m;
         if (!in_chassis_footprint &&
             !occluded_by_closer_cone &&
             range_m >= min_verify_range_m &&
@@ -606,7 +607,7 @@ void update_negative_landmark_existence(
                 ex_cfg.min_visibility_x,
                 ex_cfg.visibility_fov_margin
             )) {
-            if (!ctx.calibration.has_observable_metric_scale()) {
+            if (!is_confirmed || !ctx.calibration.has_observable_metric_scale()) {
                 in_unoccluded_camera_view = true;
             } else if (lm_box.has_value()) {
                 in_unoccluded_camera_view = is_projected_cone_unmasked(

@@ -95,11 +95,11 @@ struct LandmarkExistenceConfig {
     double occlusion_height_padding_ratio{0.20};
     double occlusion_min_padding_px{3.0};
 
-    // Physical swept ego-chassis corridor directly under the vehicle body/wheels where no standing cone
+    // Physical swept ego-chassis corridor directly ahead of the nosecone mask where no standing cone
     // can physically remain as the vehicle drives through (already-corroborated pass cones are exempt).
     utils::Length chassis_footprint_min_x{utils::length(-0.50)};
-    utils::Length chassis_footprint_max_x{utils::length(2.20)};
-    utils::Length chassis_footprint_half_width{utils::length(0.75)};
+    utils::Length chassis_footprint_max_x{utils::length(6.50)};
+    utils::Length chassis_footprint_half_width{utils::length(1.25)};
 
     // Pass-by hygiene for depth-unverified far-only landmarks (min_observed_range > far_only_min_range)
     // that pass abeam of the vehicle without ever obtaining a close-range corroborating observation.
