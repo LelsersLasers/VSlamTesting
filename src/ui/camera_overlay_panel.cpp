@@ -342,7 +342,7 @@ void draw_camera_overlay_panel(
     const FrameTexture& tex,
     const std::vector<tracking::ConeTrack>& local_tracks,
     const SlamSnapshot& slam_snapshot,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     ImVec2 panel_size,
     CameraOverlayOptions& options,
     const UiConfig& ui_config

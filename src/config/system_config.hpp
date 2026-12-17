@@ -6,10 +6,10 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "camera/camera_calibration.hpp"
 #include "estimator/slam_problem_builder.hpp"
 #include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
@@ -42,7 +42,7 @@ struct SystemConfig {
     perception::ConeGeometryConfig cone_geometry{};
     perception::YoloConeDetectorConfig yolo_detector{};
     perception::ClassicConeDetectorConfig classic_detector{};
-    mapping::UncertaintyConfig local_mapper{};
+    camera::UncertaintyConfig local_mapper{};
     tracking::ConeTrackerConfig cone_tracker{};
     odometry::OdometryConfig odometry{};
     mapping::GlobalMapConfig global_map{};

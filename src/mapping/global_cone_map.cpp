@@ -97,15 +97,15 @@ struct LandmarkAssociationMatrices {
 // or std::nullopt when colors conflict with high confidence.
 [[nodiscard]] std::optional<double> compute_landmark_color_penalty(
     const GlobalLandmark& landmark,
-    const LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     const GlobalMapConfig& config
 ) noexcept {
-    return perception::compute_color_match_penalty(
+    return utils::compute_color_match_penalty(
         landmark.color,
         landmark.status == LandmarkStatus::Confirmed,
         obs.color,
         obs.confidence,
-        perception::ColorMatchConfig{
+        utils::ColorMatchConfig{
             .unknown_color_penalty = config.unknown_color_penalty,
             .orange_variant_penalty = config.orange_variant_penalty,
             .low_confidence_color_mismatch_penalty = config.low_confidence_color_mismatch_penalty,
@@ -199,7 +199,7 @@ struct LandmarkAssociationMatrices {
     const GlobalLandmark& a,
     const GlobalLandmark& b
 ) noexcept {
-    return perception::are_cone_colors_compatible(a.color, b.color);
+    return utils::are_cone_colors_compatible(a.color, b.color);
 }
 
 // Enforces unseen-frame re-observation dead-zone, constellation readiness, and range-matched Pass-1 vehicle heading compatibility.
@@ -775,7 +775,7 @@ void fuse_observation_into_landmark(
         config.min_color_evidence_weight,
         static_cast<double>(obs_rec.local_observation.confidence)
     );
-    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
+    const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
         landmark.color_evidence,
         landmark.color,
         obs_rec.local_observation.color,
@@ -817,9 +817,9 @@ void fuse_observation_into_landmark(
         config.min_color_evidence_weight,
         static_cast<double>(obs_rec.local_observation.confidence)
     );
-    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
+    const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
         {0.0, 0.0, 0.0, 0.0},
-        perception::ConeColor::Unknown,
+        utils::ConeColor::Unknown,
         obs_rec.local_observation.color,
         color_weight
     );
@@ -889,7 +889,7 @@ void merge_duplicate_into_primary(
         primary.marginal_covariance = utils::cov2d(marginal_cov_m2);
     }
 
-    const perception::ColorEstimate merged_color = perception::merge_color_evidence(
+    const utils::ColorEstimate merged_color = utils::merge_color_evidence(
         primary.color_evidence,
         duplicate.color_evidence,
         primary.color
@@ -1106,9 +1106,9 @@ void deduplicate_converged_landmarks(
         if (track.missed_frames > 0 || !track.matched_detection_id.has_value()) {
             continue;
         }
-        LocalConeObservation local_obs = track.latest_observation;
-        if (local_obs.color == perception::ConeColor::Unknown &&
-            track.color != perception::ConeColor::Unknown) {
+        camera::LocalConeObservation local_obs = track.latest_observation;
+        if (local_obs.color == utils::ConeColor::Unknown &&
+            track.color != utils::ConeColor::Unknown) {
             local_obs.color = track.color;
         }
 
@@ -1454,7 +1454,7 @@ const char* landmark_association_outcome_to_label(
 }
 
 LandmarkObservationRecord project_observation_to_world(
-    const LocalConeObservation& local_obs,
+    const camera::LocalConeObservation& local_obs,
     utils::TrackId track_id,
     utils::PoseId pose_id,
     uint64_t frame_index,
@@ -1488,7 +1488,7 @@ LandmarkObservationRecord project_observation_to_world(
 }
 
 GlobalConeMap::GlobalConeMap(
-    const CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const GlobalMapConfig& config,
     std::optional<perception::RoiMask> roi_mask
 )
@@ -1755,8 +1755,8 @@ GlobalMapResult GlobalConeMap::update(
             }
         }
 
-        std::vector<LocalConeObservation> detected_local_cones;
-        std::vector<LocalConeObservation> unmatched_local_cones;
+        std::vector<camera::LocalConeObservation> detected_local_cones;
+        std::vector<camera::LocalConeObservation> unmatched_local_cones;
         detected_local_cones.reserve(frame_obs.size());
         unmatched_local_cones.reserve(frame_obs.size());
         for (size_t c = 0; c < frame_obs.size(); ++c) {

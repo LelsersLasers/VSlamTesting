@@ -16,7 +16,7 @@ static void draw_map_background(
     ImVec2 canvas_min,
     ImVec2 canvas_max,
     const MapViewport& tf,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const LocalMapUiConfig& cfg
 ) {
     // Fill dark background for the 2D map viewport.
@@ -166,7 +166,7 @@ void draw_local_map_panel(
     const std::vector<tracking::ConeTrack>& tracks,
     const std::vector<tracking::ObservationAssociation>& associations,
     const tracking::TrackingDiagnostics& diagnostics,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     ImVec2 panel_size,
     const UiConfig& ui_config
 ) {

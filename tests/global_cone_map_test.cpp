@@ -19,7 +19,10 @@
 
 #include "geometry/frames.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
+#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
@@ -43,29 +46,29 @@ void check(bool condition, const char* expr, int32_t line) {
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 
-mapping::CameraCalibration make_test_calibration() {
+camera::CameraCalibration make_test_calibration() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    return mapping::load_camera_calibration(yaml_path);
+    return config::load_camera_calibration(yaml_path);
 }
 
-mapping::LocalConeObservation make_local_obs(
+camera::LocalConeObservation make_local_obs(
     uint64_t det_id,
     const utils::Position2d& pos_veh,
     const Eigen::Matrix2d& cov_m2,
     perception::ConeColor color = perception::ConeColor::Blue,
     float confidence = 0.92f
 ) {
-    return mapping::LocalConeObservation{
+    return camera::LocalConeObservation{
         .detection_id = utils::DetectionId{det_id},
         .position = pos_veh,
         .covariance = utils::cov2d(cov_m2),
         .color = color,
         .confidence = confidence,
-        .bbox = cv::Rect(480, 420, 32, 56),
-        .base_uv = cv::Point2f(496.0f, 476.0f),
+        .bbox = camera::ImageRect{480, 420, 32, 56},
+        .base_uv = camera::PixelPoint{496.0f, 476.0f},
         .sigma_u_px = 2.1,
         .sigma_v_px = 2.6
     };
@@ -73,7 +76,7 @@ mapping::LocalConeObservation make_local_obs(
 
 tracking::ConeTrack make_matched_track(
     uint64_t track_id,
-    const mapping::LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     tracking::TrackState state = tracking::TrackState::Confirmed,
     uint32_t hits = 3
 ) {
@@ -280,7 +283,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     static_assert(!std::is_same_v<utils::TrackId, utils::LandmarkId>);
     static_assert(!std::is_same_v<utils::PoseId, utils::LandmarkId>);
 
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
 
     const utils::Position2d true_world_cone = utils::pos2d(10.0, 1.8);
@@ -293,7 +296,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
             .yaw = utils::angle(0.0)
         };
         const utils::Position2d local_pos = pose.inverse_transform_point(true_world_cone);
-        const mapping::LocalConeObservation obs =
+        const camera::LocalConeObservation obs =
             make_local_obs(f, local_pos, local_cov, perception::ConeColor::Blue);
         const tracking::ConeTrack track = make_matched_track(1, obs);
         const odometry::OdometryResult odom = make_odom_result(f, pose);
@@ -330,7 +333,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     };
     const utils::Position2d reobserved_local =
         rotated_pose.inverse_transform_point(true_world_cone);
-    const mapping::LocalConeObservation reobs =
+    const camera::LocalConeObservation reobs =
         make_local_obs(99, reobserved_local, local_cov, perception::ConeColor::Blue);
     const tracking::ConeTrack new_track = make_matched_track(42, reobs);
     const odometry::OdometryResult odom_f7 = make_odom_result(7, rotated_pose);
@@ -360,7 +363,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
 }
 
 void test_probabilistic_fusion_and_covariance_distinction() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
 
     const utils::Position2d true_cone_world = utils::pos2d(16.0, -1.8);
@@ -369,7 +372,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
     Eigen::Matrix2d far_cov;
     far_cov << 1.25, 0.00,
                0.00, 0.04;
-    const mapping::LocalConeObservation far_obs = make_local_obs(
+    const camera::LocalConeObservation far_obs = make_local_obs(
         1,
         utils::pos2d(16.90, -1.80),
         far_cov,
@@ -402,7 +405,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         obs_cov(0, 0) = std::max(0.004, sigma_x * sigma_x);
         obs_cov(1, 1) = std::max(0.002, sigma_y * sigma_y);
 
-        const mapping::LocalConeObservation obs =
+        const camera::LocalConeObservation obs =
             make_local_obs(f, local_true, obs_cov, perception::ConeColor::Yellow);
         (void)global_map.update(
             {make_matched_track(1, obs)},
@@ -424,7 +427,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         .translation = utils::pos2d(12.0, 0.0),
         .yaw = utils::angle(0.0)
     };
-    const mapping::LocalConeObservation noisy_obs = make_local_obs(
+    const camera::LocalConeObservation noisy_obs = make_local_obs(
         16,
         last_pose.inverse_transform_point(true_cone_world),
         noisy_obs_cov,
@@ -452,7 +455,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
 }
 
 void test_anti_merge_false_landmark_rejection_and_deduplication() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
 
     // 1. Co-observed close cones (e.g., double orange gate 1.1m apart) must NEVER be merged.
     {
@@ -468,13 +471,13 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 .translation = utils::pos2d(0.3 * static_cast<double>(f - 1), 0.0),
                 .yaw = utils::angle(0.0)
             };
-            const mapping::LocalConeObservation obs1 = make_local_obs(
+            const camera::LocalConeObservation obs1 = make_local_obs(
                 1,
                 pose.inverse_transform_point(gate_cone_1),
                 elongated_cov,
                 perception::ConeColor::Orange
             );
-            const mapping::LocalConeObservation obs2 = make_local_obs(
+            const camera::LocalConeObservation obs2 = make_local_obs(
                 2,
                 pose.inverse_transform_point(gate_cone_2),
                 elongated_cov,
@@ -495,9 +498,9 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
     {
         mapping::GlobalConeMap fp_map(cal);
         const Eigen::Matrix2d cov = 0.03 * Eigen::Matrix2d::Identity();
-        const mapping::LocalConeObservation real_obs =
+        const camera::LocalConeObservation real_obs =
             make_local_obs(1, utils::pos2d(9.0, 1.6), cov, perception::ConeColor::Blue);
-        const mapping::LocalConeObservation spurious_obs =
+        const camera::LocalConeObservation spurious_obs =
             make_local_obs(2, utils::pos2d(7.5, -1.0), cov, perception::ConeColor::Yellow);
 
         // Frame 1: Both real and spurious cones are observed.
@@ -575,7 +578,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
     {
         mapping::GlobalConeMap map_guard(cal);
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
-        const mapping::LocalConeObservation obs =
+        const camera::LocalConeObservation obs =
             make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue);
         const odometry::OdometryResult lost_odom = make_odom_result(
             5,
@@ -955,11 +958,11 @@ void test_video_sequence_global_map_stability() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    const perception::RoiConfig roi_config = config::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::CameraCalibration camera_cal =
-        mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(camera_cal);
+    const camera::CameraCalibration camera_cal =
+        config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(camera_cal);
     perception::YoloConeDetector detector;
     tracking::ConeTracker tracker(camera_cal);
     odometry::MonocularOdometry odometry_estimator(camera_cal);
@@ -983,7 +986,7 @@ void test_video_sequence_global_map_stability() {
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr = tracker.update(obs, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
         last_map_res = global_map.update(tr.tracks, ores);
@@ -1062,7 +1065,7 @@ void test_video_sequence_global_map_stability() {
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr = tracker.update(obs, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
         last_corner_res = global_map.update(tr.tracks, ores);
@@ -1112,7 +1115,7 @@ void test_video_sequence_global_map_stability() {
 }
 
 void test_low_obs_visibility_pruning_and_high_variance_demotion() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalMapConfig cfg;
     cfg.min_observations_to_confirm = 3;
     cfg.existence.confirmed_verification_max_range = utils::length(8.5);
@@ -1164,7 +1167,7 @@ void test_low_obs_visibility_pruning_and_high_variance_demotion() {
 }
 
 void test_sync_optimized_landmarks_preserves_local_information_against_global_drift() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap gmap(cal);
 
     Eigen::Matrix2d aniso_cov = Eigen::Matrix2d::Zero();

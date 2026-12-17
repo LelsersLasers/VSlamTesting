@@ -47,7 +47,7 @@ namespace {
 
 // Determines ScaleObservability from camera calibration validity and current EstimatorState.
 [[nodiscard]] ScaleObservability classify_scale_observability(
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     EstimatorState state
 ) noexcept {
     if (!calibration.has_observable_metric_scale() ||
@@ -89,7 +89,7 @@ const char* scale_observability_to_label(ScaleObservability scale_obs) noexcept 
 }
 
 MonocularOdometry::MonocularOdometry(
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const OdometryConfig& config
 )
     : calibration(calibration),

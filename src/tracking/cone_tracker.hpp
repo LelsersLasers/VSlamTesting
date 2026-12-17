@@ -6,10 +6,9 @@
 #include <vector>
 
 #include <Eigen/Core>
-#include <opencv2/core.hpp>
 
-#include "mapping/local_cone_mapper.hpp"
-#include "perception/cone_detector.hpp"
+#include "camera/camera_calibration.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -83,10 +82,10 @@ struct ConeTrack {
     utils::Position2d predicted_position{utils::pos2d(0.0, 0.0)};
     std::optional<utils::Position2d> prev_matched_position{};
 
-    mapping::LocalConeObservation latest_observation{};
-    std::optional<mapping::LocalConeObservation> prev_matched_observation{};
+    camera::LocalConeObservation latest_observation{};
+    std::optional<camera::LocalConeObservation> prev_matched_observation{};
 
-    perception::ConeColor color{perception::ConeColor::Unknown};
+    utils::ConeColor color{utils::ConeColor::Unknown};
     std::array<double, 4> color_evidence{0.0, 0.0, 0.0, 0.0};
 
     std::optional<utils::DetectionId> matched_detection_id{};
@@ -122,10 +121,10 @@ struct ConeTrack {
 
 // Diagnostic record linking a single current-frame observation to its association outcome.
 struct ObservationAssociation {
-    mapping::LocalConeObservation observation{};
+    camera::LocalConeObservation observation{};
     std::optional<utils::TrackId> track_id{};
     TrackState track_state{TrackState::Tentative};
-    perception::ConeColor track_color{perception::ConeColor::Unknown};
+    utils::ConeColor track_color{utils::ConeColor::Unknown};
     AssociationStatus status{AssociationStatus::NewTrack};
     double mahalanobis_distance{0.0};
     std::optional<utils::Position2d> predicted_track_position{};
@@ -163,13 +162,13 @@ struct TrackingResult {
 class ConeTracker {
 public:
     explicit ConeTracker(
-        const mapping::CameraCalibration& calibration,
+        const camera::CameraCalibration& calibration,
         const ConeTrackerConfig& config = {}
     );
 
     // Advances track states by dt, associates new local cone observations, and updates track lifecycles.
     [[nodiscard]] TrackingResult update(
-        const std::vector<mapping::LocalConeObservation>& observations,
+        const std::vector<camera::LocalConeObservation>& observations,
         utils::Duration dt
     );
 
@@ -180,7 +179,7 @@ public:
     [[nodiscard]] const std::vector<ConeTrack>& tracks() const noexcept;
 
 private:
-    mapping::CameraCalibration calibration;
+    camera::CameraCalibration calibration;
     ConeTrackerConfig config;
     std::vector<ConeTrack> active_tracks{};
     uint64_t next_track_id{1};

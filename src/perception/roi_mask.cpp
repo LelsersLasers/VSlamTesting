@@ -37,29 +37,6 @@ static cv::Mat build_binary_mask(const RoiConfig& config) {
     return mask;
 }
 
-RoiConfig load_roi_config(const YAML::Node& root) {
-    const YAML::Node video_node = root["video"];
-    const YAML::Node roi_node = root["roi"];
-
-    RoiConfig config;
-    config.width = video_node["width"].as<int32_t>();
-    config.height = video_node["height"].as<int32_t>();
-    config.horizon_y = roi_node["horizon_y"].as<int32_t>();
-
-    for (const YAML::Node& pt : roi_node["ego_polygon"]) {
-        config.ego_polygon.emplace_back(
-            pt[0].as<int32_t>(),
-            pt[1].as<int32_t>()
-        );
-    }
-
-    return config;
-}
-
-RoiConfig load_roi_config(const std::string& yaml_path) {
-    return load_roi_config(YAML::LoadFile(yaml_path));
-}
-
 RoiMask::RoiMask(const RoiConfig& config)
     : binary_mask(build_binary_mask(config)) {}
 

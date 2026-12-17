@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <span>
 
+#include "camera/camera_calibration.hpp"
 #include "loop_closure/loop_closer.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/roi_mask.hpp"
 #include "utils/quantities.hpp"
@@ -115,10 +115,10 @@ struct LandmarkExistenceFrameContext {
     uint64_t current_frame{0};
     const odometry::OdometryResult& aligned_odometry;
     const loop_closure::LoopClosureResult& loop_closure;
-    const CameraCalibration& calibration;
+    const camera::CameraCalibration& calibration;
     const perception::RoiMask* roi_mask{nullptr};
-    std::span<const LocalConeObservation> detected_local_cones{};
-    std::span<const LocalConeObservation> unmatched_local_cones{};
+    std::span<const camera::LocalConeObservation> detected_local_cones{};
+    std::span<const camera::LocalConeObservation> unmatched_local_cones{};
     std::span<const uint8_t> exempt_landmark_mask{};
 };
 

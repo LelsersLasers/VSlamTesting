@@ -10,11 +10,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Choose the type of build." FORCE)
 endif()
 
+# Workaround for Nix/clangd implicit GCC system include ordering.
 set(CXX_IMPLICIT_INCLUDES ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
 list(FILTER CXX_IMPLICIT_INCLUDES EXCLUDE REGEX "lib/gcc/")
 set(CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES ${CXX_IMPLICIT_INCLUDES})
 
-find_package(OpenCV REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc videoio)
 find_package(Eigen3 REQUIRED)
 find_package(imgui REQUIRED)
 find_package(glfw3 REQUIRED)
@@ -25,7 +26,7 @@ find_package(mp-units REQUIRED)
 
 set(VSLAM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion)
 
-# 0. Pure domain utilities, strong IDs, quantities, and OpenCV-free cone types.
+# 0. Pure domain utilities, strong IDs, SI quantities, and OpenCV-free cone types.
 add_library(vslam_utils STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/cone_types.cpp"
 )
@@ -49,7 +50,69 @@ target_link_libraries(vslam_geometry PUBLIC
     vslam_utils
 )
 
-# 2. Pure generic factor-graph SLAM solver (strictly independent of OpenCV, perception, UI, and frontend).
+# 2. Pure camera calibration and monocular ground-plane projector (strictly OpenCV/YAML-free).
+add_library(vslam_camera STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/camera_calibration.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/camera/ground_projector.cpp"
+)
+target_include_directories(vslam_camera PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_camera PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_camera PUBLIC
+    vslam_geometry
+)
+
+# 3. 2D perception: ROI masking and classic / YOLO ONNX cone detectors (ONNX Runtime hidden via Pimpl).
+add_library(vslam_perception STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/classic_cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/roi_mask.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"
+)
+target_include_directories(vslam_perception PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_perception PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_perception
+    PUBLIC
+        vslam_camera
+        opencv_core
+        opencv_imgproc
+    PRIVATE
+        onnxruntime::onnxruntime
+)
+
+# 4. Per-dataset camera & ROI YAML configuration loader.
+add_library(vslam_camera_config STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/camera_config_io.cpp"
+)
+target_include_directories(vslam_camera_config PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_camera_config PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_camera_config PUBLIC
+    vslam_perception
+    yaml-cpp::yaml-cpp
+)
+
+# 5. Temporal cone tracking & gated Hungarian association (strictly OpenCV/YAML/ONNX-free).
+add_library(vslam_tracking STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/cone_tracker.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/hungarian.cpp"
+)
+target_include_directories(vslam_tracking PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_tracking PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_tracking PUBLIC
+    vslam_camera
+)
+
+# 6. Monocular SE(2) relative pose registration and visual odometry (strictly OpenCV/YAML/ONNX-free).
+add_library(vslam_odometry STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/monocular_odometry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_registration.cpp"
+)
+target_include_directories(vslam_odometry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_odometry PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_odometry PUBLIC
+    vslam_tracking
+)
+
+# 7. Pure generic factor-graph SLAM solver (strictly independent of OpenCV, perception, UI, and frontend).
 add_library(vslam_slam STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/factor_graph.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/factors.cpp"
@@ -65,34 +128,33 @@ target_link_libraries(vslam_slam PUBLIC
     vslam_geometry
 )
 
-# 3. Frontend perception, tracking, odometry, mapping, and estimator orchestration.
-add_library(vslam_core STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_backend.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
+# 8. Persistent global cone mapping, Bayesian landmark existence, and loop closure
+# (split into separate vslam_mapping and vslam_loop_closure libraries in Phase 3).
+add_library(vslam_mapping_lc STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/global_cone_map.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_existence.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/local_cone_mapper.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/monocular_odometry.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_registration.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/classic_cone_detector.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/roi_mask.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/cone_tracker.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/hungarian.cpp"
 )
-target_include_directories(vslam_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(vslam_core PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(vslam_core PUBLIC
-    vslam_geometry
-    vslam_slam
-    ${OpenCV_LIBS}
-    yaml-cpp::yaml-cpp
-    onnxruntime::onnxruntime
+target_include_directories(vslam_mapping_lc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_mapping_lc PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_mapping_lc PUBLIC
+    vslam_odometry
+    vslam_perception
 )
 
-# 4. Track reconstruction, Delaunay triangulation, and spline path planning.
+# 9. Estimator backend bridging map/trajectory/loop-closure into the factor-graph SLAM solver.
+add_library(vslam_estimator STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
+)
+target_include_directories(vslam_estimator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_estimator PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_estimator PUBLIC
+    vslam_mapping_lc
+    vslam_slam
+)
+
+# 10. Track reconstruction, Delaunay triangulation, and spline path planning.
 add_library(vslam_planning STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_classifier.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor.cpp"
@@ -104,24 +166,36 @@ add_library(vslam_planning STATIC
 target_include_directories(vslam_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_planning PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_planning PUBLIC
-    vslam_core
+    vslam_mapping_lc
 )
 
-# 5. Unified top-level YAML system configuration loader.
+# 11. Unified top-level YAML system configuration loader.
 add_library(vslam_config STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config/system_config.cpp"
 )
 target_include_directories(vslam_config PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_config PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_config PUBLIC
+    vslam_camera_config
+    vslam_estimator
     vslam_planning
     yaml-cpp::yaml-cpp
 )
 
-add_executable(${PROJECT_NAME}
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/camera_overlay_panel.cpp"
+# 12. Shared OpenGL texture helper and ImGui dashboard panels.
+add_library(vslam_gl STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
+)
+target_include_directories(vslam_gl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_gl PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_gl PUBLIC
+    opencv_core
+    opencv_imgproc
+    OpenGL::GL
+)
+
+add_library(vslam_ui STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/camera_overlay_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/map_canvas.cpp"
@@ -130,26 +204,37 @@ add_executable(${PROJECT_NAME}
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/tracking_overlay.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewer.cpp"
 )
+target_include_directories(vslam_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_ui PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_ui PUBLIC
+    vslam_estimator
+    vslam_gl
+    vslam_planning
+    imgui::imgui
+    glfw
+)
+
+add_executable(${PROJECT_NAME}
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
+)
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(${PROJECT_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(${PROJECT_NAME} PRIVATE
     vslam_config
-    imgui::imgui
-    glfw
-    OpenGL::GL
+    vslam_ui
+    opencv_videoio
 )
 
 add_executable(roi_generator
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/roi_generator/main.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/gl_helpers.cpp"
 )
 target_include_directories(roi_generator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(roi_generator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(roi_generator PRIVATE
-    ${OpenCV_LIBS}
+    vslam_gl
+    opencv_videoio
     imgui::imgui
     glfw
-    OpenGL::GL
 )
 
 add_executable(camera_calibrator
@@ -157,141 +242,55 @@ add_executable(camera_calibrator
 )
 target_include_directories(camera_calibrator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(camera_calibrator PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(camera_calibrator PRIVATE vslam_core)
+target_link_libraries(camera_calibrator PRIVATE
+    vslam_perception
+    opencv_videoio
+)
 
 enable_testing()
-add_executable(geometry_frames_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/geometry_frames_test.cpp"
-)
-target_include_directories(geometry_frames_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(geometry_frames_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(geometry_frames_test PRIVATE vslam_geometry)
-add_test(
-    NAME geometry_frames_test
-    COMMAND geometry_frames_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
 
-add_executable(perception_local_mapper_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/perception_local_mapper_test.cpp"
-)
-target_include_directories(perception_local_mapper_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(perception_local_mapper_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(perception_local_mapper_test PRIVATE vslam_core)
-add_test(
-    NAME perception_local_mapper_test
-    COMMAND perception_local_mapper_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
+function(vslam_add_test TARGET_NAME SOURCE_FILE)
+    add_executable(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_FILE}")
+    target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_options(${TARGET_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
+    target_link_libraries(${TARGET_NAME} PRIVATE ${ARGN})
+    add_test(
+        NAME ${TARGET_NAME}
+        COMMAND ${TARGET_NAME}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+endfunction()
 
-add_executable(cone_tracker_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/cone_tracker_test.cpp"
+vslam_add_test(geometry_frames_test tests/geometry_frames_test.cpp
+    vslam_geometry
 )
-target_include_directories(cone_tracker_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(cone_tracker_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(cone_tracker_test PRIVATE vslam_core)
-add_test(
-    NAME cone_tracker_test
-    COMMAND cone_tracker_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(perception_local_mapper_test tests/perception_local_mapper_test.cpp
+    vslam_perception
 )
-
-add_executable(monocular_odometry_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/monocular_odometry_test.cpp"
+vslam_add_test(cone_tracker_test tests/cone_tracker_test.cpp
+    vslam_camera_config vslam_tracking opencv_videoio
 )
-target_include_directories(monocular_odometry_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(monocular_odometry_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(monocular_odometry_test PRIVATE vslam_core)
-add_test(
-    NAME monocular_odometry_test
-    COMMAND monocular_odometry_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(monocular_odometry_test tests/monocular_odometry_test.cpp
+    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
-
-add_executable(global_cone_map_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/global_cone_map_test.cpp"
+vslam_add_test(global_cone_map_test tests/global_cone_map_test.cpp
+    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
-target_include_directories(global_cone_map_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(global_cone_map_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(global_cone_map_test PRIVATE vslam_core)
-add_test(
-    NAME global_cone_map_test
-    COMMAND global_cone_map_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(factor_graph_slam_test tests/factor_graph_slam_test.cpp
+    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
-
-add_executable(factor_graph_slam_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/factor_graph_slam_test.cpp"
+vslam_add_test(loop_closure_test tests/loop_closure_test.cpp
+    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
-target_include_directories(factor_graph_slam_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(factor_graph_slam_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(factor_graph_slam_test PRIVATE vslam_core)
-add_test(
-    NAME factor_graph_slam_test
-    COMMAND factor_graph_slam_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(track_reconstruction_test tests/track_reconstruction_test.cpp
+    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
-
-add_executable(loop_closure_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop_closure_test.cpp"
+vslam_add_test(perspective_3d_test tests/perspective_3d_test.cpp
+    vslam_ui
 )
-target_include_directories(loop_closure_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(loop_closure_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(loop_closure_test PRIVATE vslam_planning)
-add_test(
-    NAME loop_closure_test
-    COMMAND loop_closure_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(landmark_existence_test tests/landmark_existence_test.cpp
+    vslam_camera_config vslam_estimator
 )
-
-add_executable(track_reconstruction_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/track_reconstruction_test.cpp"
-)
-target_include_directories(track_reconstruction_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(track_reconstruction_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(track_reconstruction_test PRIVATE vslam_planning)
-add_test(
-    NAME track_reconstruction_test
-    COMMAND track_reconstruction_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-add_executable(perspective_3d_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/perspective_3d_test.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/perspective_3d.cpp"
-)
-target_include_directories(perspective_3d_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(perspective_3d_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(perspective_3d_test PRIVATE
-    vslam_planning
-    imgui::imgui
-)
-add_test(
-    NAME perspective_3d_test
-    COMMAND perspective_3d_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-add_executable(landmark_existence_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/landmark_existence_test.cpp"
-)
-target_include_directories(landmark_existence_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(landmark_existence_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(landmark_existence_test PRIVATE vslam_core)
-add_test(
-    NAME landmark_existence_test
-    COMMAND landmark_existence_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-add_executable(system_config_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/system_config_test.cpp"
-)
-target_include_directories(system_config_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(system_config_test PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(system_config_test PRIVATE vslam_config)
-add_test(
-    NAME system_config_test
-    COMMAND system_config_test
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+vslam_add_test(system_config_test tests/system_config_test.cpp
+    vslam_config
 )

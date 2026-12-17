@@ -8,7 +8,11 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "mapping/local_cone_mapper.hpp"
+#include <array>
+
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "perception/detection_projector.hpp"
 #include "perception/classic_cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "utils/quantities.hpp"
@@ -23,8 +27,8 @@ bool check(bool cond, const char* msg) {
     return true;
 }
 
-mapping::CameraCalibration make_test_calibration() {
-    mapping::CameraCalibration cal;
+camera::CameraCalibration make_test_calibration() {
+    camera::CameraCalibration cal;
     cal.fx_px = 900.0;
     cal.fy_px = 900.0;
     cal.cx_px = 640.0;
@@ -122,8 +126,8 @@ bool test_classic_detector_resolution_scaling() {
 bool test_local_mapper_covariance_jacobians() {
     bool ok = true;
 
-    const mapping::CameraCalibration cal = make_test_calibration();
-    mapping::UncertaintyConfig unc;
+    const camera::CameraCalibration cal = make_test_calibration();
+    camera::UncertaintyConfig unc;
     unc.min_pixel_sigma_u_px = 2.0;
     unc.min_pixel_sigma_v_px = 2.5;
     unc.bbox_fraction_sigma = 0.0;
@@ -131,7 +135,7 @@ bool test_local_mapper_covariance_jacobians() {
     unc.dynamic_pitch_sigma = utils::degAngle(0.5);
     unc.dynamic_roll_sigma = utils::degAngle(0.4);
 
-    const mapping::LocalConeMapper mapper(cal, unc);
+    const camera::GroundProjector mapper(cal, unc);
 
     perception::ConeDetection det;
     det.id = utils::DetectionId{1};
@@ -140,7 +144,8 @@ bool test_local_mapper_covariance_jacobians() {
     det.color = perception::ConeColor::Blue;
     det.confidence = 1.0f;
 
-    const std::vector<mapping::LocalConeObservation> obs = mapper.project({det});
+    const std::vector<camera::LocalConeObservation> obs =
+        perception::project_detections_to_ground(mapper, std::array{det});
     ok &= check(obs.size() == 1, "Valid cone detection must project");
     if (obs.size() != 1) {
         return false;
@@ -193,12 +198,15 @@ bool test_local_mapper_covariance_jacobians() {
     // Above-horizon pixel must be rejected.
     perception::ConeDetection sky_det = det;
     sky_det.base_uv = cv::Point2f(640.0f, 10.0f);
-    ok &= check(mapper.project({sky_det}).empty(), "Above-horizon detection must be rejected");
+    ok &= check(
+        perception::project_detections_to_ground(mapper, std::array{sky_det}).empty(),
+        "Above-horizon detection must be rejected"
+    );
 
     // BigOrange cone must project further along ray by (BIG_CONE_BASE_RADIUS - SMALL_CONE_BASE_RADIUS).
     perception::ConeDetection big_det = det;
     big_det.color = perception::ConeColor::BigOrange;
-    const auto big_obs = mapper.project({big_det});
+    const auto big_obs = perception::project_detections_to_ground(mapper, std::array{big_det});
     ok &= check(big_obs.size() == 1, "BigOrange detection must project");
     if (big_obs.size() == 1) {
         const double dr = utils::siValue(utils::distance(big_obs[0].position, obs[0].position));

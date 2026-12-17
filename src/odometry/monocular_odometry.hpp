@@ -7,8 +7,8 @@
 
 #include <Eigen/Core>
 
+#include "camera/camera_calibration.hpp"
 #include "geometry/frames.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "odometry/se2_registration.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
@@ -118,7 +118,7 @@ struct OdometryResult {
 class MonocularOdometry {
 public:
     explicit MonocularOdometry(
-        const mapping::CameraCalibration& calibration,
+        const camera::CameraCalibration& calibration,
         const OdometryConfig& config = {}
     );
 
@@ -142,7 +142,7 @@ public:
     }
 
 private:
-    mapping::CameraCalibration calibration;
+    camera::CameraCalibration calibration;
     OdometryConfig config;
 
     std::vector<TrajectoryNode> trajectory_nodes{};

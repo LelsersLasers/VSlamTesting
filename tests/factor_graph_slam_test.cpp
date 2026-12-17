@@ -22,7 +22,10 @@
 #include "estimator/slam_problem_builder.hpp"
 #include "geometry/frames.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
+#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
@@ -770,7 +773,7 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
                  std::tuple{utils::PoseId{1}, uint64_t{1}, gt_p0},
                  std::tuple{utils::PoseId{2}, uint64_t{2}, gt_p1}
              }) {
-            mapping::LocalConeObservation local_obs;
+            camera::LocalConeObservation local_obs;
             local_obs.detection_id = utils::DetectionId{frame_idx * 10 + i};
             local_obs.position = gt_pose.inverse_transform_point(gt_cones[i]);
             local_obs.covariance = utils::cov2d(obs_cov);
@@ -1002,7 +1005,7 @@ void test_first_observation_high_variance_gate() {
     lm.position = utils::pos2d(14.0, 1.5);
 
     auto make_rec = [&](utils::PoseId pid, uint64_t frame_idx, const utils::Position2d& local_pos, double var_m2) {
-        mapping::LocalConeObservation lobs;
+        camera::LocalConeObservation lobs;
         lobs.detection_id = utils::DetectionId{frame_idx};
         lobs.position = local_pos;
         lobs.covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity());
@@ -1052,7 +1055,7 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(yaml_path);
+    const camera::CameraCalibration cal = config::load_camera_calibration(yaml_path);
 
     mapping::GlobalConeMap global_map(cal);
     estimator::SlamBackendConfig backend_cfg;
@@ -1063,7 +1066,7 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
     estimator::SlamBackend backend(backend_cfg);
 
     auto make_track = [](uint64_t tid, uint64_t f, const utils::Position2d& local_pos, double var_m2) {
-        mapping::LocalConeObservation lobs{
+        camera::LocalConeObservation lobs{
             .detection_id = utils::DetectionId{f * 10 + tid},
             .position = local_pos,
             .covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity()),
@@ -1182,7 +1185,7 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(yaml_path);
+    const camera::CameraCalibration cal = config::load_camera_calibration(yaml_path);
 
     mapping::GlobalConeMap global_map(cal);
     estimator::SlamBackendConfig backend_cfg;
@@ -1198,7 +1201,7 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
                          const utils::Position2d& local_pos,
                          double var_m2,
                          perception::ConeColor color) {
-        mapping::LocalConeObservation lobs{
+        camera::LocalConeObservation lobs{
             .detection_id = utils::DetectionId{f * 10 + tid},
             .position = local_pos,
             .covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity()),
@@ -1379,9 +1382,9 @@ void test_video_sequence_factor_graph_slam() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiMask roi_mask(perception::load_roi_config(config_root));
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(cal);
+    const perception::RoiMask roi_mask(config::load_roi_config(config_root));
+    const camera::CameraCalibration cal = config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(cal);
     perception::YoloConeDetector detector(
         perception::YoloConeDetectorConfig{.model_path = model_path}
     );
@@ -1401,7 +1404,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 100 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = local_mapper.project(dets);
+        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr = batch_tracker.update(obs, dt);
         const auto ores = batch_odom.update(tr.tracks, dt);
         (void)batch_map.update(tr.tracks, ores);
@@ -1461,7 +1464,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = local_mapper.project(dets);
+        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr = online_tracker.update(obs, dt);
 
         const odometry::OdometryResult raw_ores = online_odom.update(tr.tracks, dt);
@@ -1530,7 +1533,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 360 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = local_mapper.project(dets);
+        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr = ext_tracker.update(obs, dt);
 
         const odometry::OdometryResult raw_ores = ext_odom.update(tr.tracks, dt);
@@ -1627,7 +1630,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
 
     auto add_obs = [&](size_t lm_idx, uint64_t frame_idx, const geometry::Pose2d& gt_pose) {
         mapping::GlobalLandmark& lm = landmarks[lm_idx];
-        mapping::LocalConeObservation lobs{
+        camera::LocalConeObservation lobs{
             .detection_id = utils::DetectionId{frame_idx * 10 + lm_idx},
             .position = gt_pose.inverse_transform_point(gt_cones[lm_idx]),
             .covariance = utils::cov2d(obs_cov)

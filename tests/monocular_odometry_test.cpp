@@ -14,7 +14,10 @@
 #include <yaml-cpp/yaml.h>
 
 #include "geometry/frames.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
+#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "odometry/se2_registration.hpp"
 #include "perception/cone_detector.hpp"
@@ -38,28 +41,28 @@ void check(bool condition, const char* expr, int32_t line) {
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 
-mapping::CameraCalibration make_test_calibration() {
+camera::CameraCalibration make_test_calibration() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    return mapping::load_camera_calibration(yaml_path);
+    return config::load_camera_calibration(yaml_path);
 }
 
-mapping::LocalConeObservation make_obs(
+camera::LocalConeObservation make_obs(
     uint64_t det_id,
     const utils::Position2d& pos,
     const Eigen::Matrix2d& cov_m2,
     perception::ConeColor color = perception::ConeColor::Blue
 ) {
-    return mapping::LocalConeObservation{
+    return camera::LocalConeObservation{
         .detection_id = utils::DetectionId{det_id},
         .position = pos,
         .covariance = utils::cov2d(cov_m2),
         .color = color,
         .confidence = 0.92f,
-        .bbox = cv::Rect(400, 400, 30, 50),
-        .base_uv = cv::Point2f(415.0f, 450.0f),
+        .bbox = camera::ImageRect{400, 400, 30, 50},
+        .base_uv = camera::PixelPoint{415.0f, 450.0f},
         .sigma_u_px = 2.0,
         .sigma_v_px = 2.5
     };
@@ -147,7 +150,7 @@ void test_coordinate_frames_and_se2_identities() {
     }
 
     // 4. SE(3) CameraToVehicleTransform point and ray roundtrips.
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     const geometry::CameraToVehicleTransform cam_to_veh =
         cal.camera_to_vehicle_transform();
     const utils::Position3d pt_cam = utils::pos3d(1.2, -0.5, 9.4);
@@ -385,7 +388,7 @@ void test_degeneracy_and_observability_policies() {
     );
 
     // 4. Invalid camera metric calibration (z_m == 0) must report LOST and ScaleObservability::Unavailable.
-    mapping::CameraCalibration bad_cal = make_test_calibration();
+    camera::CameraCalibration bad_cal = make_test_calibration();
     bad_cal.position = utils::pos3d(0.45, 0.0, 0.0);
     odometry::MonocularOdometry bad_odom(bad_cal);
     const odometry::OdometryResult bad_res = bad_odom.update({}, dt);
@@ -394,7 +397,7 @@ void test_degeneracy_and_observability_policies() {
     EXPECT_TRUE(!bad_res.smoothed_speed.has_value());
 
     // 5. Full MonocularOdometry state machine: INITIALIZING -> TRACKING -> DEGRADED -> LOST -> TRACKING.
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
 
@@ -542,7 +545,7 @@ void test_pitch_decoupled_registration_rejects_braking_dive_bias() {
 }
 
 void test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     odometry::MonocularOdometry odom(cal);
 
     const double dt_s = 1.0 / 30.0;
@@ -615,11 +618,11 @@ void test_video_sequence_odometry() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    const perception::RoiConfig roi_config = config::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::CameraCalibration camera_cal =
-        mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(camera_cal);
+    const camera::CameraCalibration camera_cal =
+        config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(camera_cal);
     perception::YoloConeDetector detector;
     tracking::ConeTracker tracker(camera_cal);
     odometry::MonocularOdometry odometry_estimator(camera_cal);
@@ -639,7 +642,7 @@ void test_video_sequence_odometry() {
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr = tracker.update(obs, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
 
@@ -694,7 +697,7 @@ void test_video_sequence_odometry() {
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr = tracker.update(obs, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
 
@@ -740,7 +743,7 @@ void test_odometry_safety_and_filter_invariants() {
     EXPECT_TRUE(zero_dt_res.status == odometry::RegistrationStatus::UnrealisticMotion);
 
     // 2. Lost-state covariance must grow linearly (constant step increment), not cubically.
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     odometry::OdometryConfig cfg;
     cfg.max_degraded_frames = 2;

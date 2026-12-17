@@ -15,7 +15,10 @@
 #include "estimator/slam_backend.hpp"
 #include "geometry/frames.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
+#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
@@ -388,9 +391,9 @@ void test_real_video_full_lap_track_reconstruction() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiMask roi_mask(perception::load_roi_config(config_root));
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(cal);
+    const perception::RoiMask roi_mask(config::load_roi_config(config_root));
+    const camera::CameraCalibration cal = config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(cal);
     perception::YoloConeDetector detector(
         perception::YoloConeDetectorConfig{.model_path = model_path}
     );
@@ -415,7 +418,7 @@ void test_real_video_full_lap_track_reconstruction() {
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = local_mapper.project(dets);
+        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr = tracker.update(obs, dt);
 
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
@@ -542,10 +545,10 @@ void test_chalmers_video_hairpin_progression() {
     }
 
     const YAML::Node root = YAML::LoadFile(config_path);
-    const perception::RoiConfig roi_cfg = perception::load_roi_config(root);
+    const perception::RoiConfig roi_cfg = config::load_roi_config(root);
     const perception::RoiMask roi_mask(roi_cfg);
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(root);
-    const mapping::LocalConeMapper local_mapper(cal);
+    const camera::CameraCalibration cal = config::load_camera_calibration(root);
+    const camera::GroundProjector local_mapper(cal);
     perception::YoloConeDetector detector(
         perception::YoloConeDetectorConfig{.model_path = model_path}
     );
@@ -582,7 +585,7 @@ void test_chalmers_video_hairpin_progression() {
     for (int f = 1; f <= 1050 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto cones = detector.detect(masked);
-        const auto local_obs = local_mapper.project(cones);
+        const auto local_obs = perception::project_detections_to_ground(local_mapper, cones);
         const auto tr = tracker.update(local_obs, dt);
 
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);

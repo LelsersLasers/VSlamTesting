@@ -26,7 +26,7 @@ namespace {
 
 // Returns true when an observation is too distant or has extreme near-horizon covariance.
 [[nodiscard]] bool is_near_horizon_or_unreliable(
-    const mapping::LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     const RegistrationConfig& config
 ) noexcept {
     if (utils::norm(obs.position) > config.max_registration_range) {
@@ -511,8 +511,8 @@ ExtractedCorrespondences extract_correspondences(
             continue;
         }
 
-        const mapping::LocalConeObservation& prev_obs = *track.prev_matched_observation;
-        const mapping::LocalConeObservation& curr_obs = track.latest_observation;
+        const camera::LocalConeObservation& prev_obs = *track.prev_matched_observation;
+        const camera::LocalConeObservation& curr_obs = track.latest_observation;
 
         // Reject near-horizon projections or observations with excessive depth variance.
         if (is_near_horizon_or_unreliable(prev_obs, config) ||

@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
 #include "ui/gl_helpers.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "ui/ui_config.hpp"
@@ -25,7 +25,7 @@ public:
     // Launches the background GLFW/OpenGL3/ImGui render thread with detector names, camera calibration, and UI config.
     explicit Viewer(
         std::vector<std::string> detector_names,
-        const mapping::CameraCalibration& calibration,
+        const camera::CameraCalibration& calibration,
         const UiConfig& ui_config = {}
     );
 
@@ -65,7 +65,7 @@ private:
     );
 
     std::vector<std::string> detector_names;
-    mapping::CameraCalibration calibration;
+    camera::CameraCalibration calibration;
     UiConfig ui_config{};
     std::atomic<bool> running{true};
     std::atomic<bool> paused{false};

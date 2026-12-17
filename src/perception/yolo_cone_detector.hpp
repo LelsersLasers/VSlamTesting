@@ -1,10 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
-#include <onnxruntime_cxx_api.h>
 #include <opencv2/core.hpp>
 
 #include "perception/cone_detector.hpp"
@@ -28,35 +28,24 @@ struct YoloConeDetectorConfig {
 };
 
 // Deep-learning cone detector running an Ultralytics YOLO ONNX model via ONNX Runtime.
+// ONNX Runtime types are hidden behind Pimpl so callers have zero transitive dependency on onnxruntime headers.
 class YoloConeDetector final : public IConeDetector {
 public:
-    // Loads the ONNX model into an Ort::Session and pre-allocates input buffers.
     explicit YoloConeDetector(const YoloConeDetectorConfig& config = {});
+    ~YoloConeDetector() override;
 
-    // Runs YOLO inference + Non-Maximum Suppression on a BGR frame.
+    YoloConeDetector(const YoloConeDetector&) = delete;
+    YoloConeDetector& operator=(const YoloConeDetector&) = delete;
+    YoloConeDetector(YoloConeDetector&&) noexcept;
+    YoloConeDetector& operator=(YoloConeDetector&&) noexcept;
+
     [[nodiscard]] std::vector<ConeDetection> detect(const cv::Mat& frame_bgr) override;
 
-    // Returns the display name of the YOLO ONNX detector.
     [[nodiscard]] const char* name() const noexcept override;
 
 private:
-    struct LetterboxTransform {
-        float scale{1.0f};
-        int32_t pad_x{0};
-        int32_t pad_y{0};
-    };
-
-    // Resizes frame_bgr into a padded square letterbox, fills the NCHW float tensor, and returns the letterbox transform.
-    [[nodiscard]] LetterboxTransform preprocess_letterbox(const cv::Mat& frame_bgr);
-
-    YoloConeDetectorConfig config;
-    Ort::Env env;
-    Ort::SessionOptions session_options;
-    Ort::Session session;
-    Ort::MemoryInfo memory_info;
-
-    cv::Mat letterboxed_bgr;
-    std::vector<float> input_tensor_values;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace perception

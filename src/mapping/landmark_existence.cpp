@@ -13,19 +13,6 @@ namespace mapping {
 
 namespace {
 
-// 3D cone frustum projected onto the 2D camera image plane with NMS/occlusion padding bounds.
-struct ProjectedConeBox {
-    double u_base_px{0.0};
-    double v_base_px{0.0};
-    double u_top_px{0.0};
-    double v_top_px{0.0};
-    double u_min_px{0.0};
-    double u_max_px{0.0};
-    double v_min_px{0.0};
-    double v_max_px{0.0};
-    double cam_xy_dist_m{0.0};
-};
-
 // Computes the effective upper log-odds clamp for a landmark given its closest observed range,
 // ensuring confirmation_log_odds_threshold(config) is always strictly reachable even when
 // callers override min_observations_to_confirm.
@@ -48,83 +35,31 @@ struct ProjectedConeBox {
     return std::min(full_cap, far_cap);
 }
 
-// Projects a vehicle-frame 2D cone position and physical 3D cone frustum (front base contact point at Z_v = 0
-// and apex at Z_v = H_cone) into camera pixel coordinates and padded 2D bounding box bounds.
-[[nodiscard]] std::optional<ProjectedConeBox> project_cone_pixel_box(
+// Projects a vehicle-frame 2D cone frustum into camera pixel coordinates and padded 2D bounding box bounds.
+[[nodiscard]] std::optional<camera::ProjectedConePixelBox> project_cone_pixel_box(
     const utils::Position2d& pos_veh,
-    perception::ConeColor color,
-    const CameraCalibration& calibration,
+    utils::ConeColor color,
+    const camera::CameraCalibration& calibration,
     const geometry::CameraToVehicleTransform& cam_to_veh,
-    const perception::ConeGeometryConfig& cone_geometry,
+    const utils::ConeGeometryConfig& cone_geometry,
     const LandmarkExistenceConfig& existence_cfg
 ) noexcept {
-    if (!calibration.has_observable_metric_scale()) {
-        return std::nullopt;
-    }
-
-    const Eigen::Vector2d ground_m = utils::siValue(pos_veh);
-    const Eigen::Vector3d mount_m = utils::siValue(cam_to_veh.mount_position());
-    const Eigen::Vector2d delta_xy = ground_m - mount_m.head<2>();
-    const double dist_xy_m = delta_xy.norm();
-    const double radius_m = std::max(0.0, utils::siValue(cone_geometry.base_radius_for(color)));
-    const double height_m = std::max(0.05, utils::siValue(cone_geometry.height_for(color)));
-    if (dist_xy_m <= std::max(1.0e-3, radius_m)) {
-        return std::nullopt;
-    }
-
-    const Eigen::Vector2d front_xy_m = ground_m - (radius_m / dist_xy_m) * delta_xy;
-    const Eigen::Vector3d ray_base_cam = utils::siValue(
-        cam_to_veh.vehicle_to_camera_point(utils::pos3d(front_xy_m.x(), front_xy_m.y(), 0.0))
+    return camera::project_cone_frustum_to_pixel_box(
+        pos_veh,
+        color,
+        calibration,
+        cam_to_veh,
+        cone_geometry,
+        existence_cfg.occlusion_width_padding_ratio,
+        existence_cfg.occlusion_height_padding_ratio,
+        existence_cfg.occlusion_min_padding_px
     );
-    const Eigen::Vector3d ray_top_cam = utils::siValue(
-        cam_to_veh.vehicle_to_camera_point(utils::pos3d(ground_m.x(), ground_m.y(), height_m))
-    );
-    if (ray_base_cam.z() <= 1.0e-4 || ray_top_cam.z() <= 1.0e-4) {
-        return std::nullopt;
-    }
-
-    const double u_base =
-        calibration.fx_px * (ray_base_cam.x() / ray_base_cam.z()) + calibration.cx_px;
-    const double v_base =
-        calibration.fy_px * (ray_base_cam.y() / ray_base_cam.z()) + calibration.cy_px;
-    const double u_top =
-        calibration.fx_px * (ray_top_cam.x() / ray_top_cam.z()) + calibration.cx_px;
-    const double v_top =
-        calibration.fy_px * (ray_top_cam.y() / ray_top_cam.z()) + calibration.cy_px;
-    if (!std::isfinite(u_base) || !std::isfinite(v_base) ||
-        !std::isfinite(u_top) || !std::isfinite(v_top)) {
-        return std::nullopt;
-    }
-
-    const double half_w_px = std::max(2.0, calibration.fx_px * (radius_m / ray_base_cam.z()));
-    const double v_low = std::min(v_top, v_base);
-    const double v_high = std::max(v_top, v_base);
-    const double box_h_px = std::max(4.0, v_high - v_low);
-    const double u_center = 0.5 * (u_base + u_top);
-    const double pad_u =
-        std::max(0.0, existence_cfg.occlusion_width_padding_ratio) * half_w_px +
-        std::max(0.0, existence_cfg.occlusion_min_padding_px);
-    const double pad_v =
-        std::max(0.0, existence_cfg.occlusion_height_padding_ratio) * box_h_px +
-        std::max(0.0, existence_cfg.occlusion_min_padding_px);
-
-    return ProjectedConeBox{
-        .u_base_px = u_base,
-        .v_base_px = v_base,
-        .u_top_px = u_top,
-        .v_top_px = v_top,
-        .u_min_px = u_center - half_w_px - pad_u,
-        .u_max_px = u_center + half_w_px + pad_u,
-        .v_min_px = v_low - pad_v,
-        .v_max_px = v_high + pad_v,
-        .cam_xy_dist_m = dist_xy_m
-    };
 }
 
 // Verifies that both the projected cone base and cone apex lie inside the active unmasked camera image.
 [[nodiscard]] bool is_projected_cone_unmasked(
-    const ProjectedConeBox& box,
-    const CameraCalibration& calibration,
+    const camera::ProjectedConePixelBox& box,
+    const camera::CameraCalibration& calibration,
     const perception::RoiMask* roi_mask,
     int32_t border_margin_px
 ) noexcept {
@@ -147,11 +82,11 @@ struct ProjectedConeBox {
 
 // Returns true when any closer current-frame detected cone overlaps the candidate landmark's 3D projected pixel box.
 [[nodiscard]] bool is_occluded_by_closer_detection(
-    const ProjectedConeBox& candidate_box,
-    std::span<const ProjectedConeBox> detected_boxes,
+    const camera::ProjectedConePixelBox& candidate_box,
+    std::span<const camera::ProjectedConePixelBox> detected_boxes,
     double min_depth_gap_m
 ) noexcept {
-    for (const ProjectedConeBox& det_box : detected_boxes) {
+    for (const camera::ProjectedConePixelBox& det_box : detected_boxes) {
         if (det_box.cam_xy_dist_m + min_depth_gap_m >= candidate_box.cam_xy_dist_m) {
             continue;
         }
@@ -202,8 +137,8 @@ void extract_bounded_pose_sigmas(
 [[nodiscard]] bool has_nearby_unexplained_compatible_detection(
     const utils::Position2d& pos_veh,
     double range_m,
-    perception::ConeColor landmark_color,
-    std::span<const LocalConeObservation> unmatched_local_cones,
+    utils::ConeColor landmark_color,
+    std::span<const camera::LocalConeObservation> unmatched_local_cones,
     double base_radius_m,
     double pose_sigma_scale,
     double pose_trans_sigma_m,
@@ -219,8 +154,8 @@ void extract_bounded_pose_sigmas(
     const double max_dist_sq = max_dist_m * max_dist_m;
     const Eigen::Vector2d target_m = utils::siValue(pos_veh);
 
-    for (const LocalConeObservation& det : unmatched_local_cones) {
-        if (!perception::are_cone_colors_compatible(landmark_color, det.color)) {
+    for (const camera::LocalConeObservation& det : unmatched_local_cones) {
+        if (!utils::are_cone_colors_compatible(landmark_color, det.color)) {
             continue;
         }
         const double det_sigma_m = std::sqrt(
@@ -400,10 +335,10 @@ void update_negative_landmark_existence(
     const geometry::CameraToVehicleTransform cam_to_veh =
         ctx.calibration.camera_to_vehicle_transform();
 
-    std::vector<ProjectedConeBox> detected_boxes;
+    std::vector<camera::ProjectedConePixelBox> detected_boxes;
     detected_boxes.reserve(ctx.detected_local_cones.size());
-    for (const LocalConeObservation& det : ctx.detected_local_cones) {
-        if (const std::optional<ProjectedConeBox> box = project_cone_pixel_box(
+    for (const camera::LocalConeObservation& det : ctx.detected_local_cones) {
+        if (const std::optional<camera::ProjectedConePixelBox> box = project_cone_pixel_box(
                 det.position,
                 det.color,
                 ctx.calibration,
@@ -555,7 +490,7 @@ void update_negative_landmark_existence(
             }
         }
 
-        const std::span<const LocalConeObservation> protective_detections =
+        const std::span<const camera::LocalConeObservation> protective_detections =
             association_gated_by_heading ? ctx.detected_local_cones : ctx.unmatched_local_cones;
         if (lm.status == LandmarkStatus::Confirmed &&
             has_nearby_unexplained_compatible_detection(
@@ -573,7 +508,7 @@ void update_negative_landmark_existence(
 
         // 4. Evaluate 3D projective camera/ROI/non-occlusion observability or swept ego-corridor occupancy.
         const bool is_confirmed = (lm.status == LandmarkStatus::Confirmed);
-        const std::optional<ProjectedConeBox> lm_box = is_confirmed
+        const std::optional<camera::ProjectedConePixelBox> lm_box = is_confirmed
             ? project_cone_pixel_box(
                   pos_veh,
                   lm.color,
@@ -601,7 +536,7 @@ void update_negative_landmark_existence(
             !occluded_by_closer_cone &&
             range_m >= min_verify_range_m &&
             range_m <= max_verify_range_m &&
-            is_within_camera_fov(
+            camera::is_within_camera_fov(
                 pos_veh,
                 ctx.calibration,
                 ex_cfg.min_visibility_x,

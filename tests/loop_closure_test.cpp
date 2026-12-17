@@ -20,7 +20,10 @@
 #include "geometry/frames.hpp"
 #include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
+#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
@@ -44,12 +47,12 @@ void check(bool condition, const char* expr, int32_t line) {
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 #define EXPECT_NEAR(a, b, tol) check(std::abs((a) - (b)) <= (tol), #a " ~= " #b, __LINE__)
 
-mapping::CameraCalibration make_test_calibration() {
+camera::CameraCalibration make_test_calibration() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    return mapping::load_camera_calibration(yaml_path);
+    return config::load_camera_calibration(yaml_path);
 }
 
 tracking::ConeTrack make_test_track(
@@ -60,7 +63,7 @@ tracking::ConeTrack make_test_track(
     double var_m2 = 0.015,
     uint32_t hits = 4
 ) {
-    mapping::LocalConeObservation lobs{
+    camera::LocalConeObservation lobs{
         .detection_id = utils::DetectionId{frame_index * 100 + track_id},
         .position = local_pos,
         .covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity()),
@@ -123,7 +126,7 @@ mapping::GlobalLandmark make_confirmed_landmark(
         .frame_index = created_frame,
         .track_id = utils::TrackId{landmark_id},
         .detection_id = utils::DetectionId{landmark_id},
-        .local_observation = mapping::LocalConeObservation{
+        .local_observation = camera::LocalConeObservation{
             .detection_id = utils::DetectionId{landmark_id},
             .position = local_pos,
             .covariance = utils::cov2d(0.02 * Eigen::Matrix2d::Identity()),
@@ -342,7 +345,7 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
 // 3. Verifies non-double-counted closure reobservations, full trajectory + map reoptimization,
 // before/after LoopClosureCorrectionSnapshot accuracy, and UI SlamSnapshot publication.
 void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
 
     estimator::SlamBackendConfig backend_cfg;
@@ -676,7 +679,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
     };
 
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
     const estimator::SlamBackendConfig backend_cfg{};
     estimator::SlamBackend backend(backend_cfg);
@@ -893,7 +896,7 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
         {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
     };
 
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
 
     // Frames 1..5: Build Pass-1 confirmed landmarks.
@@ -1396,9 +1399,9 @@ void test_real_video_full_lap_loop_closure() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiMask roi_mask(perception::load_roi_config(config_root));
-    const mapping::CameraCalibration cal = mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(cal);
+    const perception::RoiMask roi_mask(config::load_roi_config(config_root));
+    const camera::CameraCalibration cal = config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(cal);
     perception::YoloConeDetector detector(
         perception::YoloConeDetectorConfig{.model_path = model_path}
     );
@@ -1429,7 +1432,7 @@ void test_real_video_full_lap_loop_closure() {
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = local_mapper.project(dets);
+        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr = tracker.update(obs, dt);
 
         const auto t0 = std::chrono::steady_clock::now();

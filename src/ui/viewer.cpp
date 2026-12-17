@@ -54,7 +54,7 @@ static void draw_workspace(
     const VisionSnapshot& vision_snapshot,
     const SlamSnapshot& slam_snapshot,
     const std::vector<std::string>& detector_names,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const UiConfig& ui_config,
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
@@ -187,7 +187,7 @@ static void shutdown_ui(
 
 Viewer::Viewer(
     std::vector<std::string> detector_names,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const UiConfig& ui_config
 )
     : detector_names(std::move(detector_names)),

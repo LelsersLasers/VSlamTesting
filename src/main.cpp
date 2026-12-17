@@ -14,13 +14,16 @@
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
 #include "estimator/slam_backend.hpp"
 #include "mapping/global_cone_map.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
+#include "perception/detection_projector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "planning/track_reconstructor.hpp"
@@ -87,12 +90,12 @@ int main(int argc, char** argv) {
     // Parse per-dataset camera configuration YAML once for ROI masking and camera projection.
     YAML::Node config_root;
     perception::RoiConfig roi_config;
-    mapping::CameraCalibration camera_cal;
+    camera::CameraCalibration camera_cal;
     std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors;
     try {
         config_root = YAML::LoadFile(config_path);
-        roi_config = perception::load_roi_config(config_root);
-        camera_cal = mapping::load_camera_calibration(config_root);
+        roi_config = config::load_roi_config(config_root);
+        camera_cal = config::load_camera_calibration(config_root);
         detectors = {
             std::make_unique<perception::YoloConeDetector>(sys_cfg.yolo_detector),
             std::make_unique<perception::ClassicConeDetector>(roi_config, sys_cfg.classic_detector)
@@ -103,7 +106,7 @@ int main(int argc, char** argv) {
     }
 
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::LocalConeMapper local_mapper(camera_cal, sys_cfg.local_mapper);
+    const camera::GroundProjector local_mapper(camera_cal, sys_cfg.local_mapper);
     tracking::ConeTracker cone_tracker(camera_cal, sys_cfg.cone_tracker);
     odometry::MonocularOdometry monocular_odometry(camera_cal, sys_cfg.odometry);
     mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map, roi_mask);
@@ -198,8 +201,8 @@ int main(int argc, char** argv) {
                 detectors[det_idx]->detect(masked_frame);
 
             // Project detected 2D cones into the local vehicle ground frame with 2x2 covariance.
-            const std::vector<mapping::LocalConeObservation> local_cones =
-                local_mapper.project(cones);
+            const std::vector<camera::LocalConeObservation> local_cones =
+                perception::project_detections_to_ground(local_mapper, cones);
 
             // Update temporal cone tracks and covariance-aware data association.
             tracking::TrackingResult tracking_res =

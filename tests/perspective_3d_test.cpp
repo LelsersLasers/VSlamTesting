@@ -9,7 +9,11 @@
 #include <imgui.h>
 
 #include "geometry/frames.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include <array>
+
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "perception/detection_projector.hpp"
 #include "perception/cone_detector.hpp"
 #include "ui/perspective_3d.hpp"
 #include "utils/quantities.hpp"
@@ -20,8 +24,8 @@ bool approx_eq(double a, double b, double tol = 1.0e-3) noexcept {
     return std::abs(a - b) <= tol;
 }
 
-mapping::CameraCalibration make_test_calibration() {
-    mapping::CameraCalibration cal;
+camera::CameraCalibration make_test_calibration() {
+    camera::CameraCalibration cal;
     cal.fx_px = 665.0;
     cal.fy_px = 665.0;
     cal.cx_px = 960.0;
@@ -36,8 +40,8 @@ mapping::CameraCalibration make_test_calibration() {
 }
 
 bool test_calibrated_round_trip_with_local_cone_mapper() {
-    const mapping::CameraCalibration cal = make_test_calibration();
-    const mapping::LocalConeMapper mapper(cal);
+    const camera::CameraCalibration cal = make_test_calibration();
+    const camera::GroundProjector mapper(cal);
 
     // Detect a small blue cone at a known base pixel in a 1920x1080 image.
     const cv::Point2f detected_base_uv(1140.0f, 675.0f);
@@ -48,7 +52,8 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
     det.color = perception::ConeColor::Blue;
     det.confidence = 0.92f;
 
-    const std::vector<mapping::LocalConeObservation> obs = mapper.project({det});
+    const std::vector<camera::LocalConeObservation> obs =
+        perception::project_detections_to_ground(mapper, std::array{det});
     if (obs.size() != 1) {
         std::println(stderr, "Expected 1 projected local observation, got {}", obs.size());
         return false;
@@ -117,7 +122,7 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
 }
 
 bool test_world_to_screen_consistency_under_pose() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     const geometry::Pose2d world_from_vehicle{
         .translation = utils::pos2d(14.5, -6.25),
         .yaw = utils::degAngle(37.0)
@@ -167,7 +172,7 @@ bool test_world_to_screen_consistency_under_pose() {
 }
 
 bool test_near_and_far_segment_clipping() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     const ui::PerspectiveViewport vp = ui::PerspectiveViewport::from_calibrated_camera(
         ImVec2(0.0f, 0.0f),
         ImVec2(1920.0f, 1080.0f),

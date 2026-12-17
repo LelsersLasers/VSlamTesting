@@ -8,6 +8,7 @@
 #include <numeric>
 #include <vector>
 
+#include <onnxruntime_cxx_api.h>
 #include <opencv2/imgproc.hpp>
 
 namespace perception {
@@ -169,37 +170,53 @@ static Ort::SessionOptions make_session_options(int32_t num_threads) {
     return opts;
 }
 
-YoloConeDetector::YoloConeDetector(const YoloConeDetectorConfig& config)
-    : config(config),
-      env(ORT_LOGGING_LEVEL_WARNING, "vslam_yolo_cone_detector"),
-      session_options(make_session_options(config.num_threads)),
-      session(
-          this->env,
-          this->config.model_path.c_str(),
-          this->session_options
-      ),
-      memory_info(
-          Ort::MemoryInfo::CreateCpu(
-              OrtArenaAllocator,
-              OrtMemTypeDefault
-          )
-      ),
-      letterboxed_bgr(
-          config.input_size,
-          config.input_size,
-          CV_8UC3,
-          cv::Scalar(
-              config.letterbox_fill_gray,
-              config.letterbox_fill_gray,
-              config.letterbox_fill_gray
-          )
-      ),
-      input_tensor_values(
-          static_cast<size_t>(3 * config.input_size * config.input_size),
-          0.0f
-      ) {}
+struct YoloConeDetector::Impl {
+    struct LetterboxTransform {
+        float scale{1.0f};
+        int32_t pad_x{0};
+        int32_t pad_y{0};
+    };
 
-YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
+    explicit Impl(const YoloConeDetectorConfig& cfg)
+        : config(cfg),
+          env(ORT_LOGGING_LEVEL_WARNING, "vslam_yolo_cone_detector"),
+          session_options(make_session_options(cfg.num_threads)),
+          session(this->env, this->config.model_path.c_str(), this->session_options),
+          memory_info(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)),
+          letterboxed_bgr(
+              cfg.input_size,
+              cfg.input_size,
+              CV_8UC3,
+              cv::Scalar(
+                  cfg.letterbox_fill_gray,
+                  cfg.letterbox_fill_gray,
+                  cfg.letterbox_fill_gray
+              )
+          ),
+          input_tensor_values(
+              static_cast<size_t>(3 * cfg.input_size * cfg.input_size),
+              0.0f
+          ) {}
+
+    [[nodiscard]] LetterboxTransform preprocess_letterbox(const cv::Mat& frame_bgr);
+
+    YoloConeDetectorConfig config;
+    Ort::Env env;
+    Ort::SessionOptions session_options;
+    Ort::Session session;
+    Ort::MemoryInfo memory_info;
+    cv::Mat letterboxed_bgr;
+    std::vector<float> input_tensor_values;
+};
+
+YoloConeDetector::YoloConeDetector(const YoloConeDetectorConfig& config)
+    : impl_(std::make_unique<Impl>(config)) {}
+
+YoloConeDetector::~YoloConeDetector() = default;
+YoloConeDetector::YoloConeDetector(YoloConeDetector&&) noexcept = default;
+YoloConeDetector& YoloConeDetector::operator=(YoloConeDetector&&) noexcept = default;
+
+YoloConeDetector::Impl::LetterboxTransform YoloConeDetector::Impl::preprocess_letterbox(
     const cv::Mat& frame_bgr
 ) {
     // Compute uniform letterbox scale factor and centered padding:
@@ -280,7 +297,7 @@ YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
         }
     }
 
-    return LetterboxTransform{
+    return Impl::LetterboxTransform{
         .scale = scale,
         .pad_x = pad_x,
         .pad_y = pad_y
@@ -288,34 +305,36 @@ YoloConeDetector::LetterboxTransform YoloConeDetector::preprocess_letterbox(
 }
 
 std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
-    if (frame_bgr.empty()) {
+    if (frame_bgr.empty() || !this->impl_) {
         return {};
     }
 
+    Impl& d = *this->impl_;
+
     // Letterbox the input image and populate the normalized NCHW tensor buffer.
-    const LetterboxTransform letterbox = this->preprocess_letterbox(frame_bgr);
+    const Impl::LetterboxTransform letterbox = d.preprocess_letterbox(frame_bgr);
 
     // Wrap the pre-allocated float buffer into an Ort::Value tensor of shape [1, 3, H, W].
     const std::array<int64_t, 4> input_shape = {
         1,
         3,
-        static_cast<int64_t>(this->config.input_size),
-        static_cast<int64_t>(this->config.input_size)
+        static_cast<int64_t>(d.config.input_size),
+        static_cast<int64_t>(d.config.input_size)
     };
 
     Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
-        this->memory_info,
-        this->input_tensor_values.data(),
-        this->input_tensor_values.size(),
+        d.memory_info,
+        d.input_tensor_values.data(),
+        d.input_tensor_values.size(),
         input_shape.data(),
         input_shape.size()
     );
 
     // Execute ONNX Runtime forward pass.
-    const std::array<const char*, 1> input_names = {this->config.input_tensor_name.c_str()};
-    const std::array<const char*, 1> output_names = {this->config.output_tensor_name.c_str()};
+    const std::array<const char*, 1> input_names = {d.config.input_tensor_name.c_str()};
+    const std::array<const char*, 1> output_names = {d.config.output_tensor_name.c_str()};
 
-    std::vector<Ort::Value> output_tensors = this->session.Run(
+    std::vector<Ort::Value> output_tensors = d.session.Run(
         Ort::RunOptions{nullptr},
         input_names.data(),
         &input_tensor,
@@ -351,12 +370,12 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         letterbox.pad_x,
         letterbox.pad_y,
         frame_bgr.size(),
-        this->config
+        d.config
     );
 
     std::vector<ConeDetection> detections = suppress_non_maxima(
         candidates,
-        this->config.nms_iou_threshold
+        d.config.nms_iou_threshold
     );
 
     return with_assigned_detection_ids(std::move(detections));

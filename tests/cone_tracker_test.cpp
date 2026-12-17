@@ -17,8 +17,11 @@
 #include <opencv2/videoio.hpp>
 #include <yaml-cpp/yaml.h>
 
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
 #include "perception/cone_detector.hpp"
+#include "perception/detection_projector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -39,15 +42,15 @@ void check(bool condition, const char* expr, int32_t line) {
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 
-mapping::CameraCalibration make_test_calibration() {
+camera::CameraCalibration make_test_calibration() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
-    return mapping::load_camera_calibration(yaml_path);
+    return config::load_camera_calibration(yaml_path);
 }
 
-mapping::LocalConeObservation make_obs(
+camera::LocalConeObservation make_obs(
     uint64_t det_id,
     double x_m,
     double y_m,
@@ -60,14 +63,14 @@ mapping::LocalConeObservation make_obs(
     cov(0, 0) = sigma_x_m * sigma_x_m;
     cov(1, 1) = sigma_y_m * sigma_y_m;
 
-    return mapping::LocalConeObservation{
+    return camera::LocalConeObservation{
         .detection_id = utils::DetectionId{det_id},
         .position = utils::pos2d(x_m, y_m),
         .covariance = utils::cov2d(cov),
         .color = color,
         .confidence = confidence,
-        .bbox = cv::Rect(400, 400, 30, 50),
-        .base_uv = cv::Point2f(415.0f, 450.0f),
+        .bbox = camera::ImageRect{400, 400, 30, 50},
+        .base_uv = camera::PixelPoint{415.0f, 450.0f},
         .sigma_u_px = 2.0,
         .sigma_v_px = 2.5
     };
@@ -152,8 +155,8 @@ void test_hungarian_solver() {
 }
 
 void test_ground_to_pixel_roundtrip() {
-    const mapping::CameraCalibration cal = make_test_calibration();
-    const mapping::LocalConeMapper mapper(cal);
+    const camera::CameraCalibration cal = make_test_calibration();
+    const camera::GroundProjector mapper(cal);
 
     std::vector<perception::ConeDetection> dets = {
         perception::ConeDetection{
@@ -172,7 +175,8 @@ void test_ground_to_pixel_roundtrip() {
         }
     };
 
-    const std::vector<mapping::LocalConeObservation> obs = mapper.project(dets);
+    const std::vector<camera::LocalConeObservation> obs =
+        perception::project_detections_to_ground(mapper, dets);
     EXPECT_TRUE(obs.size() == 2);
     if (obs.size() == 2) {
         EXPECT_TRUE(obs[0].detection_id == utils::DetectionId{1});
@@ -180,9 +184,9 @@ void test_ground_to_pixel_roundtrip() {
         EXPECT_TRUE(obs[0].sigma_v_px > 0.0);
 
         // 1. Verify exact pixel roundtrips for both small (Blue) and BigOrange cones.
-        const std::optional<cv::Point2f> reprojected_blue =
+        const std::optional<camera::PixelPoint> reprojected_blue =
             mapper.project_ground_to_pixel(obs[0].position, obs[0].color);
-        const std::optional<cv::Point2f> reprojected_big =
+        const std::optional<camera::PixelPoint> reprojected_big =
             mapper.project_ground_to_pixel(obs[1].position, obs[1].color);
         EXPECT_TRUE(reprojected_blue.has_value());
         EXPECT_TRUE(reprojected_big.has_value());
@@ -210,7 +214,7 @@ void test_ground_to_pixel_roundtrip() {
         const utils::Position2d front_edge_pos = utils::pos2d(
             blue_xy_m - utils::siValue(perception::SMALL_CONE_BASE_RADIUS) * unit_xy
         );
-        const std::optional<cv::Point2f> raw_front_uv =
+        const std::optional<camera::PixelPoint> raw_front_uv =
             mapper.project_ground_to_pixel(front_edge_pos, utils::length(0.0));
         EXPECT_TRUE(raw_front_uv.has_value());
         if (raw_front_uv.has_value()) {
@@ -220,13 +224,14 @@ void test_ground_to_pixel_roundtrip() {
 
         // 3. Check analytical covariance propagation (including radial-unit-vector tangent Jacobian)
         // against central finite differences of (u, v, pitch, roll).
-        mapping::UncertaintyConfig unc_cfg;
+        camera::UncertaintyConfig unc_cfg;
         unc_cfg.covariance_regularization = utils::area(0.0);
-        const mapping::LocalConeMapper clean_mapper(cal, unc_cfg);
-        const mapping::LocalConeObservation big_obs = clean_mapper.project({dets[1]}).front();
+        const camera::GroundProjector clean_mapper(cal, unc_cfg);
+        const camera::LocalConeObservation big_obs =
+            perception::project_detections_to_ground(clean_mapper, std::array{dets[1]}).front();
 
         auto eval_ground = [&](double du_px, double dv_px, double dpitch_rad, double droll_rad) {
-            mapping::CameraCalibration pert_cal = cal;
+            camera::CameraCalibration pert_cal = cal;
             // Dynamic vehicle chassis pitch/roll perturbations rotate the vehicle-frame ray:
             // $\mathbf{r}_v(\delta\theta, \delta\phi) \approx (I + [\delta\phi\,\mathbf{e}_x + \delta\theta\,\mathbf{e}_y]_\times)\,\mathbf{r}_v$.
             const Eigen::Vector3d ray_cam(
@@ -273,7 +278,7 @@ void test_ground_to_pixel_roundtrip() {
 }
 
 void test_track_confirmation_and_identity_retention() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     const utils::Duration dt = utils::duration(1.0 / 24.0);
 
@@ -284,7 +289,7 @@ void test_track_confirmation_and_identity_retention() {
     for (int32_t frame = 0; frame < 6; ++frame) {
         const double x_m = 12.0 - 6.0 * (static_cast<double>(frame) / 24.0);
         const double prev_x_m = 12.0 - 6.0 * (static_cast<double>(frame - 1) / 24.0);
-        const std::vector<mapping::LocalConeObservation> obs = {
+        const std::vector<camera::LocalConeObservation> obs = {
             make_obs(1, x_m,  1.8, perception::ConeColor::Blue),
             make_obs(2, x_m, -1.8, perception::ConeColor::Yellow)
         };
@@ -328,7 +333,7 @@ void test_track_confirmation_and_identity_retention() {
 }
 
 void test_color_and_covariance_gating() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     const utils::Duration dt = utils::duration(1.0 / 24.0);
 
@@ -361,7 +366,7 @@ void test_color_and_covariance_gating() {
 }
 
 void test_ambiguous_match_rejection() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     const utils::Duration dt = utils::duration(1.0 / 24.0);
 
@@ -444,7 +449,7 @@ void test_ambiguous_match_rejection() {
 }
 
 void test_occlusion_recovery_and_fov_exit() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     tracking::ConeTracker tracker(cal);
     const utils::Duration dt = utils::duration(1.0 / 24.0);
 
@@ -509,11 +514,11 @@ void test_video_sequence_tracking() {
     }
 
     const YAML::Node config_root = YAML::LoadFile(config_path);
-    const perception::RoiConfig roi_config = perception::load_roi_config(config_root);
+    const perception::RoiConfig roi_config = config::load_roi_config(config_root);
     const perception::RoiMask roi_mask(roi_config);
-    const mapping::CameraCalibration camera_cal =
-        mapping::load_camera_calibration(config_root);
-    const mapping::LocalConeMapper local_mapper(camera_cal);
+    const camera::CameraCalibration camera_cal =
+        config::load_camera_calibration(config_root);
+    const camera::GroundProjector local_mapper(camera_cal);
     perception::YoloConeDetector detector;
     tracking::ConeTracker tracker(camera_cal);
 
@@ -535,7 +540,8 @@ void test_video_sequence_tracking() {
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs =
+            perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult res = tracker.update(obs, dt);
 
         total_observations += obs.size();
@@ -586,7 +592,8 @@ void test_video_sequence_tracking() {
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<mapping::LocalConeObservation> obs = local_mapper.project(dets);
+        const std::vector<camera::LocalConeObservation> obs =
+            perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult res = tracker.update(obs, dt);
 
         corner_obs += obs.size();
@@ -614,7 +621,7 @@ void test_video_sequence_tracking() {
 }
 
 void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
-    mapping::CameraCalibration cal;
+    camera::CameraCalibration cal;
     cal.fx_px = 800.0;
     cal.fy_px = 800.0;
     cal.cx_px = 640.0;
@@ -645,7 +652,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
         tracking::ConeTracker tracker(cal, cfg);
         const utils::Duration step_dt =
             utils::duration(total_time_s / static_cast<double>(num_steps));
-        mapping::LocalConeObservation obs;
+        camera::LocalConeObservation obs;
         obs.detection_id = utils::DetectionId{1};
         obs.position = utils::pos2d(8.0, 0.0);
         obs.covariance = utils::cov2d(1.0e-8 * Eigen::Matrix2d::Identity());
@@ -701,7 +708,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
                 veh_yaw += dt_s * omega;
             }
             const Eigen::Rotation2Dd rot(-veh_yaw);
-            std::vector<mapping::LocalConeObservation> frame_obs;
+            std::vector<camera::LocalConeObservation> frame_obs;
             std::vector<size_t> visible_cone_indices;
             for (size_t i = 0; i < world_cones.size(); ++i) {
                 const Eigen::Vector2d loc = rot * (world_cones[i].first - veh_pos);
@@ -739,7 +746,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
 
     // 3. NaN observation covariance must not pass Mahalanobis gating.
     tracking::ConeTracker nan_tracker(cal, cfg);
-    mapping::LocalConeObservation good_obs;
+    camera::LocalConeObservation good_obs;
     good_obs.detection_id = utils::DetectionId{1};
     good_obs.position = utils::pos2d(8.0, 0.0);
     good_obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
@@ -747,7 +754,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     good_obs.confidence = 0.9f;
     (void)nan_tracker.update({good_obs}, utils::duration(0.04));
 
-    mapping::LocalConeObservation nan_obs = good_obs;
+    camera::LocalConeObservation nan_obs = good_obs;
     nan_obs.detection_id = utils::DetectionId{2};
     Eigen::Matrix2d nan_cov = Eigen::Matrix2d::Identity();
     nan_cov(0, 0) = std::numeric_limits<double>::quiet_NaN();
@@ -768,14 +775,14 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
         ray_cov(0, 0) = 1.25;
         ray_cov(1, 1) = 0.02;
 
-        const mapping::LocalConeObservation obs0{
+        const camera::LocalConeObservation obs0{
             .detection_id = utils::DetectionId{100},
             .position = utils::pos2d(p0),
             .covariance = utils::cov2d(ray_cov),
             .color = perception::ConeColor::Yellow,
             .confidence = 0.92f
         };
-        const mapping::LocalConeObservation obs1{
+        const camera::LocalConeObservation obs1{
             .detection_id = utils::DetectionId{101},
             .position = utils::pos2d(p1),
             .covariance = utils::cov2d(ray_cov),

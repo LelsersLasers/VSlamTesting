@@ -25,15 +25,15 @@ struct AssociationMatrices {
 // Computes additive cost penalty for color compatibility, or std::nullopt when incompatible.
 [[nodiscard]] std::optional<double> compute_color_penalty(
     const ConeTrack& track,
-    const mapping::LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     const ConeTrackerConfig& config
 ) noexcept {
-    return perception::compute_color_match_penalty(
+    return utils::compute_color_match_penalty(
         track.color,
         track.state == TrackState::Confirmed,
         obs.color,
         obs.confidence,
-        perception::ColorMatchConfig{
+        utils::ColorMatchConfig{
             .unknown_color_penalty = config.unknown_color_penalty,
             .orange_variant_penalty = config.orange_variant_penalty,
             .low_confidence_color_mismatch_penalty = config.low_confidence_color_mismatch_penalty,
@@ -133,7 +133,7 @@ struct AssociationMatrices {
 // Builds the gated Mahalanobis distance matrix and total assignment cost matrix.
 [[nodiscard]] AssociationMatrices build_association_matrices(
     const std::vector<ConeTrack>& predicted_tracks,
-    const std::vector<mapping::LocalConeObservation>& observations,
+    const std::vector<camera::LocalConeObservation>& observations,
     const ConeTrackerConfig& config
 ) {
     constexpr double inf = std::numeric_limits<double>::infinity();
@@ -155,7 +155,7 @@ struct AssociationMatrices {
                 : config.lost_state_cost_bias);
 
         for (size_t j = 0; j < observations.size(); ++j) {
-            const mapping::LocalConeObservation& obs = observations[j];
+            const camera::LocalConeObservation& obs = observations[j];
 
             const std::optional<double> color_penalty =
                 compute_color_penalty(track, obs, config);
@@ -191,7 +191,7 @@ struct AssociationMatrices {
 // $$ K = P_{k|k-1} H^\top S^{-1}, \quad \mathbf{x}_k = \hat{\mathbf{x}}_{k|k-1} + K \mathbf{r}, \quad P_k = (I - K H) P_{k|k-1} (I - K H)^\top + K R K^\top $$
 [[nodiscard]] ConeTrack apply_kalman_update(
     const ConeTrack& predicted_track,
-    const mapping::LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     double mahalanobis_dist,
     uint64_t current_frame,
     const ConeTrackerConfig& config
@@ -230,7 +230,7 @@ struct AssociationMatrices {
         config.min_color_evidence_weight,
         static_cast<double>(obs.confidence)
     );
-    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
+    const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
         predicted_track.color_evidence,
         predicted_track.color,
         obs.color,
@@ -325,7 +325,7 @@ struct AssociationMatrices {
 // Initializes a new Tentative ConeTrack from an unassociated LocalConeObservation.
 [[nodiscard]] ConeTrack create_tentative_track(
     utils::TrackId id,
-    const mapping::LocalConeObservation& obs,
+    const camera::LocalConeObservation& obs,
     const utils::Velocity2d& initial_velocity,
     uint64_t current_frame,
     const ConeTrackerConfig& config
@@ -342,9 +342,9 @@ struct AssociationMatrices {
         config.min_color_evidence_weight,
         static_cast<double>(obs.confidence)
     );
-    const perception::ColorEstimate color_est = perception::accumulate_color_evidence(
+    const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
         {0.0, 0.0, 0.0, 0.0},
-        perception::ConeColor::Unknown,
+        utils::ConeColor::Unknown,
         obs.color,
         color_weight
     );
@@ -405,7 +405,7 @@ const char* association_status_to_label(AssociationStatus status) noexcept {
 }
 
 ConeTracker::ConeTracker(
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     const ConeTrackerConfig& config
 )
     : calibration(calibration),
@@ -421,7 +421,7 @@ const std::vector<ConeTrack>& ConeTracker::tracks() const noexcept {
 }
 
 TrackingResult ConeTracker::update(
-    const std::vector<mapping::LocalConeObservation>& observations,
+    const std::vector<camera::LocalConeObservation>& observations,
     utils::Duration dt
 ) {
     ++this->frame_counter;
@@ -456,7 +456,7 @@ TrackingResult ConeTracker::update(
     // 3. Classify candidate matches into unambiguous matches vs. ambiguity rejections.
     std::vector<Eigen::Vector2d> obs_positions_m;
     obs_positions_m.reserve(observations.size());
-    for (const mapping::LocalConeObservation& obs : observations) {
+    for (const camera::LocalConeObservation& obs : observations) {
         obs_positions_m.push_back(utils::siValue(obs.position));
     }
 
@@ -482,7 +482,7 @@ TrackingResult ConeTracker::update(
 
     std::vector<ObservationAssociation> obs_associations;
     obs_associations.reserve(observations.size());
-    for (const mapping::LocalConeObservation& obs : observations) {
+    for (const camera::LocalConeObservation& obs : observations) {
         obs_associations.push_back(ObservationAssociation{
             .observation = obs,
             .track_id = std::nullopt,
@@ -530,7 +530,7 @@ TrackingResult ConeTracker::update(
             continue;
         }
 
-        const bool in_fov = mapping::is_within_camera_fov(
+        const bool in_fov = camera::is_within_camera_fov(
             pred_track.predicted_position,
             this->calibration,
             this->config.fov_min_x_margin,

@@ -15,7 +15,9 @@
 #include "geometry/frames.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "mapping/landmark_existence.hpp"
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
+#include "camera/ground_projector.hpp"
+#include "config/camera_config_io.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
@@ -36,15 +38,15 @@ void check(bool condition, const char* expr, int32_t line) {
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
 
-mapping::CameraCalibration make_test_calibration() {
+camera::CameraCalibration make_test_calibration() {
     const std::string yaml_path =
         std::filesystem::exists("input/bcn_trackdrive/camera_config.yaml")
             ? "input/bcn_trackdrive/camera_config.yaml"
             : "../input/bcn_trackdrive/camera_config.yaml";
     if (std::filesystem::exists(yaml_path)) {
-        return mapping::load_camera_calibration(yaml_path);
+        return config::load_camera_calibration(yaml_path);
     }
-    return mapping::CameraCalibration{
+    return camera::CameraCalibration{
         .fx_px = 960.0,
         .fy_px = 960.0,
         .cx_px = 960.0,
@@ -67,14 +69,14 @@ tracking::ConeTrack make_track(
     uint32_t hits = 4
 ) {
     const Eigen::Matrix2d cov2 = var_m2 * Eigen::Matrix2d::Identity();
-    mapping::LocalConeObservation obs{
+    camera::LocalConeObservation obs{
         .detection_id = utils::DetectionId{frame_index * 100 + track_id},
         .position = local_pos,
         .covariance = utils::cov2d(cov2),
         .color = color,
         .confidence = 0.94f,
-        .bbox = cv::Rect(480, 420, 32, 56),
-        .base_uv = cv::Point2f(496.0f, 476.0f),
+        .bbox = camera::ImageRect{480, 420, 32, 56},
+        .base_uv = camera::PixelPoint{496.0f, 476.0f},
         .sigma_u_px = 2.0,
         .sigma_v_px = 2.5
     };
@@ -191,7 +193,7 @@ void test_bayesian_log_odds_clamping_and_probability_invariants() {
 // 2. Verifies that a heavily observed (15-hit saturated) Lap-1 Confirmed stray cone is pruned
 //    to Rejected when absent on a localized Lap-2 revisit, while real gate cones stay Confirmed.
 void test_cross_lap_stray_confirmed_cone_pruning_under_verified_localization() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap gmap(cal);
 
     const std::vector<std::pair<utils::Position2d, perception::ConeColor>> real_gate = {
@@ -250,7 +252,7 @@ void test_cross_lap_stray_confirmed_cone_pruning_under_verified_localization() {
 // 3. Verifies open-loop drift immunity (no cross-lap pruning without verified loop closure)
 //    and camera blackout / coasting immunity (no Confirmed pruning on empty or Degraded frames).
 void test_open_loop_drift_and_camera_blackout_immunity() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
 
     // Part A: Open-loop Pass 2 without verified loop closure must NEVER erode Lap-1 Confirmed cones.
     {
@@ -321,7 +323,7 @@ void test_open_loop_drift_and_camera_blackout_immunity() {
 // 4. Verifies that adjacent opposite-heading lane landmarks are immune to cross-lap pruning
 //    when visible across an infield divider while locked onto the current lane.
 void test_adjacent_opposite_lane_heading_immunity_on_cross_lap() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap gmap(cal);
 
     const std::vector<std::pair<utils::Position2d, perception::ConeColor>> lane_a = {
@@ -385,7 +387,7 @@ void test_adjacent_opposite_lane_heading_immunity_on_cross_lap() {
 //    - A Confirmed cone at (7.8, 0.0) behind a much closer low cone at (2.4, 0.0) projects well ABOVE
 //      the closer cone's apex in the elevated camera image, so it IS unoccluded and pruned when absent.
 void test_3d_cone_occlusion_and_perspective_vertical_separation_invariants() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
 
     const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate = {
         {utils::pos2d(5.2,  2.0), perception::ConeColor::Blue},
@@ -447,8 +449,8 @@ void test_3d_cone_occlusion_and_perspective_vertical_separation_invariants() {
 // 6. Verifies that Confirmed landmarks projecting onto the RoiMask ego-vehicle polygon are immune
 //    to negative existence decay while unmasked absent landmarks at the same range are pruned.
 void test_roi_mask_ego_polygon_and_horizon_immunity() {
-    const mapping::CameraCalibration cal = make_test_calibration();
-    const mapping::LocalConeMapper mapper(cal);
+    const camera::CameraCalibration cal = make_test_calibration();
+    const camera::GroundProjector mapper(cal);
 
     const utils::Position2d masked_cone_pos = utils::pos2d(5.8, -1.2);
     const utils::Position2d unmasked_cone_pos = utils::pos2d(5.8, 1.2);
@@ -533,7 +535,7 @@ void test_roi_mask_ego_polygon_and_horizon_immunity() {
 //    to Rejected on Lap 2 (both on inter-solve and optimization frames) without disturbing
 //    historical Lap-1 poses or active landmarks.
 void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap gmap(cal);
     estimator::SlamBackendConfig backend_cfg{};
     backend_cfg.optimize_every_n_frames = 4;
@@ -646,7 +648,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
 //    (c) an unmatched color-compatible detection lies near the landmark's projected position, or
 //    (d) post-lap tracking holds only a single 1-cone lock (yaw unobservable -> no new duplicate landmarks).
 void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
     const std::vector<std::pair<utils::Position2d, perception::ConeColor>> cones = {
         {utils::pos2d(5.0,  1.9), perception::ConeColor::Blue},
         {utils::pos2d(5.2, -1.9), perception::ConeColor::Yellow},
@@ -736,10 +738,10 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
 
         // (i) Unexplained Blue detection 1.25 m away (simulating pose/yaw slip gating out association)
         //     must shield lms[0] from negative decay.
-        mapping::LocalConeObservation nearby_unmatched_blue =
+        camera::LocalConeObservation nearby_unmatched_blue =
             make_track(99, 130, utils::pos2d(6.2, 0.55), perception::ConeColor::Blue).latest_observation;
-        std::vector<mapping::LocalConeObservation> all_dets = {nearby_unmatched_blue};
-        std::vector<mapping::LocalConeObservation> unmatched_dets = {nearby_unmatched_blue};
+        std::vector<camera::LocalConeObservation> all_dets = {nearby_unmatched_blue};
+        std::vector<camera::LocalConeObservation> unmatched_dets = {nearby_unmatched_blue};
         std::vector<uint8_t> exempt = {0};
         mapping::GlobalMapDiagnostics diag{};
 
@@ -769,9 +771,9 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
                 utils::siValue(utils::y(c.world_landmark_position))
             );
         }
-        mapping::LocalConeObservation far_yellow =
+        camera::LocalConeObservation far_yellow =
             make_track(98, 130, utils::pos2d(5.0, -2.0), perception::ConeColor::Yellow).latest_observation;
-        std::vector<mapping::LocalConeObservation> yellow_only = {far_yellow};
+        std::vector<camera::LocalConeObservation> yellow_only = {far_yellow};
         mapping::update_negative_landmark_existence(
             lms,
             mapping::LandmarkExistenceFrameContext{
@@ -866,7 +868,7 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
 //        is physically present in detected_local_cones, and refuted to Rejected when absent, while a 180 deg
 //        opposite-lane landmark stays strictly immune.
 void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
-    const mapping::CameraCalibration cal = make_test_calibration();
+    const camera::CameraCalibration cal = make_test_calibration();
 
     // Part A: Same-pass uncorroborated ghost (seen 5x at 8.8m) vs close-corroborated real rail cone.
     {
@@ -997,9 +999,9 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
 
         // (i) When a Yellow cone IS detected right at pre_corner_local_on_lap2 (even if matched elsewhere so
         //     unmatched_local_cones is empty), protective_detections (detected_local_cones) shields lms[0].
-        const mapping::LocalConeObservation present_yellow =
+        const camera::LocalConeObservation present_yellow =
             make_track(70, 140, pre_corner_local_on_lap2, perception::ConeColor::Yellow).latest_observation;
-        const std::vector<mapping::LocalConeObservation> dets_with_yellow = {present_yellow};
+        const std::vector<camera::LocalConeObservation> dets_with_yellow = {present_yellow};
         mapping::update_negative_landmark_existence(
             lms,
             mapping::LandmarkExistenceFrameContext{
@@ -1020,9 +1022,9 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
 
         // (ii) Across 5 localized corner frames with NO compatible detection near pre_corner_local_on_lap2,
         //      lms[0] decays to Rejected, while opposite-lane lms[1] loses zero log-odds.
-        const mapping::LocalConeObservation rail_yellow =
+        const camera::LocalConeObservation rail_yellow =
             make_track(71, 140, utils::pos2d(5.2, -2.5), perception::ConeColor::Yellow).latest_observation;
-        const std::vector<mapping::LocalConeObservation> dets_rail_only = {rail_yellow};
+        const std::vector<camera::LocalConeObservation> dets_rail_only = {rail_yellow};
         for (uint64_t f = 141; f <= 145; ++f) {
             mapping::update_negative_landmark_existence(
                 lms,

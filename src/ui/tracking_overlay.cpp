@@ -14,7 +14,7 @@ namespace ui {
 namespace {
 
 // Clamps a floating-point 2D pixel coordinate to valid integer image bounds.
-cv::Point clamp_to_image(cv::Point2f pt, int32_t cols, int32_t rows) noexcept {
+cv::Point clamp_to_image(camera::PixelPoint pt, int32_t cols, int32_t rows) noexcept {
     return cv::Point(
         std::clamp(static_cast<int32_t>(std::lround(pt.x)), 0, cols - 1),
         std::clamp(static_cast<int32_t>(std::lround(pt.y)), 0, rows - 1)
@@ -66,13 +66,13 @@ void draw_badge_label(
 void draw_associated_observation(
     cv::Mat& canvas,
     const tracking::ObservationAssociation& assoc,
-    const mapping::LocalConeMapper& local_mapper
+    const camera::GroundProjector& local_mapper
 ) {
     const bool is_ambiguous =
         (assoc.status == tracking::AssociationStatus::AmbiguousRejected);
     const bool is_confirmed =
         (assoc.track_state == tracking::TrackState::Confirmed);
-    const mapping::LocalConeObservation& obs = assoc.observation;
+    const camera::LocalConeObservation& obs = assoc.observation;
     const perception::ConeColor display_color =
         assoc.track_color != perception::ConeColor::Unknown ? assoc.track_color : obs.color;
 
@@ -82,13 +82,19 @@ void draw_associated_observation(
     const int32_t box_thickness = (is_ambiguous || is_confirmed) ? 2 : 1;
 
     if (obs.bbox.width > 0 && obs.bbox.height > 0) {
-        cv::rectangle(canvas, obs.bbox, box_color, box_thickness, cv::LINE_AA);
+        cv::rectangle(
+            canvas,
+            cv::Rect(obs.bbox.x, obs.bbox.y, obs.bbox.width, obs.bbox.height),
+            box_color,
+            box_thickness,
+            cv::LINE_AA
+        );
     }
 
     // Draw predicted ground position back-projected into image space and innovation vector.
     const cv::Point base_px = clamp_to_image(obs.base_uv, canvas.cols, canvas.rows);
     if (assoc.predicted_track_position.has_value()) {
-        if (const std::optional<cv::Point2f> pred_uv =
+        if (const std::optional<camera::PixelPoint> pred_uv =
                 local_mapper.project_ground_to_pixel(*assoc.predicted_track_position, display_color)) {
             const cv::Point pred_px = clamp_to_image(*pred_uv, canvas.cols, canvas.rows);
             const cv::Scalar innov_col = is_ambiguous
@@ -156,7 +162,7 @@ void draw_associated_observation(
 void draw_coasting_tracks(
     cv::Mat& canvas,
     const std::vector<tracking::ConeTrack>& tracks,
-    const mapping::LocalConeMapper& local_mapper,
+    const camera::GroundProjector& local_mapper,
     uint32_t max_displayed_coasting_frames
 ) {
     for (const tracking::ConeTrack& track : tracks) {
@@ -168,7 +174,7 @@ void draw_coasting_tracks(
             continue;
         }
 
-        const std::optional<cv::Point2f> pred_uv =
+        const std::optional<camera::PixelPoint> pred_uv =
             local_mapper.project_ground_to_pixel(track.predicted_position, track.color);
         if (!pred_uv.has_value()) {
             continue;
@@ -196,7 +202,7 @@ cv::Mat draw_tracking_overlay(
     const cv::Mat& frame_bgr,
     const std::vector<perception::ConeDetection>& raw_detections,
     const tracking::TrackingResult& tracking_result,
-    const mapping::LocalConeMapper& local_mapper,
+    const camera::GroundProjector& local_mapper,
     uint32_t max_coasting_frames
 ) {
     cv::Mat annotated = frame_bgr.clone();

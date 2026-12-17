@@ -91,7 +91,7 @@ PerspectiveViewport PerspectiveViewport::from_calibrated_camera(
     int32_t texture_width,
     int32_t texture_height,
     const geometry::Pose2d& world_from_vehicle,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     utils::Length near_clip_z,
     utils::Length far_clip_z
 ) noexcept {

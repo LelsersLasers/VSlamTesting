@@ -5,7 +5,7 @@
 
 #include <imgui.h>
 
-#include "mapping/local_cone_mapper.hpp"
+#include "camera/camera_calibration.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/ui_config.hpp"
 #include "utils/quantities.hpp"
@@ -27,7 +27,7 @@ void draw_local_map_panel(
     const std::vector<tracking::ConeTrack>& tracks,
     const std::vector<tracking::ObservationAssociation>& associations,
     const tracking::TrackingDiagnostics& diagnostics,
-    const mapping::CameraCalibration& calibration,
+    const camera::CameraCalibration& calibration,
     ImVec2 panel_size,
     const UiConfig& ui_config = {}
 );

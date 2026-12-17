@@ -187,7 +187,7 @@ private:
 // Conditions a vehicle-frame cone measurement covariance using Schur-complement lateral bearing decoupling
 // and equicorrelation longitudinal depth inflation $1 + \rho_x (\min(N, N_{\max}) - 1)$.
 [[nodiscard]] Eigen::Matrix2d build_cone_factor_covariance(
-    const mapping::LocalConeObservation& local_obs,
+    const camera::LocalConeObservation& local_obs,
     size_t observation_count_for_landmark,
     const SlamBackendConfig& config
 ) noexcept {

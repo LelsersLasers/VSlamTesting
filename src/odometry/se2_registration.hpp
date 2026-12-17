@@ -7,8 +7,8 @@
 
 #include <Eigen/Core>
 
+#include "camera/camera_calibration.hpp"
 #include "geometry/frames.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -19,8 +19,8 @@ namespace odometry {
 struct ConeCorrespondence {
     utils::TrackId track_id{};
     tracking::TrackState track_state{tracking::TrackState::Tentative};
-    mapping::LocalConeObservation prev_observation{};
-    mapping::LocalConeObservation curr_observation{};
+    camera::LocalConeObservation prev_observation{};
+    camera::LocalConeObservation curr_observation{};
     double weight{1.0};
 };
 

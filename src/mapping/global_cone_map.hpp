@@ -10,14 +10,14 @@
 
 #include <Eigen/Core>
 
+#include "camera/camera_calibration.hpp"
 #include "geometry/frames.hpp"
 #include "loop_closure/loop_closer.hpp"
 #include "mapping/landmark_existence.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -66,7 +66,7 @@ struct GlobalMapConfig {
     utils::Length max_initialization_range{utils::length(18.0)};
     utils::Area max_initialization_variance{utils::area(3.5)};
 
-    perception::ConeGeometryConfig cone_geometry{};
+    utils::ConeGeometryConfig cone_geometry{};
     LandmarkExistenceConfig existence{};
 
     // Correlation discount, cross-ray variance floor, and physical cone-base floor preventing
@@ -106,7 +106,7 @@ struct LandmarkObservationRecord {
     uint64_t frame_index{0};
     utils::TrackId track_id{};
     utils::DetectionId detection_id{};
-    LocalConeObservation local_observation{};
+    camera::LocalConeObservation local_observation{};
     utils::Position2d world_position{utils::pos2d(0.0, 0.0)};
     utils::Covariance2d world_observation_covariance{utils::cov2d(Eigen::Matrix2d::Identity())};
     std::optional<utils::Angle> vehicle_yaw{};
@@ -128,8 +128,8 @@ struct GlobalLandmark {
     // Cumulative local measurement Fisher information $\Lambda_{\text{local}}$ (uncontaminated by global pose drift from $T_0$).
     Eigen::Matrix2d local_information{Eigen::Matrix2d::Identity()};
 
-    perception::ConeColor color{perception::ConeColor::Unknown};
-    perception::ColorEvidence color_evidence{0.0, 0.0, 0.0, 0.0};
+    utils::ConeColor color{utils::ConeColor::Unknown};
+    utils::ColorEvidence color_evidence{0.0, 0.0, 0.0, 0.0};
 
     std::vector<LandmarkObservationRecord> observation_history{};
     std::optional<utils::TrackId> latest_track_id{};
@@ -265,7 +265,7 @@ struct OptimizedLandmarkEstimate {
 // Projects a vehicle-frame LocalConeObservation into the world frame $\mathcal{F}_w$ using $T_{w \leftarrow v}$
 // and propagates both local observation covariance and bounded pose covariance.
 [[nodiscard]] LandmarkObservationRecord project_observation_to_world(
-    const LocalConeObservation& local_obs,
+    const camera::LocalConeObservation& local_obs,
     utils::TrackId track_id,
     utils::PoseId pose_id,
     uint64_t frame_index,
@@ -279,7 +279,7 @@ struct OptimizedLandmarkEstimate {
 class GlobalConeMap {
 public:
     explicit GlobalConeMap(
-        const CameraCalibration& calibration,
+        const camera::CameraCalibration& calibration,
         const GlobalMapConfig& config = {},
         std::optional<perception::RoiMask> roi_mask = std::nullopt
     );
@@ -311,7 +311,7 @@ public:
     }
 
 private:
-    CameraCalibration calibration;
+    camera::CameraCalibration calibration;
     GlobalMapConfig config;
     std::optional<perception::RoiMask> roi_mask_{};
     std::vector<GlobalLandmark> stored_landmarks{};

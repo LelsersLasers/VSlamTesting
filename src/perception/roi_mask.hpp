@@ -1,11 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include <opencv2/core.hpp>
-#include <yaml-cpp/yaml.h>
 
 namespace perception {
 
@@ -16,12 +14,6 @@ struct RoiConfig {
     int32_t horizon_y{0};
     std::vector<cv::Point> ego_polygon{};
 };
-
-// Loads ROI mask configuration from a parsed YAML root node.
-[[nodiscard]] RoiConfig load_roi_config(const YAML::Node& root);
-
-// Loads ROI mask configuration from a YAML file path.
-[[nodiscard]] RoiConfig load_roi_config(const std::string& yaml_path);
 
 // Precomputed binary mask zeroing the skybox ($v < v_{\text{horizon}}$) and ego-vehicle polygon.
 class RoiMask {

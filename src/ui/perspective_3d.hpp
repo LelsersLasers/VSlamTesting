@@ -8,8 +8,8 @@
 #include <Eigen/Core>
 #include <imgui.h>
 
+#include "camera/camera_calibration.hpp"
 #include "geometry/frames.hpp"
-#include "mapping/local_cone_mapper.hpp"
 #include "perception/cone_detector.hpp"
 #include "planning/track_reconstructor.hpp"
 #include "ui/ui_config.hpp"
@@ -36,7 +36,7 @@ public:
         int32_t texture_width,
         int32_t texture_height,
         const geometry::Pose2d& world_from_vehicle,
-        const mapping::CameraCalibration& calibration,
+        const camera::CameraCalibration& calibration,
         utils::Length near_clip_z = utils::length(0.20),
         utils::Length far_clip_z = utils::length(60.0)
     ) noexcept;
