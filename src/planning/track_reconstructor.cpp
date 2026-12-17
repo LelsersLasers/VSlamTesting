@@ -99,7 +99,12 @@ struct AugmentedPlanningLandmarks {
 
         mapping::GlobalLandmark ephemeral;
         ephemeral.id = utils::LandmarkId{next_synthetic_id++};
-        ephemeral.status = mapping::LandmarkStatus::Confirmed;
+        // Keep cold-start local extensions Tentative so separate_boundary_cones does not exceed
+        // min_confirmed_landmarks_before_fallback and drop tentative global landmarks that already
+        // deduplicated nearby local tracks.
+        ephemeral.status = cold_start
+            ? mapping::LandmarkStatus::Tentative
+            : mapping::LandmarkStatus::Confirmed;
         ephemeral.position = world_pos;
         ephemeral.color = track.color;
         ephemeral.color_evidence = track.color_evidence;
@@ -366,6 +371,19 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
                 const CorridorSamplePoint& csp = res.boundary_corridor.samples[i];
                 res.spline.samples[i].track_width =
                     csp.left_half_width + csp.right_half_width;
+            }
+            for (CubicSplineSegment2d& seg : res.spline.segments) {
+                const CorridorPointEvaluation start_eval =
+                    res.boundary_corridor.evaluate_at_arc_length(res.spline, seg.arc_s0);
+                const CorridorPointEvaluation end_eval =
+                    res.boundary_corridor.evaluate_at_arc_length(
+                        res.spline,
+                        seg.arc_s0 + seg.arc_length
+                    );
+                seg.start_width =
+                    start_eval.boundary.left_half_width + start_eval.boundary.right_half_width;
+                seg.end_width =
+                    end_eval.boundary.left_half_width + end_eval.boundary.right_half_width;
             }
         }
     }

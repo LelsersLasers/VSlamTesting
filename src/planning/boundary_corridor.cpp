@@ -505,6 +505,66 @@ struct RailFitOutput {
     return best;
 }
 
+// Evaluates left/right half-widths at arc length s_m, interpolating the slope-enveloped corridor samples
+// when available so analytical queries agree with `corridor.samples` around tight hairpins.
+[[nodiscard]] std::pair<double, double> sample_enveloped_half_widths(
+    const TrackBoundaryCorridor& corridor,
+    double s_m,
+    double domain_len_m
+) noexcept {
+    if (corridor.samples.size() >= 2 && domain_len_m > 1.0e-6) {
+        double s_norm = s_m;
+        if (corridor.periodic) {
+            s_norm = std::fmod(s_norm, domain_len_m);
+            if (s_norm < 0.0) {
+                s_norm += domain_len_m;
+            }
+        } else {
+            s_norm = std::clamp(s_norm, 0.0, domain_len_m);
+        }
+
+        const auto it = std::ranges::lower_bound(
+            corridor.samples,
+            s_norm,
+            {},
+            [](const CorridorSamplePoint& p) { return utils::siValue(p.arc_length); }
+        );
+
+        size_t i0 = 0;
+        size_t i1 = 0;
+        double alpha = 0.0;
+        if (it == corridor.samples.begin()) {
+            i0 = 0;
+            i1 = 0;
+        } else if (it == corridor.samples.end()) {
+            i0 = corridor.samples.size() - 1;
+            if (corridor.periodic) {
+                i1 = 0;
+                const double s0 = utils::siValue(corridor.samples[i0].arc_length);
+                const double ds = domain_len_m - s0;
+                alpha = (ds > 1.0e-9) ? std::clamp((s_norm - s0) / ds, 0.0, 1.0) : 0.0;
+            } else {
+                i1 = i0;
+            }
+        } else {
+            i1 = static_cast<size_t>(std::distance(corridor.samples.begin(), it));
+            i0 = i1 - 1;
+            const double s0 = utils::siValue(corridor.samples[i0].arc_length);
+            const double s1 = utils::siValue(corridor.samples[i1].arc_length);
+            const double ds = s1 - s0;
+            alpha = (ds > 1.0e-9) ? std::clamp((s_norm - s0) / ds, 0.0, 1.0) : 0.0;
+        }
+
+        const double wl = (1.0 - alpha) * utils::siValue(corridor.samples[i0].left_half_width) +
+                          alpha * utils::siValue(corridor.samples[i1].left_half_width);
+        const double wr = (1.0 - alpha) * utils::siValue(corridor.samples[i0].right_half_width) +
+                          alpha * utils::siValue(corridor.samples[i1].right_half_width);
+        return {wl, wr};
+    }
+
+    return {corridor.left_width_spline.eval(s_m), corridor.right_width_spline.eval(s_m)};
+}
+
 } // namespace
 
 CorridorPointEvaluation TrackBoundaryCorridor::evaluate_at_arc_length(
@@ -518,8 +578,8 @@ CorridorPointEvaluation TrackBoundaryCorridor::evaluate_at_arc_length(
 
     eval.centerline = centerline.evaluate_at_arc_length(s);
     const double s_m = utils::siValue(eval.centerline.arc_length);
-    const double raw_l = this->left_width_spline.eval(s_m);
-    const double raw_r = this->right_width_spline.eval(s_m);
+    const double domain_len_m = utils::siValue(centerline.total_arc_length);
+    const auto [raw_l, raw_r] = sample_enveloped_half_widths(*this, s_m, domain_len_m);
     eval.boundary = make_corridor_sample(
         eval.centerline,
         raw_l,
@@ -544,15 +604,17 @@ CorridorMarginQuery TrackBoundaryCorridor::query_point_margin(
     }
 
     const double s_m = utils::siValue(proj.arc_length);
+    const double domain_len_m = utils::siValue(centerline.total_arc_length);
+    const auto [env_l, env_r] = sample_enveloped_half_widths(*this, s_m, domain_len_m);
     const double kappa = utils::siValue(proj.curvature);
     const double w_l = clamp_half_width_for_curvature(
-        this->left_width_spline.eval(s_m),
+        env_l,
         kappa,
         +1.0,
         this->min_curvature_clearance_ratio
     );
     const double w_r = clamp_half_width_for_curvature(
-        this->right_width_spline.eval(s_m),
+        env_r,
         kappa,
         -1.0,
         this->min_curvature_clearance_ratio

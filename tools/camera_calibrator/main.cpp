@@ -170,8 +170,8 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
         if (!pass_res.has_value()) {
             break;
         }
-        fitted_mask = inlier_mask;
         inlier_mask = pass_res->inlier_mask;
+        fitted_mask = inlier_mask;
         latest_pass = std::move(pass_res);
     }
 
@@ -270,11 +270,26 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
 // Standalone tool that computes camera parameters programmatically from a track video.
 int main(int argc, char** argv) {
     const std::string video_path = resolve_video_path(argc, argv);
-    const int32_t max_sampled_frames =
-        (argc > 2) ? std::max(5, std::stoi(argv[2])) : 120;
-    const bool has_user_hfov = (argc > 3);
-    const utils::Angle user_hfov =
-        has_user_hfov ? utils::degAngle(std::stod(argv[3])) : utils::degAngle(0.0);
+    int32_t max_sampled_frames = 120;
+    bool has_user_hfov = false;
+    utils::Angle user_hfov = utils::degAngle(0.0);
+    try {
+        if (argc > 2) {
+            max_sampled_frames = std::max(5, std::stoi(argv[2]));
+        }
+        if (argc > 3) {
+            const double hfov_deg = std::stod(argv[3]);
+            if (!std::isfinite(hfov_deg) || hfov_deg <= 0.0 || hfov_deg >= 180.0) {
+                std::println(stderr, "Invalid HFOV '{}': must be in (0, 180) degrees.", argv[3]);
+                return 1;
+            }
+            has_user_hfov = true;
+            user_hfov = utils::degAngle(hfov_deg);
+        }
+    } catch (const std::exception& ex) {
+        std::println(stderr, "Invalid numeric CLI argument: {}", ex.what());
+        return 1;
+    }
 
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
