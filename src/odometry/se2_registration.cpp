@@ -1005,6 +1005,8 @@ RegistrationResult estimate_relative_pose(
     Eigen::Vector3d pose_pitch_cross_info = Eigen::Vector3d::Zero();
     double pitch_self_info = 0.0;
     double sum_sq_residual_m2 = 0.0;
+    double min_inlier_x_m = std::numeric_limits<double>::infinity();
+    double max_inlier_x_m = -std::numeric_limits<double>::infinity();
 
     for (size_t i = 0; i < correspondences.size(); ++i) {
         const Se2ResidualEvaluation eval = evaluate_pitch_compensated_residual(
@@ -1033,8 +1035,10 @@ RegistrationResult estimate_relative_pose(
             const Eigen::Vector2d q_m =
                 utils::siValue(correspondences[i].prev_observation.position);
             const double min_depth_m =
-            std::max(0.1, utils::siValue(config.pitch_decoupling_min_depth));
-        const double xm = std::max(min_depth_m, 0.5 * (p_m.x() + q_m.x()));
+                std::max(0.1, utils::siValue(config.pitch_decoupling_min_depth));
+            const double xm = std::max(min_depth_m, 0.5 * (p_m.x() + q_m.x()));
+            min_inlier_x_m = std::min(min_inlier_x_m, xm);
+            max_inlier_x_m = std::max(max_inlier_x_m, xm);
             const Eigen::Vector2d j_beta(xm * xm, 0.0);
             pose_pitch_cross_info += jt_sinv * j_beta;
             pitch_self_info +=
@@ -1082,8 +1086,12 @@ RegistrationResult estimate_relative_pose(
     const NonHolonomicConstraintEval nh =
         evaluate_nonholonomic_constraint(refined_pose, config);
     Eigen::Matrix3d marginalized_cone_info = cone_info_matrix;
+    const bool has_pitch_depth_span =
+        (max_inlier_x_m - min_inlier_x_m) >=
+        utils::siValue(config.min_pitch_decoupling_depth_span);
     if (utils::siValue(config.pitch_coupling_sigma) > 0.0 &&
-        final_inliers.size() >= config.pitch_decoupling_min_correspondences) {
+        final_inliers.size() >= config.pitch_decoupling_min_correspondences &&
+        has_pitch_depth_span) {
         const double sigma_beta = utils::siValue(config.pitch_coupling_sigma);
         const double prior_beta_info = 1.0 / (sigma_beta * sigma_beta);
         const double total_beta_info = prior_beta_info + pitch_self_info;

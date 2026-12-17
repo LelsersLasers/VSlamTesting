@@ -439,10 +439,11 @@ TrackingResult ConeTracker::update(
     // 2. Build gated Mahalanobis and assignment cost matrices and solve global bipartite matching.
     const AssociationMatrices matrices =
         build_association_matrices(predicted_tracks, observations, this->config);
-    const double max_color_penalty = std::max(
+    const double max_color_penalty = std::max({
         this->config.unknown_color_penalty,
+        this->config.orange_variant_penalty,
         this->config.low_confidence_color_mismatch_penalty
-    );
+    });
     const double max_state_bias = std::max(
         this->config.tentative_state_cost_bias,
         this->config.lost_state_cost_bias

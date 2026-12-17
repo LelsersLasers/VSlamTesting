@@ -94,41 +94,59 @@ const cv::Mat& RoiMask::mask() const noexcept {
 bool RoiMask::is_pixel_unmasked(
     double u_px,
     double v_px,
-    int32_t border_margin_px
+    int32_t border_margin_px,
+    int32_t frame_width,
+    int32_t frame_height
 ) const noexcept {
     if (this->binary_mask.empty() || !std::isfinite(u_px) || !std::isfinite(v_px)) {
         return false;
     }
 
-    const int32_t margin = std::max<int32_t>(0, border_margin_px);
     const int32_t w = this->binary_mask.cols;
     const int32_t h = this->binary_mask.rows;
-    if (w <= 2 * margin || h <= 2 * margin) {
+    double scaled_u = u_px;
+    double scaled_v = v_px;
+    int32_t margin_u = std::max<int32_t>(0, border_margin_px);
+    int32_t margin_v = margin_u;
+    if (frame_width > 0 && frame_height > 0 && (frame_width != w || frame_height != h)) {
+        const double sx = static_cast<double>(w) / static_cast<double>(frame_width);
+        const double sy = static_cast<double>(h) / static_cast<double>(frame_height);
+        scaled_u = u_px * sx;
+        scaled_v = v_px * sy;
+        margin_u = static_cast<int32_t>(std::lround(static_cast<double>(margin_u) * sx));
+        margin_v = static_cast<int32_t>(std::lround(static_cast<double>(margin_v) * sy));
+    }
+
+    if (w <= 2 * margin_u || h <= 2 * margin_v) {
         return false;
     }
 
-    const double min_u = static_cast<double>(margin);
-    const double max_u = static_cast<double>(w - 1 - margin);
-    const double min_v = static_cast<double>(margin);
-    const double max_v = static_cast<double>(h - 1 - margin);
-    if (u_px < min_u || u_px > max_u || v_px < min_v || v_px > max_v) {
+    const double min_u = static_cast<double>(margin_u);
+    const double max_u = static_cast<double>(w - 1 - margin_u);
+    const double min_v = static_cast<double>(margin_v);
+    const double max_v = static_cast<double>(h - 1 - margin_v);
+    if (scaled_u < min_u || scaled_u > max_u || scaled_v < min_v || scaled_v > max_v) {
         return false;
     }
 
-    const auto u = static_cast<int32_t>(std::lround(u_px));
-    const auto v = static_cast<int32_t>(std::lround(v_px));
-    if (u < margin || u >= w - margin || v < margin || v >= h - margin) {
+    const auto u = static_cast<int32_t>(std::lround(scaled_u));
+    const auto v = static_cast<int32_t>(std::lround(scaled_v));
+    if (u < margin_u || u >= w - margin_u || v < margin_v || v >= h - margin_v) {
         return false;
     }
 
     if (this->binary_mask.at<uint8_t>(v, u) == 0) {
         return false;
     }
-    if (margin > 0) {
-        if (this->binary_mask.at<uint8_t>(v, u - margin) == 0 ||
-            this->binary_mask.at<uint8_t>(v, u + margin) == 0 ||
-            this->binary_mask.at<uint8_t>(v - margin, u) == 0 ||
-            this->binary_mask.at<uint8_t>(v + margin, u) == 0) {
+    if (margin_u > 0) {
+        if (this->binary_mask.at<uint8_t>(v, u - margin_u) == 0 ||
+            this->binary_mask.at<uint8_t>(v, u + margin_u) == 0) {
+            return false;
+        }
+    }
+    if (margin_v > 0) {
+        if (this->binary_mask.at<uint8_t>(v - margin_v, u) == 0 ||
+            this->binary_mask.at<uint8_t>(v + margin_v, u) == 0) {
             return false;
         }
     }

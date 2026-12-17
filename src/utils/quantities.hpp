@@ -62,29 +62,48 @@ inline constexpr auto pos3d               = fromSI<Position3d>;
 template <mp_units::Quantity Q>
 [[nodiscard]] constexpr auto siValue(const Q& q) {
     using RawQ = std::remove_cvref_t<Q>;
-    if constexpr (std::convertible_to<RawQ, Angle>) {
+    using Rep = typename RawQ::rep;
+    if constexpr (std::convertible_to<RawQ, mp_units::quantity<mp_units::si::radian, Rep>>) {
         return q.numerical_value_in(mp_units::si::radian);
-    } else if constexpr (std::convertible_to<RawQ, AngularSpeed>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<mp_units::si::radian / mp_units::si::second, Rep>>) {
         return q.numerical_value_in(mp_units::si::radian / mp_units::si::second);
-    } else if constexpr (std::convertible_to<RawQ, AngularAcceleration>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<
+                                 mp_units::si::radian / (mp_units::si::second * mp_units::si::second),
+                                 Rep>>) {
         return q.numerical_value_in(
             mp_units::si::radian / (mp_units::si::second * mp_units::si::second)
         );
-    } else if constexpr (std::convertible_to<RawQ, AngularVariance>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<mp_units::si::radian * mp_units::si::radian, Rep>>) {
         return q.numerical_value_in(mp_units::si::radian * mp_units::si::radian);
-    } else if constexpr (std::convertible_to<RawQ, Duration>) {
+    } else if constexpr (std::convertible_to<RawQ, mp_units::quantity<mp_units::si::second, Rep>>) {
         return q.numerical_value_in(mp_units::si::second);
-    } else if constexpr (std::convertible_to<RawQ, Length>) {
+    } else if constexpr (std::convertible_to<RawQ, mp_units::quantity<mp_units::si::metre, Rep>>) {
         return q.numerical_value_in(mp_units::si::metre);
-    } else if constexpr (std::convertible_to<RawQ, Speed>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<mp_units::si::metre / mp_units::si::second, Rep>>) {
         return q.numerical_value_in(mp_units::si::metre / mp_units::si::second);
-    } else if constexpr (std::convertible_to<RawQ, Acceleration>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<
+                                 mp_units::si::metre / (mp_units::si::second * mp_units::si::second),
+                                 Rep>>) {
         return q.numerical_value_in(
             mp_units::si::metre / (mp_units::si::second * mp_units::si::second)
         );
-    } else if constexpr (std::convertible_to<RawQ, Area>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<mp_units::si::metre * mp_units::si::metre, Rep>>) {
         return q.numerical_value_in(mp_units::si::metre * mp_units::si::metre);
-    } else if constexpr (std::convertible_to<RawQ, Curvature>) {
+    } else if constexpr (std::convertible_to<
+                             RawQ,
+                             mp_units::quantity<mp_units::one / mp_units::si::metre, Rep>>) {
         return q.numerical_value_in(mp_units::one / mp_units::si::metre);
     } else {
         return q.numerical_value_in(Q::unit);

@@ -46,11 +46,14 @@ public:
     }
 
     // Returns true when pixel $(u, v)$ and its $\pm\text{border\_margin\_px}$ cardinal neighborhood
-    // lie strictly inside the configured image bounds and inside the active (unmasked) ROI.
+    // lie strictly inside the active (unmasked) ROI. When frame_width/frame_height are positive and
+    // differ from the mask resolution, scales pixel coordinates consistently with apply().
     [[nodiscard]] bool is_pixel_unmasked(
         double u_px,
         double v_px,
-        int32_t border_margin_px = 0
+        int32_t border_margin_px = 0,
+        int32_t frame_width = 0,
+        int32_t frame_height = 0
     ) const noexcept;
 
 private:
