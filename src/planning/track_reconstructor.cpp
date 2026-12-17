@@ -366,24 +366,56 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         res.right_boundary = std::move(corridor_fit.right_boundary);
         res.outlier_cones = std::move(corridor_fit.outlier_cones);
 
-        if (res.boundary_corridor.samples.size() == res.spline.samples.size()) {
-            for (size_t i = 0; i < res.spline.samples.size(); ++i) {
-                const CorridorSamplePoint& csp = res.boundary_corridor.samples[i];
+        if (res.boundary_corridor.samples.size() == res.spline.samples.size() &&
+            !res.boundary_corridor.samples.empty()) {
+            const auto& corr_samples = res.boundary_corridor.samples;
+            const size_t n_corr = corr_samples.size();
+            for (size_t i = 0; i < n_corr; ++i) {
                 res.spline.samples[i].track_width =
-                    csp.left_half_width + csp.right_half_width;
+                    corr_samples[i].left_half_width + corr_samples[i].right_half_width;
             }
+            const double domain_len_m = utils::siValue(res.spline.total_arc_length);
+            auto interp_width_at = [&](double s_m) noexcept -> utils::Length {
+                if (res.spline.periodic && domain_len_m > 1.0e-6) {
+                    s_m = std::fmod(s_m, domain_len_m);
+                    if (s_m < 0.0) {
+                        s_m += domain_len_m;
+                    }
+                } else {
+                    s_m = std::clamp(s_m, 0.0, domain_len_m);
+                }
+                const auto it = std::ranges::lower_bound(
+                    corr_samples,
+                    s_m,
+                    {},
+                    [](const CorridorSamplePoint& p) { return utils::siValue(p.arc_length); }
+                );
+                if (it == corr_samples.begin()) {
+                    return corr_samples.front().left_half_width +
+                           corr_samples.front().right_half_width;
+                }
+                if (it == corr_samples.end()) {
+                    return corr_samples.back().left_half_width +
+                           corr_samples.back().right_half_width;
+                }
+                const size_t i1 = static_cast<size_t>(std::distance(corr_samples.begin(), it));
+                const size_t i0 = i1 - 1;
+                const double s0 = utils::siValue(corr_samples[i0].arc_length);
+                const double s1 = utils::siValue(corr_samples[i1].arc_length);
+                const double alpha = (s1 > s0 + 1.0e-9)
+                    ? std::clamp((s_m - s0) / (s1 - s0), 0.0, 1.0)
+                    : 0.0;
+                const double w0 = utils::siValue(
+                    corr_samples[i0].left_half_width + corr_samples[i0].right_half_width
+                );
+                const double w1 = utils::siValue(
+                    corr_samples[i1].left_half_width + corr_samples[i1].right_half_width
+                );
+                return utils::length((1.0 - alpha) * w0 + alpha * w1);
+            };
             for (CubicSplineSegment2d& seg : res.spline.segments) {
-                const CorridorPointEvaluation start_eval =
-                    res.boundary_corridor.evaluate_at_arc_length(res.spline, seg.arc_s0);
-                const CorridorPointEvaluation end_eval =
-                    res.boundary_corridor.evaluate_at_arc_length(
-                        res.spline,
-                        seg.arc_s0 + seg.arc_length
-                    );
-                seg.start_width =
-                    start_eval.boundary.left_half_width + start_eval.boundary.right_half_width;
-                seg.end_width =
-                    end_eval.boundary.left_half_width + end_eval.boundary.right_half_width;
+                seg.start_width = interp_width_at(utils::siValue(seg.arc_s0));
+                seg.end_width = interp_width_at(utils::siValue(seg.arc_s0 + seg.arc_length));
             }
         }
     }
