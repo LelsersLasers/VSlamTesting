@@ -35,6 +35,7 @@
 #include "slam/optimizer.hpp"
 #include "slam/robust_loss.hpp"
 #include "slam/state.hpp"
+#include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "utils/ids.hpp"
@@ -201,21 +202,21 @@ double compute_landmark_rmse(
 
 void test_state_blocks_and_manifold_wrapping() {
     // Verify bijective pose_variable_id and landmark_variable_id domain & overflow rejection.
-    const utils::VariableId pv = utils::pose_variable_id(utils::PoseId{42});
-    const utils::VariableId lv = utils::landmark_variable_id(utils::LandmarkId{42});
+    const utils::VariableId pv = slam::pose_variable_id(utils::PoseId{42});
+    const utils::VariableId lv = slam::landmark_variable_id(utils::LandmarkId{42});
     EXPECT_TRUE(pv.is_valid());
     EXPECT_TRUE(lv.is_valid());
     EXPECT_TRUE(pv != lv);
     EXPECT_TRUE(pv < lv);
-    EXPECT_TRUE(utils::is_pose_variable(pv));
-    EXPECT_TRUE(!utils::is_landmark_variable(pv));
-    EXPECT_TRUE(utils::is_landmark_variable(lv));
-    EXPECT_TRUE(!utils::is_pose_variable(lv));
-    EXPECT_TRUE(utils::decode_pose_id(pv) == utils::PoseId{42});
-    EXPECT_TRUE(utils::decode_landmark_id(lv) == utils::LandmarkId{42});
-    EXPECT_TRUE(!utils::pose_variable_id(utils::PoseId{utils::LANDMARK_VARIABLE_TAG | 42}).is_valid());
-    EXPECT_TRUE(!utils::pose_variable_id(utils::PoseId{(uint64_t{1} << 63) | 42}).is_valid());
-    EXPECT_TRUE(!utils::landmark_variable_id(utils::LandmarkId{utils::LANDMARK_VARIABLE_TAG | 42}).is_valid());
+    EXPECT_TRUE(slam::is_pose_variable(pv));
+    EXPECT_TRUE(!slam::is_landmark_variable(pv));
+    EXPECT_TRUE(slam::is_landmark_variable(lv));
+    EXPECT_TRUE(!slam::is_pose_variable(lv));
+    EXPECT_TRUE(slam::decode_pose_id(pv) == utils::PoseId{42});
+    EXPECT_TRUE(slam::decode_landmark_id(lv) == utils::LandmarkId{42});
+    EXPECT_TRUE(!slam::pose_variable_id(utils::PoseId{slam::LANDMARK_VARIABLE_TAG | 42}).is_valid());
+    EXPECT_TRUE(!slam::pose_variable_id(utils::PoseId{(uint64_t{1} << 63) | 42}).is_valid());
+    EXPECT_TRUE(!slam::landmark_variable_id(utils::LandmarkId{slam::LANDMARK_VARIABLE_TAG | 42}).is_valid());
 
     slam::State state;
     const utils::VariableId p1{1};
@@ -833,18 +834,18 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
     // Without double counting, P1 converges to exact ground truth gt_p1; double counting pulls P1 toward drifted n1,
     // and double counting artificially shrinks P1's marginal covariance trace below the true Fisher bound.
     const Eigen::Vector2d clean_err =
-        utils::siValue(state_clean.pose(utils::pose_variable_id(n1.pose_id)).translation) -
+        utils::siValue(state_clean.pose(slam::pose_variable_id(n1.pose_id)).translation) -
         utils::siValue(gt_p1.translation);
     const Eigen::Vector2d double_err =
-        utils::siValue(state_double.pose(utils::pose_variable_id(n1.pose_id)).translation) -
+        utils::siValue(state_double.pose(slam::pose_variable_id(n1.pose_id)).translation) -
         utils::siValue(gt_p1.translation);
     EXPECT_TRUE(clean_err.norm() < 1.0e-5);
     EXPECT_TRUE(double_err.norm() > 0.05);
 
     const Eigen::Matrix3d cov_p1_clean =
-        *marg_clean->pose_covariance(utils::pose_variable_id(n1.pose_id));
+        *marg_clean->pose_covariance(slam::pose_variable_id(n1.pose_id));
     const Eigen::Matrix3d cov_p1_double =
-        *marg_double->pose_covariance(utils::pose_variable_id(n1.pose_id));
+        *marg_double->pose_covariance(slam::pose_variable_id(n1.pose_id));
     EXPECT_TRUE(cov_p1_double.trace() < 0.65 * cov_p1_clean.trace());
 
     // 2. Three-pose problem [P0, P1, P2]: UnconstrainedPosesOnly adds exactly 1 RelativePoseFactor bridging (P1, P2).
@@ -1032,7 +1033,7 @@ void test_first_observation_high_variance_gate() {
 
     slam::State solved = prob.initial_state;
     EXPECT_TRUE(slam::optimize(prob.graph, solved).succeeded());
-    const utils::Position2d opt_lm = solved.landmark(utils::landmark_variable_id(lm.id));
+    const utils::Position2d opt_lm = solved.landmark(slam::landmark_variable_id(lm.id));
     EXPECT_TRUE(utils::distance(opt_lm, true_cone) < utils::length(1.0e-3));
 
     // Fallback check: when ALL observations exceed max_cone_factor_variance_m2, retain the single lowest-variance one.
@@ -1424,7 +1425,7 @@ void test_video_sequence_factor_graph_slam() {
 
     // Verify batch optimization preserves physical corner rotation (~+124 deg) without lateral hovercraft crabbing.
     const geometry::Pose2d& batch_end_pose = batch_state.pose(
-        utils::pose_variable_id(batch_odom.trajectory().back().pose_id)
+        slam::pose_variable_id(batch_odom.trajectory().back().pose_id)
     );
     const geometry::Pose2d& raw_batch_end_pose =
         batch_odom.trajectory().back().world_from_vehicle;

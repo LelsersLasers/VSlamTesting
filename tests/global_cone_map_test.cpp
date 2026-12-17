@@ -24,6 +24,7 @@
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "utils/ids.hpp"
@@ -258,10 +259,10 @@ void test_point_transform_and_covariance_propagation_jacobians() {
     );
 
     // Verify shared geometry helpers and typed VariableId tag guards.
-    static_assert(!utils::pose_variable_id(utils::PoseId::invalid()).is_valid());
-    static_assert(!utils::pose_variable_id(utils::PoseId{utils::LANDMARK_VARIABLE_TAG}).is_valid());
-    static_assert(!utils::landmark_variable_id(utils::LandmarkId::invalid()).is_valid());
-    static_assert(utils::pose_variable_id(utils::PoseId{7}) != utils::landmark_variable_id(utils::LandmarkId{7}));
+    static_assert(!slam::pose_variable_id(utils::PoseId::invalid()).is_valid());
+    static_assert(!slam::pose_variable_id(utils::PoseId{slam::LANDMARK_VARIABLE_TAG}).is_valid());
+    static_assert(!slam::landmark_variable_id(utils::LandmarkId::invalid()).is_valid());
+    static_assert(slam::pose_variable_id(utils::PoseId{7}) != slam::landmark_variable_id(utils::LandmarkId{7}));
 
     Eigen::Vector3d arc_jac = Eigen::Vector3d::Zero();
     const double arc_res = geometry::planar_arc_lateral_defect(2.0, 0.15, 0.10, &arc_jac);

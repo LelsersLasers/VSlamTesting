@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "slam/marginal_covariance.hpp"
+#include "slam/variable_ids.hpp"
 #include "utils/ids.hpp"
 
 namespace estimator {
@@ -356,7 +357,7 @@ SlamBackendResult SlamBackend::update(
         if (lm.is_active()) {
             continue;
         }
-        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
         if (lm_var.is_valid()) {
             (void)this->warm_start_state_.erase(lm_var);
             (void)this->anchored_landmark_positions_.erase(lm_var);
@@ -438,7 +439,7 @@ SlamBackendResult SlamBackend::update(
             if (!lm.is_active()) {
                 continue;
             }
-            const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+            const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
             if (!this->warm_start_state_.empty() &&
                 lm_var.is_valid() &&
                 this->warm_start_state_.contains(lm_var)) {
@@ -502,7 +503,7 @@ SlamBackendResult SlamBackend::update(
             );
         }
 
-        const utils::VariableId appended_var = utils::pose_variable_id(appended.pose_id);
+        const utils::VariableId appended_var = slam::pose_variable_id(appended.pose_id);
         if (appended_var.is_valid()) {
             this->warm_start_state_.set_pose(appended_var, appended.world_from_vehicle);
         }
@@ -571,7 +572,7 @@ SlamBackendResult SlamBackend::update(
             }
         }
         const utils::VariableId tail_var =
-            utils::pose_variable_id(trajectory.back().pose_id);
+            slam::pose_variable_id(trajectory.back().pose_id);
         if (tail_var.is_valid()) {
             this->warm_start_state_.set_pose(tail_var, aligned_pose);
         }
@@ -612,12 +613,12 @@ SlamBackendResult SlamBackend::update(
     std::vector<utils::VariableId> marginal_targets;
     marginal_targets.reserve(problem.landmark_variable_count + 1);
     const utils::VariableId tail_pose_var =
-        utils::pose_variable_id(trajectory.back().pose_id);
+        slam::pose_variable_id(trajectory.back().pose_id);
     if (tail_pose_var.is_valid() && solved_state.contains(tail_pose_var)) {
         marginal_targets.push_back(tail_pose_var);
     }
     for (const mapping::GlobalLandmark& lm : landmarks) {
-        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
         if (lm.is_active() && lm_var.is_valid() && solved_state.contains(lm_var)) {
             marginal_targets.push_back(lm_var);
         }
@@ -637,7 +638,7 @@ SlamBackendResult SlamBackend::update(
 
     for (size_t k = 0; k < trajectory.size(); ++k) {
         odometry::TrajectoryNode opt_node = trajectory[k];
-        const utils::VariableId pose_var = utils::pose_variable_id(opt_node.pose_id);
+        const utils::VariableId pose_var = slam::pose_variable_id(opt_node.pose_id);
         if (pose_var.is_valid() && solved_state.contains(pose_var)) {
             opt_node.world_from_vehicle = solved_state.pose(pose_var);
             active_indices.push_back(k);
@@ -714,7 +715,7 @@ SlamBackendResult SlamBackend::update(
 
     result.optimized_landmarks.reserve(landmarks.size());
     for (const mapping::GlobalLandmark& lm : landmarks) {
-        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
         if (!lm.is_active() || !lm_var.is_valid()) {
             continue;
         }
@@ -741,7 +742,7 @@ SlamBackendResult SlamBackend::update(
         std::optional<utils::Angle> opt_created_yaw{};
         if (!lm.observation_history.empty()) {
             const utils::VariableId created_pose_var =
-                utils::pose_variable_id(lm.observation_history.front().pose_id);
+                slam::pose_variable_id(lm.observation_history.front().pose_id);
             if (created_pose_var.is_valid()) {
                 if (solved_state.contains(created_pose_var)) {
                     opt_created_yaw = solved_state.pose(created_pose_var).yaw;
@@ -779,7 +780,7 @@ SlamBackendResult SlamBackend::update(
             if (bridged_reloc_gap_start.has_value()) {
                 for (size_t j = *bridged_reloc_gap_start + 1; j + 1 < result.optimized_trajectory.size(); ++j) {
                     const utils::VariableId bridged_var =
-                        utils::pose_variable_id(result.optimized_trajectory[j].pose_id);
+                        slam::pose_variable_id(result.optimized_trajectory[j].pose_id);
                     if (bridged_var.is_valid()) {
                         this->warm_start_state_.set_pose(
                             bridged_var,
@@ -814,7 +815,7 @@ SlamBackendResult SlamBackend::update(
                     lm.created_frame >= window_start_frame) {
                     continue;
                 }
-                const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+                const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
                 if (lm_var.is_valid() &&
                     !this->anchored_landmark_positions_.contains(lm_var) &&
                     this->warm_start_state_.contains(lm_var)) {

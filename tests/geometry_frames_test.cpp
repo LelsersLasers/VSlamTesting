@@ -151,25 +151,35 @@ bool test_camera_to_vehicle_default_and_ray_origin() {
         "Default CameraToVehicleTransform rotation must be proper SO(3)"
     );
 
-    // condition_ray_covariance_2d with non-zero camera origin aligns major eigenvector along (p - origin).
-    const utils::Position2d cam_origin = utils::pos2d(1.5, 0.0);
-    const utils::Position2d cone_pos = utils::pos2d(3.5, 2.0); // ray from cam is (2, 2) -> 45 deg
-    const Eigen::Matrix2d raw_cov = 0.1 * Eigen::Matrix2d::Identity();
-    const Eigen::Matrix2d cond = geometry::condition_ray_covariance_2d(
-        raw_cov,
-        cone_pos,
-        10.0,
-        utils::length(0.0),
-        utils::length(0.0),
-        0.0,
-        cam_origin
-    );
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eig(cond);
-    const Eigen::Vector2d major_evec = eig.eigenvectors().col(1);
-    const Eigen::Vector2d expected_ray = Eigen::Vector2d(2.0, 2.0).normalized();
+    // Weighted Kabsch SE(2) exact rigid recovery.
+    const geometry::Pose2d truth{
+        .translation = utils::pos2d(2.5, -1.2),
+        .yaw = utils::degAngle(35.0)
+    };
+    const std::vector<Eigen::Vector2d> src = {
+        {1.0, 2.0}, {4.0, -1.5}, {7.0, 2.5}, {3.0, 0.5}
+    };
+    std::vector<Eigen::Vector2d> dst;
+    for (const Eigen::Vector2d& p : src) {
+        dst.push_back(utils::siValue(truth.transform_point(utils::pos2d(p))));
+    }
+    const std::optional<geometry::Pose2d> solved =
+        geometry::solve_weighted_kabsch_se2(src, dst);
+    ok &= check(solved.has_value(), "solve_weighted_kabsch_se2 must recover exact rigid motion");
+    if (solved.has_value()) {
+        ok &= check(
+            utils::siValue(utils::distance(solved->translation, truth.translation)) < 1.0e-12 &&
+            std::abs(utils::siValue(geometry::wrap_angle(solved->yaw - truth.yaw))) < 1.0e-12,
+            "solve_weighted_kabsch_se2 recovered pose must match ground truth"
+        );
+    }
+
+    // siValue on non-SI Eigen vector quantity (millimetres -> metres).
+    const auto mm_vec = Eigen::Vector2d(1500.0, -250.0) * mp_units::si::milli<mp_units::si::metre>;
+    const Eigen::Vector2d si_m = utils::siValue(mm_vec);
     ok &= check(
-        std::abs(std::abs(major_evec.dot(expected_ray)) - 1.0) < 1.0e-12,
-        "condition_ray_covariance_2d major axis must align with (cone_pos - cam_origin)"
+        (si_m - Eigen::Vector2d(1.5, -0.25)).norm() < 1.0e-12,
+        "siValue must convert non-SI Eigen vector quantities into metres"
     );
 
     return ok;

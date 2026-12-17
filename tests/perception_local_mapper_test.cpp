@@ -164,7 +164,7 @@ bool test_local_mapper_covariance_jacobians() {
         const double t = -cam_pos.z() / ray_veh.z();
         Eigen::Vector2d ground = cam_pos.head<2>() + t * ray_veh.head<2>();
         const Eigen::Vector2d u_xy = ray_veh.head<2>().normalized();
-        ground += utils::siValue(perception::cone_base_radius(det.color)) * u_xy;
+        ground += utils::siValue(unc.cone_geometry.base_radius_for(det.color)) * u_xy;
         return ground;
     };
 
@@ -203,8 +203,8 @@ bool test_local_mapper_covariance_jacobians() {
     if (big_obs.size() == 1) {
         const double dr = utils::siValue(utils::distance(big_obs[0].position, obs[0].position));
         const double expected_dr = utils::siValue(
-            perception::cone_base_radius(perception::ConeColor::BigOrange) -
-            perception::cone_base_radius(perception::ConeColor::Blue)
+            unc.cone_geometry.base_radius_for(perception::ConeColor::BigOrange) -
+            unc.cone_geometry.base_radius_for(perception::ConeColor::Blue)
         );
         ok &= check(
             std::abs(dr - expected_dr) < 1.0e-9,

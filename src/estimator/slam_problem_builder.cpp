@@ -14,6 +14,7 @@
 #include "geometry/frames.hpp"
 #include "slam/factors.hpp"
 #include "slam/robust_loss.hpp"
+#include "slam/variable_ids.hpp"
 #include "utils/ids.hpp"
 
 namespace estimator {
@@ -250,7 +251,7 @@ private:
             recent_start = std::min(config.min_active_pose_index, n - 1);
         }
         for (size_t k = recent_start; k < n; ++k) {
-            if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
                 mask[k] = 1;
             }
         }
@@ -261,7 +262,7 @@ private:
         config.historical_keyframe_stride <= 1 ||
         n <= config.max_full_rate_pose_window) {
         for (size_t k = 0; k < n; ++k) {
-            if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
                 mask[k] = 1;
             }
         }
@@ -279,16 +280,16 @@ private:
         recent_start / max_hist_kf
     );
 
-    if (utils::pose_variable_id(trajectory[0].pose_id).is_valid()) {
+    if (slam::pose_variable_id(trajectory[0].pose_id).is_valid()) {
         mask[0] = 1;
     }
     for (size_t k = 0; k < recent_start; k += stride) {
-        if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+        if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
             mask[k] = 1;
         }
     }
     for (size_t k = recent_start; k < n; ++k) {
-        if (utils::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+        if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
             mask[k] = 1;
         }
     }
@@ -338,13 +339,13 @@ private:
         }
 
         if (active_pass1_count < config.min_active_pass1_obs_per_landmark) {
-            if (first_idx < n && utils::pose_variable_id(trajectory[first_idx].pose_id).is_valid()) {
+            if (first_idx < n && slam::pose_variable_id(trajectory[first_idx].pose_id).is_valid()) {
                 mask[first_idx] = 1;
             }
-            if (min_range_idx < n && utils::pose_variable_id(trajectory[min_range_idx].pose_id).is_valid()) {
+            if (min_range_idx < n && slam::pose_variable_id(trajectory[min_range_idx].pose_id).is_valid()) {
                 mask[min_range_idx] = 1;
             }
-            if (last_pass1_idx < n && utils::pose_variable_id(trajectory[last_pass1_idx].pose_id).is_valid()) {
+            if (last_pass1_idx < n && slam::pose_variable_id(trajectory[last_pass1_idx].pose_id).is_valid()) {
                 mask[last_pass1_idx] = 1;
             }
         }
@@ -496,9 +497,9 @@ void collect_valid_landmark_observations(
     }
 
     const utils::VariableId ref_pose_var =
-        utils::pose_variable_id(best_pass1_rec->pose_id);
+        slam::pose_variable_id(best_pass1_rec->pose_id);
     const utils::VariableId cur_pose_var =
-        utils::pose_variable_id(rec.pose_id);
+        slam::pose_variable_id(rec.pose_id);
 
     double state_ref_yaw = utils::siValue(best_pass1_rec->vehicle_yaw_or_zero());
     if (ref_pose_var.is_valid() && initial_state.contains(ref_pose_var)) {
@@ -560,7 +561,7 @@ void collect_valid_landmark_observations(
     size_t anchored_landmark_count = 0;
 
     for (const mapping::GlobalLandmark& lm : landmarks) {
-        const utils::VariableId lm_var = utils::landmark_variable_id(lm.id);
+        const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
         if (!lm.is_active() || !lm_var.is_valid()) {
             continue;
         }
@@ -652,7 +653,7 @@ void collect_valid_landmark_observations(
             }
 
             const size_t pose_idx = valid_pose_indices[idx];
-            const utils::VariableId pose_var = utils::pose_variable_id(rec->pose_id);
+            const utils::VariableId pose_var = slam::pose_variable_id(rec->pose_id);
             const double obs_r = utils::siValue(rec->local_observation.position).norm();
 
             Eigen::Matrix2d obs_cov = build_cone_factor_covariance(
@@ -726,9 +727,9 @@ void add_trajectory_motion_factors(
             const size_t k_prev = active_pose_indices[m - 1];
             const size_t k_curr = active_pose_indices[m];
             const utils::VariableId prev_var =
-                utils::pose_variable_id(trajectory[k_prev].pose_id);
+                slam::pose_variable_id(trajectory[k_prev].pose_id);
             const utils::VariableId curr_var =
-                utils::pose_variable_id(trajectory[k_curr].pose_id);
+                slam::pose_variable_id(trajectory[k_curr].pose_id);
             if (!prev_var.is_valid() || !curr_var.is_valid()) {
                 continue;
             }
@@ -746,9 +747,9 @@ void add_trajectory_motion_factors(
             const size_t k_i = active_pose_indices[m - 2];
             const size_t k_j = active_pose_indices[m - 1];
             const size_t k_k = active_pose_indices[m];
-            const utils::VariableId p_i = utils::pose_variable_id(trajectory[k_i].pose_id);
-            const utils::VariableId p_j = utils::pose_variable_id(trajectory[k_j].pose_id);
-            const utils::VariableId p_k = utils::pose_variable_id(trajectory[k_k].pose_id);
+            const utils::VariableId p_i = slam::pose_variable_id(trajectory[k_i].pose_id);
+            const utils::VariableId p_j = slam::pose_variable_id(trajectory[k_j].pose_id);
+            const utils::VariableId p_k = slam::pose_variable_id(trajectory[k_k].pose_id);
             if (!p_i.is_valid() || !p_j.is_valid() || !p_k.is_valid()) {
                 continue;
             }
@@ -849,8 +850,8 @@ void add_relative_pose_factors(
         const size_t k_curr = active_pose_indices[m];
         const odometry::TrajectoryNode& prev_node = trajectory[k_prev];
         const odometry::TrajectoryNode& curr_node = trajectory[k_curr];
-        const utils::VariableId prev_var = utils::pose_variable_id(prev_node.pose_id);
-        const utils::VariableId curr_var = utils::pose_variable_id(curr_node.pose_id);
+        const utils::VariableId prev_var = slam::pose_variable_id(prev_node.pose_id);
+        const utils::VariableId curr_var = slam::pose_variable_id(curr_node.pose_id);
         if (!prev_var.is_valid() || !curr_var.is_valid()) {
             continue;
         }
@@ -977,7 +978,7 @@ BuiltSlamProblem build_slam_problem(
     geometry::Pose2d rolling_pose = trajectory.front().world_from_vehicle;
     for (size_t k = 0; k < trajectory.size(); ++k) {
         const odometry::TrajectoryNode& node = trajectory[k];
-        const utils::VariableId pose_var = utils::pose_variable_id(node.pose_id);
+        const utils::VariableId pose_var = slam::pose_variable_id(node.pose_id);
         if (k == 0) {
             rolling_pose = node.world_from_vehicle;
         } else if (warm_start_state != nullptr && pose_var.is_valid() &&
@@ -1046,7 +1047,7 @@ BuiltSlamProblem build_slam_problem(
     prior_cov(2, 2) = prior_yaw_rad * prior_yaw_rad;
 
     const odometry::TrajectoryNode& anchor_node = trajectory[active_pose_indices.front()];
-    const utils::VariableId anchor_var = utils::pose_variable_id(anchor_node.pose_id);
+    const utils::VariableId anchor_var = slam::pose_variable_id(anchor_node.pose_id);
     if (anchor_var.is_valid() && problem.initial_state.contains(anchor_var)) {
         problem.graph.emplace_factor<slam::PosePriorFactor>(
             anchor_var,

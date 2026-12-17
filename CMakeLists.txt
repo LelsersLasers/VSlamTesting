@@ -25,15 +25,28 @@ find_package(mp-units REQUIRED)
 
 set(VSLAM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion)
 
+# 0. Pure domain utilities, strong IDs, quantities, and OpenCV-free cone types.
+add_library(vslam_utils STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/cone_types.cpp"
+)
+target_include_directories(vslam_utils PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_utils PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_utils PUBLIC
+    Eigen3::Eigen
+    mp-units::mp-units
+)
+
 # 1. Pure geometric primitives and coordinate transforms (Eigen + mp-units only).
 add_library(vslam_geometry STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/frames.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/camera_transform.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/covariance.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/kabsch.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/geometry/se2.cpp"
 )
 target_include_directories(vslam_geometry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_geometry PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_geometry PUBLIC
-    Eigen3::Eigen
-    mp-units::mp-units
+    vslam_utils
 )
 
 # 2. Pure generic factor-graph SLAM solver (strictly independent of OpenCV, perception, UI, and frontend).

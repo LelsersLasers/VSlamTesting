@@ -71,7 +71,8 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
     const Eigen::Vector2d ground_m = utils::siValue(obs[0].position);
     const Eigen::Vector3d mount_m = utils::siValue(cal.position);
     const Eigen::Vector2d delta_xy = ground_m - mount_m.head<2>();
-    const double radius_m = utils::siValue(perception::cone_base_radius(det.color));
+    const perception::ConeGeometryConfig cone_geom{};
+    const double radius_m = utils::siValue(cone_geom.base_radius_for(det.color));
     const Eigen::Vector2d front_xy = ground_m - (radius_m / delta_xy.norm()) * delta_xy;
 
     const auto screen_pt = vp.project_vehicle_point(utils::pos3d(front_xy.x(), front_xy.y(), 0.0));
@@ -103,7 +104,7 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
         utils::pos3d(
             ground_m.x(),
             ground_m.y(),
-            utils::siValue(perception::cone_height(det.color))
+            utils::siValue(cone_geom.height_for(det.color))
         )
     );
     if (!base_center_px.has_value() || !apex_px.has_value() ||
