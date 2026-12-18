@@ -150,7 +150,11 @@ target_link_libraries(vslam_mapping PUBLIC
 
 # 9. Constellation loop closure, multi-pass track-lock alignment, global relocalization, and lap tracking.
 add_library(vslam_loop_closure STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/constellation_matcher.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/global_relocalizer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/lap_tracker.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/track_lock_aligner.cpp"
 )
 target_include_directories(vslam_loop_closure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_loop_closure PRIVATE ${VSLAM_WARN_FLAGS})
