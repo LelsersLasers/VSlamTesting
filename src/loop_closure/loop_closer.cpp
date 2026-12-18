@@ -1365,7 +1365,7 @@ LoopClosureResult LoopCloser::evaluate(
     const odometry::OdometryResult& predicted_odometry,
     std::span<const mapping::GlobalLandmark> landmarks
 ) {
-    const uint64_t current_frame = predicted_odometry.frame_index;
+    const uint64_t current_frame = predicted_odometry.frame_index.value;
     const bool in_closed_loop =
         this->last_inter_pass_match_frame_.has_value() &&
         (current_frame >= *this->last_inter_pass_match_frame_) &&

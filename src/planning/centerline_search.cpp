@@ -631,9 +631,9 @@ SingleLapTrajectory extract_single_lap_trajectory_poses(
     for (size_t i = 0; i < trajectory.size(); ++i) {
         const odometry::TrajectoryNode& node = trajectory[i];
         out.poses.push_back(node.world_from_vehicle);
-        out.frames.push_back(node.frame_index);
+        out.frames.push_back(node.frame_index.value);
 
-        if (lap1_end_frame.has_value() && node.frame_index >= *lap1_end_frame) {
+        if (lap1_end_frame.has_value() && node.frame_index.value >= *lap1_end_frame) {
             break;
         }
 

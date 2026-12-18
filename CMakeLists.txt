@@ -105,7 +105,11 @@ target_link_libraries(vslam_tracking PUBLIC
 # 6. Monocular SE(2) relative pose registration and visual odometry (strictly OpenCV/YAML/ONNX-free).
 add_library(vslam_odometry STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/monocular_odometry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_correspondence.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_refinement.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_registration.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/se2_solvers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/odometry/velocity_filter.cpp"
 )
 target_include_directories(vslam_odometry PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_odometry PRIVATE ${VSLAM_WARN_FLAGS})

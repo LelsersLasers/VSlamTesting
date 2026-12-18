@@ -90,6 +90,15 @@ struct UncertaintyConfig {
     utils::ConeGeometryConfig cone_geometry{};
 };
 
+// Shared vehicle-frame decoupled measurement noise model for monocular cone observations,
+// reused across SE(2) visual odometry registration and factor-graph SLAM optimization.
+struct ConeNoiseModelConfig {
+    utils::Length longitudinal_sigma_floor{utils::length(0.05)};
+    utils::Length lateral_sigma_floor{utils::length(0.035)};
+    double uncorrelated_radial_lateral_weight{0.0035};
+    utils::Area max_observation_variance{utils::area(6.25)};
+};
+
 // Single cone observation in the local vehicle ground frame ($Z_v = 0$) with $2 \times 2$ covariance
 // and preserved camera-frame pixel measurements (OpenCV-free).
 struct LocalConeObservation {

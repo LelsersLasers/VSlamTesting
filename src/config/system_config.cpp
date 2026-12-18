@@ -367,24 +367,22 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         });
 
         r.read_section("cone_noise_model", [&](MapReader& nm) {
-            utils::Length lon_floor = cfg.odometry.registration.longitudinal_sigma_floor;
-            utils::Length lat_floor = cfg.odometry.registration.lateral_sigma_floor;
-            double uncorr_w = cfg.odometry.registration.uncorrelated_radial_lateral_weight;
-            utils::Area max_var = cfg.odometry.registration.max_observation_variance;
-            nm.read_length_m("longitudinal_sigma_floor_m", lon_floor);
-            nm.read_length_m("lateral_sigma_floor_m", lat_floor);
-            nm.read_scalar("uncorrelated_radial_lateral_weight", uncorr_w);
-            nm.read_area_m2("max_observation_variance_m2", max_var);
+            camera::ConeNoiseModelConfig noise_cfg = cfg.odometry.registration.noise_model;
+            nm.read_length_m("longitudinal_sigma_floor_m", noise_cfg.longitudinal_sigma_floor);
+            nm.read_length_m("lateral_sigma_floor_m", noise_cfg.lateral_sigma_floor);
+            nm.read_scalar(
+                "uncorrelated_radial_lateral_weight",
+                noise_cfg.uncorrelated_radial_lateral_weight
+            );
+            nm.read_area_m2("max_observation_variance_m2", noise_cfg.max_observation_variance);
 
-            cfg.odometry.registration.longitudinal_sigma_floor = lon_floor;
-            cfg.odometry.registration.lateral_sigma_floor = lat_floor;
-            cfg.odometry.registration.uncorrelated_radial_lateral_weight = uncorr_w;
-            cfg.odometry.registration.max_observation_variance = max_var;
+            cfg.odometry.registration.noise_model = noise_cfg;
 
-            cfg.slam_backend.cone_longitudinal_sigma_floor = lon_floor;
-            cfg.slam_backend.cone_lateral_sigma_floor = lat_floor;
-            cfg.slam_backend.uncorrelated_radial_lateral_weight = uncorr_w;
-            cfg.slam_backend.max_cone_factor_variance = max_var;
+            cfg.slam_backend.cone_longitudinal_sigma_floor = noise_cfg.longitudinal_sigma_floor;
+            cfg.slam_backend.cone_lateral_sigma_floor = noise_cfg.lateral_sigma_floor;
+            cfg.slam_backend.uncorrelated_radial_lateral_weight =
+                noise_cfg.uncorrelated_radial_lateral_weight;
+            cfg.slam_backend.max_cone_factor_variance = noise_cfg.max_observation_variance;
         });
 
         r.read_section("landmark_fusion", [&](MapReader& lf) {
@@ -520,80 +518,108 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
     top.read_section("odometry", [&](MapReader& r) {
         r.read_section("filter", [&](MapReader& f) {
             auto& o = cfg.odometry;
+            auto& v = o.velocity;
             f.read_scalar("max_degraded_frames", o.max_degraded_frames);
-            f.read_scalar("coasting_velocity_damping", o.coasting_velocity_damping);
-            f.read_duration_s("yaw_rate_smoothing_tau_s", o.yaw_rate_smoothing_tau);
-            f.read_scalar("weak_geometry_smoothing_factor", o.weak_geometry_smoothing_factor);
-            f.read_scalar("speed_filter_alpha", o.speed_filter_alpha);
-            f.read_scalar("speed_filter_beta", o.speed_filter_beta);
-            f.read_scalar("accel_damping", o.accel_damping);
-            f.read_accel_mps2("max_longitudinal_accel_mps2", o.max_longitudinal_accel);
-            f.read_speed_mps("speed_innovation_huber_mps", o.speed_innovation_huber);
+            f.read_scalar("coasting_velocity_damping", v.coasting_velocity_damping);
+            f.read_duration_s("yaw_rate_smoothing_tau_s", v.yaw_rate_smoothing_tau);
+            f.read_scalar("weak_geometry_smoothing_factor", v.weak_geometry_smoothing_factor);
+            f.read_scalar("speed_filter_alpha", v.speed_filter_alpha);
+            f.read_scalar("speed_filter_beta", v.speed_filter_beta);
+            f.read_scalar("accel_damping", v.accel_damping);
+            f.read_accel_mps2("max_longitudinal_accel_mps2", v.max_longitudinal_accel);
+            f.read_speed_mps("speed_innovation_huber_mps", v.speed_innovation_huber);
             f.read_duration_s("min_step_dt_s", o.min_step_dt);
             f.read_duration_s("max_step_dt_s", o.max_step_dt);
-            f.read_length_m("standstill_deadband_m", o.standstill_deadband);
-            f.read_scalar("nominal_frame_rate_hz", o.nominal_frame_rate_hz);
+            f.read_length_m("standstill_deadband_m", v.standstill_deadband);
+            f.read_scalar("nominal_frame_rate_hz", v.nominal_frame_rate_hz);
         });
 
         r.read_section("registration", [&](MapReader& reg) {
             auto& rc = cfg.odometry.registration;
-            reg.read_scalar("min_inliers", rc.min_inliers);
-            reg.read_scalar("min_well_constrained_inliers", rc.min_well_constrained_inliers);
-            reg.read_scalar("max_consensus_candidates", rc.max_consensus_candidates);
-            reg.read_scalar("min_track_consecutive_hits", rc.min_track_consecutive_hits);
-            reg.read_length_m("max_registration_range_m", rc.max_registration_range);
-            reg.read_length_m("min_pair_baseline_m", rc.min_pair_baseline);
-            reg.read_length_m("max_pair_distance_mismatch_m", rc.max_pair_distance_mismatch);
-            reg.read_length_m("min_spatial_spread_m", rc.min_spatial_spread);
-            reg.read_length_m("nonholonomic_lateral_sigma_m", rc.nonholonomic_lateral_sigma);
-            reg.read_length_m("longitudinal_depth_scale_m", rc.longitudinal_depth_scale);
-            reg.read_curvature_inv_m("pitch_coupling_sigma_inv_m", rc.pitch_coupling_sigma);
+            reg.read_scalar("min_inliers", rc.consensus.min_inliers);
+            reg.read_scalar(
+                "min_well_constrained_inliers",
+                rc.consensus.min_well_constrained_inliers
+            );
+            reg.read_scalar("max_consensus_candidates", rc.consensus.max_consensus_candidates);
+            reg.read_scalar("min_track_consecutive_hits", rc.filter.min_track_consecutive_hits);
+            reg.read_length_m("max_registration_range_m", rc.filter.max_registration_range);
+            reg.read_length_m("min_pair_baseline_m", rc.consensus.min_pair_baseline);
+            reg.read_length_m(
+                "max_pair_distance_mismatch_m",
+                rc.consensus.max_pair_distance_mismatch
+            );
+            reg.read_length_m("min_spatial_spread_m", rc.observability.min_spatial_spread);
+            reg.read_length_m(
+                "nonholonomic_lateral_sigma_m",
+                rc.solver.nonholonomic_lateral_sigma
+            );
+            reg.read_length_m("longitudinal_depth_scale_m", rc.pitch.longitudinal_depth_scale);
+            reg.read_curvature_inv_m("pitch_coupling_sigma_inv_m", rc.pitch.pitch_coupling_sigma);
             reg.read_length_m(
                 "min_pitch_decoupling_depth_span_m",
-                rc.min_pitch_decoupling_depth_span
+                rc.pitch.min_pitch_decoupling_depth_span
             );
             reg.read_length_m(
                 "pitch_decoupling_huber_threshold_m",
-                rc.pitch_decoupling_huber_threshold
+                rc.pitch.pitch_decoupling_huber_threshold
             );
-            reg.read_length_m("pitch_decoupling_min_depth_m", rc.pitch_decoupling_min_depth);
+            reg.read_length_m("pitch_decoupling_min_depth_m", rc.pitch.pitch_decoupling_min_depth);
             reg.read_scalar(
                 "pitch_decoupling_depth_noise_scale",
-                rc.pitch_decoupling_depth_noise_scale
+                rc.pitch.pitch_decoupling_depth_noise_scale
             );
             reg.read_scalar(
                 "pitch_decoupling_min_correspondences",
-                rc.pitch_decoupling_min_correspondences
+                rc.pitch.pitch_decoupling_min_correspondences
             );
             reg.read_scalar(
                 "pitch_decoupling_irls_iterations",
-                rc.pitch_decoupling_irls_iterations
+                rc.pitch.pitch_decoupling_irls_iterations
             );
-            reg.read_scalar("pitch_polish_dx_anchor_info", rc.pitch_polish_dx_anchor_info);
-            reg.read_scalar("consensus_mahalanobis_gate_sigma", rc.consensus_mahalanobis_gate);
-            reg.read_scalar("inlier_mahalanobis_gate_sigma", rc.inlier_mahalanobis_gate);
-            reg.read_scalar("huber_threshold_sigma", rc.huber_threshold);
-            reg.read_scalar("min_inlier_ratio", rc.min_inlier_ratio);
+            reg.read_scalar("pitch_polish_dx_anchor_info", rc.pitch.pitch_polish_dx_anchor_info);
+            reg.read_scalar(
+                "consensus_mahalanobis_gate_sigma",
+                rc.consensus.consensus_mahalanobis_gate
+            );
+            reg.read_scalar("inlier_mahalanobis_gate_sigma", rc.consensus.inlier_mahalanobis_gate);
+            reg.read_scalar("huber_threshold_sigma", rc.solver.huber_threshold);
+            reg.read_scalar("min_inlier_ratio", rc.consensus.min_inlier_ratio);
             reg.read_scalar(
                 "min_candidates_for_inlier_ratio_check",
-                rc.min_candidates_for_inlier_ratio_check
+                rc.consensus.min_candidates_for_inlier_ratio_check
             );
-            reg.read_scalar("max_iterations", rc.max_iterations);
-            reg.read_scalar("convergence_step_tol", rc.convergence_step_tol);
-            reg.read_scalar("lm_initial_damping", rc.lm_initial_damping);
-            reg.read_scalar("lm_min_damping", rc.lm_min_damping);
-            reg.read_scalar("lm_max_damping", rc.lm_max_damping);
-            reg.read_scalar("lm_damping_decrease_factor", rc.lm_damping_decrease_factor);
-            reg.read_scalar("lm_damping_increase_factor", rc.lm_damping_increase_factor);
-            reg.read_scalar("max_condition_number", rc.max_condition_number);
-            reg.read_scalar("weak_condition_number", rc.weak_condition_number);
-            reg.read_speed_mps("max_plausible_speed_mps", rc.max_plausible_speed);
-            reg.read_ang_speed_radps("max_plausible_yaw_rate_radps", rc.max_plausible_yaw_rate);
-            reg.read_scalar("shared_trans_fraction_sigma", rc.shared_trans_fraction_sigma);
-            reg.read_scalar("shared_lateral_step_fraction", rc.shared_lateral_step_fraction);
-            reg.read_length_m("shared_trans_floor_sigma_m", rc.shared_trans_floor_sigma);
-            reg.read_deg_angle("shared_yaw_floor_sigma_deg", rc.shared_yaw_floor_sigma);
-            reg.read_scalar("tentative_track_weight", rc.tentative_track_weight);
+            reg.read_scalar("max_iterations", rc.solver.max_iterations);
+            reg.read_scalar("convergence_step_tol", rc.solver.convergence_step_tol);
+            reg.read_scalar("lm_initial_damping", rc.solver.lm_initial_damping);
+            reg.read_scalar("lm_min_damping", rc.solver.lm_min_damping);
+            reg.read_scalar("lm_max_damping", rc.solver.lm_max_damping);
+            reg.read_scalar("lm_damping_decrease_factor", rc.solver.lm_damping_decrease_factor);
+            reg.read_scalar("lm_damping_increase_factor", rc.solver.lm_damping_increase_factor);
+            reg.read_scalar("max_condition_number", rc.observability.max_condition_number);
+            reg.read_scalar("weak_condition_number", rc.observability.weak_condition_number);
+            reg.read_speed_mps("max_plausible_speed_mps", rc.observability.max_plausible_speed);
+            reg.read_ang_speed_radps(
+                "max_plausible_yaw_rate_radps",
+                rc.observability.max_plausible_yaw_rate
+            );
+            reg.read_scalar(
+                "shared_trans_fraction_sigma",
+                rc.observability.shared_trans_fraction_sigma
+            );
+            reg.read_scalar(
+                "shared_lateral_step_fraction",
+                rc.observability.shared_lateral_step_fraction
+            );
+            reg.read_length_m(
+                "shared_trans_floor_sigma_m",
+                rc.observability.shared_trans_floor_sigma
+            );
+            reg.read_deg_angle(
+                "shared_yaw_floor_sigma_deg",
+                rc.observability.shared_yaw_floor_sigma
+            );
+            reg.read_scalar("tentative_track_weight", rc.filter.tentative_track_weight);
         });
     });
 

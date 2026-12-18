@@ -301,7 +301,7 @@ geometry::Pose2d SlamBackend::predict_world_pose(
     const odometry::OdometryResult& odometry_result
 ) const noexcept {
     if (this->latest_result_.optimized_trajectory.empty() ||
-        odometry_result.frame_index <= 1 ||
+        odometry_result.frame_index.value <= 1 ||
         !odometry_result.latest_node.has_value() ||
         this->latest_result_.optimized_trajectory.back().frame_index >=
             odometry_result.frame_index) {
@@ -317,7 +317,7 @@ odometry::OdometryResult SlamBackend::predict_odometry(
     const odometry::OdometryResult& raw_odometry
 ) const noexcept {
     if (this->latest_result_.optimized_trajectory.empty() ||
-        raw_odometry.frame_index <= 1 ||
+        raw_odometry.frame_index.value <= 1 ||
         !raw_odometry.latest_node.has_value() ||
         this->latest_result_.optimized_trajectory.back().frame_index >=
             raw_odometry.frame_index) {
@@ -373,7 +373,7 @@ SlamBackendResult SlamBackend::update(
         );
     }
 
-    const uint64_t latest_frame = trajectory.back().frame_index;
+    const uint64_t latest_frame = trajectory.back().frame_index.value;
     const uint64_t cadence = std::max<uint64_t>(1, this->config_.optimize_every_n_frames);
     const bool reobserved_long_term_landmark = has_long_term_landmark_reobservation(
         landmarks,
@@ -510,14 +510,6 @@ SlamBackendResult SlamBackend::update(
         this->latest_result_.optimized_trajectory.push_back(appended);
         this->latest_result_.current_pose = appended.world_from_vehicle;
         this->latest_result_.current_pose_covariance = appended.pose_covariance;
-        this->latest_result_.trajectory_min = utils::vector2(
-            std::min(utils::x(this->latest_result_.trajectory_min), appended.world_from_vehicle.x()),
-            std::min(utils::y(this->latest_result_.trajectory_min), appended.world_from_vehicle.y())
-        );
-        this->latest_result_.trajectory_max = utils::vector2(
-            std::max(utils::x(this->latest_result_.trajectory_max), appended.world_from_vehicle.x()),
-            std::max(utils::y(this->latest_result_.trajectory_max), appended.world_from_vehicle.y())
-        );
         if (this->has_active_closure_baseline_ && !this->closure_snapshot_finalized_) {
             this->latest_result_.closure_correction.before_trajectory_positions.push_back(
                 this->pre_closure_trajectory_poses_.back().translation
@@ -549,7 +541,7 @@ SlamBackendResult SlamBackend::update(
     if ((is_post_lap_relocalization ||
          loop_closure.closure_triggered_this_frame ||
          (loop_closure.is_verified() && !this->full_lap_closure_optimized_)) &&
-        loop_closure.aligned_odometry.frame_index == latest_frame &&
+        loop_closure.aligned_odometry.frame_index.value == latest_frame &&
         !this->warm_start_state_.empty()) {
         const geometry::Pose2d& aligned_pose = loop_closure.aligned_odometry.current_pose;
         if (is_post_lap_relocalization && !this->latest_result_.optimized_trajectory.empty()) {
@@ -655,11 +647,11 @@ SlamBackendResult SlamBackend::update(
             active_indices.push_back(k);
         }
         if (k == 0) {
-            opt_node.pose_covariance = Eigen::Matrix3d::Zero();
+            opt_node.pose_covariance = geometry::WorldPoseCovariance3d::zero();
         } else if (marginals.has_value()) {
             if (const std::optional<Eigen::Matrix3d> p_cov =
                     marginals->pose_covariance(pose_var)) {
-                opt_node.pose_covariance = *p_cov;
+                opt_node.pose_covariance = geometry::WorldPoseCovariance3d{*p_cov};
             } else if (k < this->latest_result_.optimized_trajectory.size() &&
                        this->latest_result_.optimized_trajectory[k].pose_id == opt_node.pose_id) {
                 opt_node.pose_covariance =
@@ -688,20 +680,6 @@ SlamBackendResult SlamBackend::update(
         );
     }
 
-    utils::Position2d min_pos = result.optimized_trajectory.front().world_from_vehicle.translation;
-    utils::Position2d max_pos = min_pos;
-    for (size_t k = 1; k < result.optimized_trajectory.size(); ++k) {
-        const geometry::Pose2d& p = result.optimized_trajectory[k].world_from_vehicle;
-        min_pos = utils::vector2(
-            std::min(utils::x(min_pos), p.x()),
-            std::min(utils::y(min_pos), p.y())
-        );
-        max_pos = utils::vector2(
-            std::max(utils::x(max_pos), p.x()),
-            std::max(utils::y(max_pos), p.y())
-        );
-    }
-
     synchronize_optimized_trajectory_kinematics(
         result.optimized_trajectory,
         trajectory,
@@ -710,8 +688,6 @@ SlamBackendResult SlamBackend::update(
 
     result.current_pose = result.optimized_trajectory.back().world_from_vehicle;
     result.current_pose_covariance = result.optimized_trajectory.back().pose_covariance;
-    result.trajectory_min = min_pos;
-    result.trajectory_max = max_pos;
 
     result.optimized_landmarks.reserve(landmarks.size());
     for (const mapping::GlobalLandmark& lm : landmarks) {
@@ -808,8 +784,8 @@ SlamBackendResult SlamBackend::update(
             const size_t window = std::max<size_t>(1, this->config_.closed_loop_sliding_pose_window);
             const uint64_t window_start_frame =
                 (trajectory.size() > window)
-                    ? trajectory[trajectory.size() - window].frame_index
-                    : trajectory.front().frame_index;
+                    ? trajectory[trajectory.size() - window].frame_index.value
+                    : trajectory.front().frame_index.value;
             for (const mapping::GlobalLandmark& lm : landmarks) {
                 if (lm.status != mapping::LandmarkStatus::Confirmed ||
                     lm.created_frame >= window_start_frame) {

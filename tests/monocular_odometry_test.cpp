@@ -81,7 +81,7 @@ odometry::ConeCorrespondence make_correspondence(
         .track_state = tracking::TrackState::Confirmed,
         .prev_observation = make_obs(track_id, prev_pos, prev_cov_m2),
         .curr_observation = make_obs(track_id, curr_pos, curr_cov_m2),
-        .weight = 1.0 / std::max(1.0e-4, trace_m2)
+        .consensus_priority = 1.0 / std::max(1.0e-4, trace_m2)
     };
 }
 
@@ -183,8 +183,16 @@ void test_baseline_kabsch_svd_solver() {
         corrs.push_back(make_correspondence(i + 1, prev_pt, curr_pts[i]));
     }
 
+    std::vector<Eigen::Vector2d> src_pts;
+    std::vector<Eigen::Vector2d> dst_pts;
+    std::vector<double> weights;
+    for (const odometry::ConeCorrespondence& c : corrs) {
+        src_pts.push_back(utils::siValue(c.curr_observation.position));
+        dst_pts.push_back(utils::siValue(c.prev_observation.position));
+        weights.push_back(c.consensus_priority);
+    }
     const std::optional<geometry::Pose2d> kabsch_est =
-        odometry::solve_kabsch_se2(corrs);
+        geometry::solve_weighted_kabsch_se2(src_pts, dst_pts, weights);
     EXPECT_TRUE(kabsch_est.has_value());
     if (kabsch_est.has_value()) {
         EXPECT_TRUE(
@@ -196,7 +204,9 @@ void test_baseline_kabsch_svd_solver() {
     }
 
     // Fewer than 2 correspondences must return std::nullopt.
-    EXPECT_TRUE(!odometry::solve_kabsch_se2({corrs.front()}).has_value());
+    const std::vector<Eigen::Vector2d> one_src = {src_pts.front()};
+    const std::vector<Eigen::Vector2d> one_dst = {dst_pts.front()};
+    EXPECT_TRUE(!geometry::solve_weighted_kabsch_se2(one_src, one_dst).has_value());
 
     // Verify closed-form non-holonomic SE(2) solver recovers circular-arc vehicle motion
     // without trading yaw rotation for lateral crabbing on forward-looking cones.
@@ -307,12 +317,16 @@ void test_anisotropic_refinement_and_outlier_rejection() {
         odometry::evaluate_se2_residual_and_jacobian(high_lat_corr, geometry::Pose2d::identity());
     EXPECT_TRUE(high_lat_eval.combined_covariance_m2(1, 1) >= 1.0);
 
-    // Compare unweighted/scalar-weighted Kabsch vs. anisotropic covariance-weighted refinement.
+    // Compare unweighted Kabsch vs. anisotropic covariance-weighted refinement.
+    std::vector<Eigen::Vector2d> src_pts;
+    std::vector<Eigen::Vector2d> dst_pts;
     for (odometry::ConeCorrespondence& c : corrs) {
-        c.weight = 1.0;
+        c.consensus_priority = 1.0;
+        src_pts.push_back(utils::siValue(c.curr_observation.position));
+        dst_pts.push_back(utils::siValue(c.prev_observation.position));
     }
     const std::optional<geometry::Pose2d> kabsch_pose =
-        odometry::solve_kabsch_se2(corrs);
+        geometry::solve_weighted_kabsch_se2(src_pts, dst_pts);
     const geometry::Pose2d refined_pose = odometry::refine_weighted_se2(
         corrs,
         {0, 1, 2, 3, 4},
@@ -391,7 +405,7 @@ void test_degeneracy_and_observability_policies() {
     camera::CameraCalibration bad_cal = make_test_calibration();
     bad_cal.position = utils::pos3d(0.45, 0.0, 0.0);
     odometry::MonocularOdometry bad_odom(bad_cal);
-    const odometry::OdometryResult bad_res = bad_odom.update({}, dt);
+    const odometry::OdometryResult bad_res = bad_odom.update({}, utils::FrameIndex{1}, dt);
     EXPECT_TRUE(bad_res.estimator_state == odometry::EstimatorState::Lost);
     EXPECT_TRUE(bad_res.scale_observability == odometry::ScaleObservability::Unavailable);
     EXPECT_TRUE(!bad_res.smoothed_speed.has_value());
@@ -415,7 +429,8 @@ void test_degeneracy_and_observability_policies() {
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
-        const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult ores =
+            odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         if (f == 0) {
             EXPECT_TRUE(ores.estimator_state == odometry::EstimatorState::Initializing);
@@ -436,9 +451,9 @@ void test_degeneracy_and_observability_policies() {
 
     // Feed 4 empty frames: first 3 transition to DEGRADED, 4th transitions to LOST.
     for (int32_t miss = 1; miss <= 4; ++miss) {
-        const tracking::TrackingResult tr =
-            tracker.update({}, utils::FrameIndex{static_cast<uint64_t>(4 + miss)}, dt);
-        const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
+        const utils::FrameIndex frame_idx{static_cast<uint64_t>(4 + miss)};
+        const tracking::TrackingResult tr = tracker.update({}, frame_idx, dt);
+        const odometry::OdometryResult ores = odom.update(tr.tracks, frame_idx, dt);
         if (miss <= 3) {
             EXPECT_TRUE(ores.estimator_state == odometry::EstimatorState::Degraded);
             EXPECT_TRUE(ores.frames_since_valid_pose == static_cast<uint64_t>(miss));
@@ -470,7 +485,8 @@ void test_degeneracy_and_observability_policies() {
             utils::FrameIndex{static_cast<uint64_t>(9 + f)},
             dt
         );
-        const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult ores =
+            odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(9 + f)}, dt);
         if (f == 1) {
             EXPECT_TRUE(ores.estimator_state == odometry::EstimatorState::Tracking);
             EXPECT_TRUE(ores.smoothed_speed.has_value());
@@ -480,9 +496,8 @@ void test_degeneracy_and_observability_policies() {
                 );
             }
             EXPECT_TRUE(ores.latest_node.has_value());
-            EXPECT_TRUE(utils::x(ores.trajectory_max) >= utils::x(ores.current_pose.translation));
             const ui::SlamSnapshot snap =
-                ui::build_slam_snapshot(ores.frame_index, 0.5, ores, tr.tracks);
+                ui::build_slam_snapshot(ores.frame_index.value, 0.5, ores, tr.tracks);
             EXPECT_TRUE(snap.current_world_cones.size() == 4);
         }
     }
@@ -535,7 +550,7 @@ void test_pitch_decoupled_registration_rejects_braking_dive_bias() {
     EXPECT_TRUE(decoupled_res.inlier_count == curr_pts.size());
 
     odometry::RegistrationConfig uncoupled_cfg;
-    uncoupled_cfg.pitch_coupling_sigma = utils::curvature(0.0);
+    uncoupled_cfg.pitch.pitch_coupling_sigma = utils::curvature(0.0);
     const odometry::RegistrationResult uncoupled_res =
         odometry::estimate_relative_pose(corrs, dt, uncoupled_cfg);
 
@@ -595,7 +610,8 @@ void test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection() {
             synth_tracks.push_back(std::move(trk));
         }
 
-        const odometry::OdometryResult ores = odom.update(synth_tracks, dt);
+        const odometry::OdometryResult ores =
+            odom.update(synth_tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         if (f == 20 && ores.smoothed_speed.has_value()) {
             spike_frame_error_mps =
                 std::abs(utils::siValue(*ores.smoothed_speed) - true_v_mps);
@@ -648,7 +664,11 @@ void test_video_sequence_odometry() {
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
-        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(
+            tr.tracks,
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+            dt
+        );
 
         if (ores.latest_registration.is_accepted()) {
             ++accepted_registrations;
@@ -663,7 +683,7 @@ void test_video_sequence_odometry() {
         const Eigen::Vector2d world_pos_m =
             utils::siValue(ores.current_pose.translation);
         EXPECT_TRUE(std::isfinite(world_pos_m.x()) && std::isfinite(world_pos_m.y()));
-        EXPECT_TRUE(ores.current_pose_covariance.allFinite());
+        EXPECT_TRUE(ores.current_pose_covariance.all_finite());
     }
 
     const std::vector<odometry::TrajectoryNode>& traj = odometry_estimator.trajectory();
@@ -704,7 +724,11 @@ void test_video_sequence_odometry() {
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
-        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(
+            tr.tracks,
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+            dt
+        );
 
         if (ores.latest_registration.is_accepted()) {
             ++corner_accepted;
@@ -766,7 +790,7 @@ void test_odometry_safety_and_filter_invariants() {
         utils::FrameIndex{1},
         dt
     );
-    (void)odom.update(tr0.tracks, dt);
+    (void)odom.update(tr0.tracks, utils::FrameIndex{1}, dt);
     const auto tr1 = tracker.update(
         {
             make_obs(1, utils::pos2d(5.8,  1.8), cov, perception::ConeColor::Blue),
@@ -777,7 +801,7 @@ void test_odometry_safety_and_filter_invariants() {
         utils::FrameIndex{2},
         dt
     );
-    const auto r_track = odom.update(tr1.tracks, dt);
+    const auto r_track = odom.update(tr1.tracks, utils::FrameIndex{2}, dt);
     EXPECT_TRUE(r_track.estimator_state == odometry::EstimatorState::Tracking);
 
     // Trigger Lost state (> max_degraded_frames empty updates) and verify constant per-frame variance increment.
@@ -785,7 +809,7 @@ void test_odometry_safety_and_filter_invariants() {
     double inc_a = 0.0;
     double inc_b = 0.0;
     for (int i = 0; i < 6; ++i) {
-        const auto r = odom.update({}, dt);
+        const auto r = odom.update({}, utils::FrameIndex{static_cast<uint64_t>(3 + i)}, dt);
         const double tr = r.current_pose_covariance.trace();
         if (i == 4) {
             inc_a = tr - prev_trace;

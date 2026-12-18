@@ -115,14 +115,14 @@ void extract_bounded_pose_sigmas(
     const double max_trans_m = std::max(0.0, utils::siValue(config.max_local_pose_trans_sigma));
     const double max_yaw_rad = std::max(0.0, utils::siValue(config.max_local_pose_yaw_sigma));
 
-    Eigen::Matrix3d cov = odometry.current_pose_covariance;
+    Eigen::Matrix3d cov = odometry.current_pose_covariance.matrix;
     if (odometry.latest_node.has_value() &&
-        odometry.latest_node->relative_covariance.allFinite() &&
-        !odometry.latest_node->relative_covariance.isZero(1.0e-12)) {
-        cov = odometry.latest_node->relative_covariance;
+        odometry.latest_node->relative_covariance.all_finite() &&
+        !odometry.latest_node->relative_covariance.is_zero(1.0e-12)) {
+        cov = odometry.latest_node->relative_covariance.matrix;
     } else if (odometry.latest_registration.is_accepted() &&
-               odometry.latest_registration.covariance.allFinite()) {
-        cov = odometry.latest_registration.covariance;
+               odometry.latest_registration.covariance.all_finite()) {
+        cov = odometry.latest_registration.covariance.matrix;
     }
 
     const double var_xy = std::max(0.0, 0.5 * (cov(0, 0) + cov(1, 1)));

@@ -163,18 +163,18 @@ private:
     // inflate registration covariance so shared cones' Fisher information is subtracted out.
     if (node.pose_observable &&
         node.inlier_count > shared_multiview_count &&
-        !node.relative_covariance.isZero(1.0e-12)) {
+        !node.relative_covariance.is_zero(1.0e-12)) {
         const size_t unmapped_inliers = node.inlier_count - shared_multiview_count;
         const double inflation =
             static_cast<double>(node.inlier_count) /
             static_cast<double>(unmapped_inliers);
-        return sanitize_relative_covariance(inflation * node.relative_covariance, config);
+        return sanitize_relative_covariance(inflation * node.relative_covariance.matrix, config);
     }
 
     // For coasting/lost frames or degenerate narrow-spread frames where all tracks are already in the graph,
     // use at least the weak motion-continuity fallback covariance so cone information is never double-counted.
-    if (!node.relative_covariance.isZero(1.0e-12) && node.relative_covariance.allFinite()) {
-        Eigen::Matrix3d cov = sanitize_relative_covariance(node.relative_covariance, config);
+    if (!node.relative_covariance.is_zero(1.0e-12) && node.relative_covariance.all_finite()) {
+        Eigen::Matrix3d cov = sanitize_relative_covariance(node.relative_covariance.matrix, config);
         cov(0, 0) = std::max(cov(0, 0), fallback_cov(0, 0));
         cov(1, 1) = std::max(cov(1, 1), fallback_cov(1, 1));
         cov(2, 2) = std::max(cov(2, 2), fallback_cov(2, 2));
@@ -764,10 +764,10 @@ void add_trajectory_motion_factors(
                     continue;
                 }
                 dt_prev = utils::duration(static_cast<double>(
-                    trajectory[k_j].frame_index - trajectory[k_i].frame_index
+                    trajectory[k_j].frame_index.value - trajectory[k_i].frame_index.value
                 ));
                 dt_curr = utils::duration(static_cast<double>(
-                    trajectory[k_k].frame_index - trajectory[k_j].frame_index
+                    trajectory[k_k].frame_index.value - trajectory[k_j].frame_index.value
                 ));
             }
 
@@ -790,8 +790,8 @@ void add_trajectory_motion_factors(
     const SlamBackendConfig& config
 ) noexcept {
     if (!curr_node.pose_observable ||
-        !curr_node.relative_covariance.allFinite() ||
-        curr_node.relative_covariance.isZero(1.0e-12)) {
+        !curr_node.relative_covariance.all_finite() ||
+        curr_node.relative_covariance.is_zero(1.0e-12)) {
         return build_fallback_relative_covariance(config);
     }
     const double min_trans_var_m2 =
@@ -805,7 +805,7 @@ void add_trajectory_motion_factors(
         : base_max_yaw_var_rad2;
 
     const Eigen::Matrix3d raw_sym =
-        0.5 * (curr_node.relative_covariance + curr_node.relative_covariance.transpose());
+        0.5 * (curr_node.relative_covariance.matrix + curr_node.relative_covariance.matrix.transpose());
     const double raw_vx = std::max(1.0e-12, raw_sym(0, 0));
     const double raw_vy = std::max(1.0e-12, raw_sym(1, 1));
     const double raw_vpsi = std::max(1.0e-12, raw_sym(2, 2));
@@ -863,7 +863,7 @@ void add_relative_pose_factors(
             for (size_t j = k_prev + 1; j <= k_curr; ++j) {
                 const Eigen::Matrix3d step_cov = use_differential_backbone
                     ? compute_differential_backbone_step_covariance(trajectory[j], config)
-                    : sanitize_relative_covariance(trajectory[j].relative_covariance, config);
+                    : sanitize_relative_covariance(trajectory[j].relative_covariance.matrix, config);
                 composed_cov = geometry::propagate_pose_covariance(
                     composed_rel,
                     composed_cov,
@@ -899,7 +899,7 @@ void add_relative_pose_factors(
 
         if (config.relative_pose_policy == RelativePoseFactorPolicy::Always) {
             const Eigen::Matrix3d rel_cov =
-                sanitize_relative_covariance(curr_node.relative_covariance, config);
+                sanitize_relative_covariance(curr_node.relative_covariance.matrix, config);
             problem.graph.emplace_factor<slam::RelativePoseFactor>(
                 prev_var,
                 curr_var,

@@ -422,7 +422,8 @@ void test_real_video_full_lap_track_reconstruction() {
         const auto tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
-        const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult raw_ores =
+            odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
         mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
         estimator::SlamBackendResult slam_res = backend.update(
@@ -590,7 +591,8 @@ void test_chalmers_video_hairpin_progression() {
         const auto tr =
             tracker.update(local_obs, utils::FrameIndex{static_cast<uint64_t>(f)}, dt);
 
-        const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult raw_ores =
+            odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
         mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
         estimator::SlamBackendResult slam_res = backend.update(
@@ -747,7 +749,7 @@ void test_local_cone_bootstrap_and_forward_extension() {
     for (uint64_t f = 1; f <= 5; ++f) {
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{f};
-        node.frame_index = f;
+        node.frame_index = utils::FrameIndex{f};
         node.world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(2.0 * static_cast<double>(f - 1), 0.0),
             .yaw = utils::angle(0.0)
@@ -886,7 +888,7 @@ void test_boundary_spline_hairpin_chord_cut_reduction() {
     for (double x = -6.0; x < 0.0; x += 1.5) {
         odometry::TrajectoryNode n;
         n.pose_id = utils::PoseId{f_idx};
-        n.frame_index = f_idx++;
+        n.frame_index = utils::FrameIndex{f_idx++};
         n.world_from_vehicle = geometry::Pose2d{.translation = utils::pos2d(x, 0.0), .yaw = utils::angle(0.0)};
         traj.push_back(n);
     }
@@ -894,7 +896,7 @@ void test_boundary_spline_hairpin_chord_cut_reduction() {
         const double theta = (std::numbers::pi * static_cast<double>(i)) / 12.0;
         odometry::TrajectoryNode n;
         n.pose_id = utils::PoseId{f_idx};
-        n.frame_index = f_idx++;
+        n.frame_index = utils::FrameIndex{f_idx++};
         n.world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(
                 circle_center.x() + r_center * std::sin(theta),
@@ -907,7 +909,7 @@ void test_boundary_spline_hairpin_chord_cut_reduction() {
     for (double x = -1.5; x >= -6.0; x -= 1.5) {
         odometry::TrajectoryNode n;
         n.pose_id = utils::PoseId{f_idx};
-        n.frame_index = f_idx++;
+        n.frame_index = utils::FrameIndex{f_idx++};
         n.world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(x, 2.0 * r_center),
             .yaw = utils::angle(std::numbers::pi)
@@ -987,7 +989,7 @@ void test_boundary_corridor_missing_cone_gap_bridging() {
 
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
-        node.frame_index = static_cast<uint64_t>(i + 1);
+        node.frame_index = utils::FrameIndex{static_cast<uint64_t>(i + 1)};
         node.world_from_vehicle = geometry::Pose2d{.translation = utils::pos2d(p_c), .yaw = utils::angle(psi)};
         traj.push_back(node);
     }
@@ -1035,7 +1037,7 @@ void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
 
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
-        node.frame_index = static_cast<uint64_t>(i + 1);
+        node.frame_index = utils::FrameIndex{static_cast<uint64_t>(i + 1)};
         node.world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(x, 0.0),
             .yaw = utils::angle(0.0)
@@ -1086,7 +1088,7 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
     for (uint64_t f = 1; f <= 5; ++f) {
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{f};
-        node.frame_index = f;
+        node.frame_index = utils::FrameIndex{f};
         node.world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(static_cast<double>(f - 1) * 1.0, 0.0),
             .yaw = utils::angle(0.0)

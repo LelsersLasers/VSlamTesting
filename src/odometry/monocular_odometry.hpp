@@ -5,11 +5,10 @@
 #include <optional>
 #include <vector>
 
-#include <Eigen/Core>
-
 #include "camera/camera_calibration.hpp"
-#include "geometry/frames.hpp"
+#include "geometry/se2.hpp"
 #include "odometry/se2_registration.hpp"
+#include "odometry/velocity_filter.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -34,39 +33,27 @@ enum class ScaleObservability : uint8_t {
 // Configuration for trajectory propagation, velocity smoothing, and degraded/lost transitions.
 struct OdometryConfig {
     RegistrationConfig registration{};
+    VelocityFilterConfig velocity{};
 
     uint32_t max_degraded_frames{3};
-    double coasting_velocity_damping{0.85};
     utils::Length coasting_trans_sigma_per_frame{utils::length(0.25)};
     utils::Angle coasting_yaw_sigma_per_frame{utils::degAngle(3.5)};
 
-    utils::Duration yaw_rate_smoothing_tau{utils::duration(0.15)};
-    double weak_geometry_smoothing_factor{0.45};
-
-    // Zero-lag Huber-gated alpha-beta kinematic filter parameters for longitudinal speed:
-    double speed_filter_alpha{0.28};
-    double speed_filter_beta{0.045};
-    double accel_damping{0.90};
-    utils::Acceleration max_longitudinal_accel{utils::acceleration(12.0)};
-    utils::Speed speed_innovation_huber{utils::speed(1.8)};
-
     utils::Duration min_step_dt{utils::duration(1.0e-3)};
     utils::Duration max_step_dt{utils::duration(0.5)};
-    utils::Length standstill_deadband{utils::length(1.0e-3)};
-    double nominal_frame_rate_hz{30.0};
 };
 
 // Single timestamped pose node along the vehicle trajectory in the world frame $\mathcal{F}_w$.
 struct TrajectoryNode {
     utils::PoseId pose_id{};
-    uint64_t frame_index{0};
+    utils::FrameIndex frame_index{};
     utils::Duration timestamp{utils::duration(0.0)};
 
     geometry::Pose2d world_from_vehicle{geometry::Pose2d::identity()};
-    Eigen::Matrix3d pose_covariance{Eigen::Matrix3d::Zero()};
+    geometry::WorldPoseCovariance3d pose_covariance{geometry::WorldPoseCovariance3d::zero()};
 
     geometry::Pose2d relative_motion{geometry::Pose2d::identity()};
-    Eigen::Matrix3d relative_covariance{Eigen::Matrix3d::Zero()};
+    geometry::LocalPoseCovariance3d relative_covariance{geometry::LocalPoseCovariance3d::zero()};
 
     utils::Speed instantaneous_speed{utils::speed(0.0)};
     utils::Speed smoothed_speed{utils::speed(0.0)};
@@ -74,14 +61,12 @@ struct TrajectoryNode {
     utils::AngularSpeed smoothed_yaw_rate{utils::angularSpeed(0.0)};
 
     bool pose_observable{false};
-    EstimatorState estimator_state{EstimatorState::Initializing};
-    ScaleObservability scale_observability{ScaleObservability::Unavailable};
     size_t inlier_count{0};
 };
 
 // Output of a single MonocularOdometry update step.
 struct OdometryResult {
-    uint64_t frame_index{0};
+    utils::FrameIndex frame_index{};
     utils::Duration timestamp{utils::duration(0.0)};
 
     EstimatorState estimator_state{EstimatorState::Initializing};
@@ -89,10 +74,9 @@ struct OdometryResult {
     bool pose_observable{false};
 
     uint64_t frames_since_valid_pose{0};
-    utils::Duration data_age{utils::duration(0.0)};
 
     geometry::Pose2d current_pose{geometry::Pose2d::identity()};
-    Eigen::Matrix3d current_pose_covariance{Eigen::Matrix3d::Zero()};
+    geometry::WorldPoseCovariance3d current_pose_covariance{geometry::WorldPoseCovariance3d::zero()};
     RegistrationResult latest_registration{};
 
     std::optional<utils::Speed> smoothed_speed{};
@@ -100,10 +84,7 @@ struct OdometryResult {
     utils::Speed speed_sigma{utils::speed(0.0)};
     utils::AngularSpeed yaw_rate_sigma{utils::angularSpeed(0.0)};
 
-    utils::Length total_distance{utils::length(0.0)};
     std::optional<TrajectoryNode> latest_node{};
-    utils::Position2d trajectory_min{utils::pos2d(0.0, 0.0)};
-    utils::Position2d trajectory_max{utils::pos2d(0.0, 0.0)};
 };
 
 // Maps an EstimatorState enum value to a short human-readable string label.
@@ -125,6 +106,7 @@ public:
     // Estimates relative SE(2) motion from tracked cones, updates estimator state, and appends to trajectory.
     [[nodiscard]] OdometryResult update(
         const std::vector<tracking::ConeTrack>& tracks,
+        utils::FrameIndex frame_index,
         utils::Duration dt
     );
 
@@ -142,29 +124,51 @@ public:
     }
 
 private:
+    struct StepTransition {
+        geometry::Pose2d world_pose{geometry::Pose2d::identity()};
+        geometry::WorldPoseCovariance3d world_cov{geometry::WorldPoseCovariance3d::zero()};
+        geometry::Pose2d step_motion{geometry::Pose2d::identity()};
+        geometry::LocalPoseCovariance3d step_cov{geometry::LocalPoseCovariance3d::zero()};
+        utils::Speed inst_speed{utils::speed(0.0)};
+        utils::AngularSpeed inst_yaw_rate{utils::angularSpeed(0.0)};
+        bool pose_observable{false};
+    };
+
+    [[nodiscard]] OdometryResult handle_unobservable_scale(
+        utils::FrameIndex frame_index
+    ) noexcept;
+    [[nodiscard]] OdometryResult handle_initial_frame(
+        utils::FrameIndex frame_index
+    );
+    [[nodiscard]] StepTransition step_accepted_registration(
+        const TrajectoryNode& prev_node,
+        const RegistrationResult& reg_res,
+        utils::FrameIndex frame_index,
+        utils::Duration step_dt
+    ) noexcept;
+    [[nodiscard]] StepTransition step_coasting_or_lost(
+        const TrajectoryNode& prev_node,
+        utils::Duration step_dt
+    ) noexcept;
+    [[nodiscard]] OdometryResult make_result(
+        utils::FrameIndex frame_index,
+        const RegistrationResult& reg_res,
+        const TrajectoryNode& node
+    ) const noexcept;
+
     camera::CameraCalibration calibration;
     OdometryConfig config;
+    VelocityFilter velocity_filter;
 
     std::vector<TrajectoryNode> trajectory_nodes{};
     uint64_t next_pose_id{1};
-    uint64_t frame_counter{0};
+    bool has_started_{false};
     utils::Duration elapsed_time{utils::duration(0.0)};
 
     EstimatorState current_state{EstimatorState::Initializing};
     bool has_received_valid_update{false};
-    bool velocity_filter_initialized{false};
     uint32_t consecutive_failures{0};
-    uint64_t last_valid_frame{0};
-    utils::Duration last_valid_timestamp{utils::duration(0.0)};
-
-    utils::Speed filtered_speed{utils::speed(0.0)};
-    utils::Acceleration filtered_longitudinal_accel{utils::acceleration(0.0)};
-    utils::AngularSpeed filtered_yaw_rate{utils::angularSpeed(0.0)};
-    utils::Speed latest_speed_sigma{utils::speed(0.0)};
-    utils::AngularSpeed latest_yaw_rate_sigma{utils::angularSpeed(0.0)};
-    utils::Length accumulated_distance{utils::length(0.0)};
-    utils::Position2d min_trajectory_pos{utils::pos2d(0.0, 0.0)};
-    utils::Position2d max_trajectory_pos{utils::pos2d(0.0, 0.0)};
+    utils::FrameIndex last_valid_frame{};
 };
 
 } // namespace odometry

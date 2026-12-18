@@ -110,16 +110,16 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "cone_tracker.yaw_rate_sigma"
     );
     expect_near(
-        loaded.odometry.registration.pitch_decoupling_depth_noise_scale,
-        def.odometry.registration.pitch_decoupling_depth_noise_scale,
+        loaded.odometry.registration.pitch.pitch_decoupling_depth_noise_scale,
+        def.odometry.registration.pitch.pitch_decoupling_depth_noise_scale,
         1e-12,
-        "registration.pitch_decoupling_depth_noise_scale"
+        "registration.pitch.pitch_decoupling_depth_noise_scale"
     );
     expect_near(
-        loaded.odometry.nominal_frame_rate_hz,
-        def.odometry.nominal_frame_rate_hz,
+        loaded.odometry.velocity.nominal_frame_rate_hz,
+        def.odometry.velocity.nominal_frame_rate_hz,
         1e-12,
-        "odometry.nominal_frame_rate_hz"
+        "odometry.velocity.nominal_frame_rate_hz"
     );
 
     // Global map, loop closure, SLAM backend
@@ -275,7 +275,7 @@ slam_backend:
     expect_near(cfg.cone_tracker.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> cone_tracker");
     expect_near(cfg.global_map.unknown_color_penalty, 0.42, 1e-12, "color penalty -> global_map");
 
-    expect_near(utils::siValue(cfg.odometry.registration.longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> registration");
+    expect_near(utils::siValue(cfg.odometry.registration.noise_model.longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> registration");
     expect_near(utils::siValue(cfg.slam_backend.cone_longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> slam_backend");
 
     expect_near(cfg.global_map.repeated_observation_information_gain, 0.50, 1e-12, "info gain -> global_map");

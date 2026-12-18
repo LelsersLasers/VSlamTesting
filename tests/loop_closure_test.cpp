@@ -142,30 +142,26 @@ odometry::OdometryResult make_test_odom(
 ) {
     odometry::TrajectoryNode node{
         .pose_id = utils::PoseId{frame_index},
-        .frame_index = frame_index,
+        .frame_index = utils::FrameIndex{frame_index},
         .timestamp = utils::duration(static_cast<double>(frame_index) * 0.04),
         .world_from_vehicle = pose,
-        .pose_covariance = cov,
+        .pose_covariance = geometry::WorldPoseCovariance3d{cov},
         .relative_motion = geometry::Pose2d::identity(),
-        .relative_covariance = 0.002 * Eigen::Matrix3d::Identity(),
+        .relative_covariance = geometry::LocalPoseCovariance3d{0.002 * Eigen::Matrix3d::Identity()},
         .pose_observable = true,
-        .estimator_state = odometry::EstimatorState::Tracking,
-        .scale_observability = odometry::ScaleObservability::Approximate,
         .inlier_count = 4
     };
     return odometry::OdometryResult{
-        .frame_index = frame_index,
+        .frame_index = utils::FrameIndex{frame_index},
         .timestamp = node.timestamp,
         .estimator_state = odometry::EstimatorState::Tracking,
         .scale_observability = odometry::ScaleObservability::Approximate,
         .pose_observable = true,
         .current_pose = pose,
-        .current_pose_covariance = cov,
+        .current_pose_covariance = geometry::WorldPoseCovariance3d{cov},
         .smoothed_speed = utils::speed(6.0),
         .smoothed_yaw_rate = utils::angularSpeed(0.0),
-        .latest_node = node,
-        .trajectory_min = pose.translation,
-        .trajectory_max = pose.translation
+        .latest_node = node
     };
 }
 
@@ -370,27 +366,26 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         const geometry::Pose2d rel = raw_traj.empty()
             ? geometry::Pose2d::identity()
             : geometry::Pose2d::between(raw_traj.back().world_from_vehicle, pose);
-        const Eigen::Matrix3d step_cov =
+        const Eigen::Matrix3d step_cov_mat =
             Eigen::Vector3d(trans_var, trans_var, yaw_var).asDiagonal();
-        const Eigen::Matrix3d pose_cov = raw_traj.empty()
-            ? step_cov
-            : (raw_traj.back().pose_covariance + step_cov);
+        const geometry::LocalPoseCovariance3d step_cov{step_cov_mat};
+        const geometry::WorldPoseCovariance3d pose_cov = raw_traj.empty()
+            ? geometry::WorldPoseCovariance3d{step_cov_mat}
+            : (raw_traj.back().pose_covariance + geometry::WorldPoseCovariance3d{step_cov_mat});
         odometry::TrajectoryNode node{
             .pose_id = utils::PoseId{frame_idx},
-            .frame_index = frame_idx,
+            .frame_index = utils::FrameIndex{frame_idx},
             .timestamp = utils::duration(static_cast<double>(frame_idx) * 0.04),
             .world_from_vehicle = pose,
             .pose_covariance = pose_cov,
             .relative_motion = rel,
             .relative_covariance = step_cov,
             .pose_observable = true,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 4
         };
         raw_traj.push_back(node);
         return odometry::OdometryResult{
-            .frame_index = frame_idx,
+            .frame_index = utils::FrameIndex{frame_idx},
             .timestamp = node.timestamp,
             .estimator_state = odometry::EstimatorState::Tracking,
             .scale_observability = odometry::ScaleObservability::Approximate,
@@ -696,7 +691,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
             rel_cov(0, 0) = trans_var;
             rel_cov(1, 1) = trans_var;
             rel_cov(2, 2) = yaw_var;
-            ores.latest_node->relative_covariance = rel_cov;
+            ores.latest_node->relative_covariance = geometry::LocalPoseCovariance3d{rel_cov};
         }
         raw_traj.push_back(*ores.latest_node);
         return ores;
@@ -1434,7 +1429,8 @@ void test_real_video_full_lap_loop_closure() {
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         const auto t0 = std::chrono::steady_clock::now();
-        const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
+        const odometry::OdometryResult raw_ores =
+            odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
         last_map_res = global_map.update(tr.tracks, pred_ores);
         if (last_map_res.loop_closure.is_verified()) {

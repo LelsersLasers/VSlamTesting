@@ -61,8 +61,10 @@ struct WorldViewportTransform {
         }
     };
 
-    expand_bounds(snapshot.odometry.trajectory_min);
-    expand_bounds(snapshot.odometry.trajectory_max);
+    expand_bounds(snapshot.odometry.current_pose.translation);
+    for (const UiTrajectoryNode& opt_node : snapshot.optimized_trajectory) {
+        expand_bounds(opt_node.world_from_vehicle.translation);
+    }
     for (const utils::Position2d& raw_pt : snapshot.raw_odometry_positions) {
         expand_bounds(raw_pt);
     }
@@ -1310,7 +1312,7 @@ void draw_global_map_panel(
                 draw_list,
                 tf.viewport,
                 slam_snapshot.odometry.current_pose,
-                slam_snapshot.odometry.current_pose_covariance,
+                slam_snapshot.odometry.current_pose_covariance.matrix,
                 ui_config.ellipse_sigma
             );
             draw_landmark_status_legend(

@@ -84,7 +84,7 @@ struct PositionSideEvidence {
 
         for (const odometry::TrajectoryNode& node : trajectory) {
             if (lm.created_frame > 0 &&
-                node.frame_index > lm.created_frame + config.pass1_entry_window_frames) {
+                node.frame_index.value > lm.created_frame + config.pass1_entry_window_frames) {
                 continue;
             }
             const utils::Position2d local_pt =

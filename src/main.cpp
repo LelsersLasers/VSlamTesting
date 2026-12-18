@@ -219,7 +219,7 @@ int main(int argc, char** argv) {
             // and jointly optimize vehicle poses + cone landmarks in the factor-graph SLAM backend.
             const auto slam_start = std::chrono::steady_clock::now();
             const odometry::OdometryResult raw_odom_res =
-                monocular_odometry.update(tracking_res.tracks, frame_dt);
+                monocular_odometry.update(tracking_res.tracks, current_frame_index, frame_dt);
             const odometry::OdometryResult predicted_odom_res =
                 slam_backend.predict_odometry(raw_odom_res);
             mapping::GlobalMapResult map_res =
@@ -270,7 +270,7 @@ int main(int argc, char** argv) {
 
             // Use MonocularOdometry's authoritative frame index so mid-run detector switches stay synchronized
             // with GlobalConeMap::last_observed_frame and SlamBackend::closure_frame_index.
-            const uint64_t pipeline_frame_index = predicted_odom_res.frame_index;
+            const uint64_t pipeline_frame_index = predicted_odom_res.frame_index.value;
             ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
                 pipeline_frame_index,
                 slam_ms,

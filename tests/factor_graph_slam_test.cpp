@@ -718,14 +718,14 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
 
     odometry::TrajectoryNode n0{
         .pose_id = utils::PoseId{1},
-        .frame_index = 1,
+        .frame_index = utils::FrameIndex{1},
         .world_from_vehicle = gt_p0,
         .pose_observable = true,
         .inlier_count = 0
     };
     odometry::TrajectoryNode n1{
         .pose_id = utils::PoseId{2},
-        .frame_index = 2,
+        .frame_index = utils::FrameIndex{2},
         .world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(2.25, -0.08),
             .yaw = utils::angle(0.11)
@@ -734,13 +734,13 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
             .translation = utils::pos2d(2.25, -0.08),
             .yaw = utils::angle(0.11)
         },
-        .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+        .relative_covariance = geometry::LocalPoseCovariance3d{0.01 * Eigen::Matrix3d::Identity()},
         .pose_observable = true,
         .inlier_count = 3
     };
     odometry::TrajectoryNode n2{
         .pose_id = utils::PoseId{3},
-        .frame_index = 3,
+        .frame_index = utils::FrameIndex{3},
         .world_from_vehicle = n1.world_from_vehicle.compose(geometry::Pose2d{
             .translation = utils::pos2d(1.8, 0.0),
             .yaw = utils::angle(0.04)
@@ -749,7 +749,7 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
             .translation = utils::pos2d(1.8, 0.0),
             .yaw = utils::angle(0.04)
         },
-        .relative_covariance = 0.04 * Eigen::Matrix3d::Identity(),
+        .relative_covariance = geometry::LocalPoseCovariance3d{0.04 * Eigen::Matrix3d::Identity()},
         .pose_observable = false,
         .inlier_count = 0
     };
@@ -864,7 +864,7 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
         utils::siValue(bridge_res.current_pose.translation) -
         utils::siValue(gt_p2.translation);
     EXPECT_TRUE(p2_err.norm() < 1.0e-4);
-    EXPECT_TRUE(bridge_res.current_pose_covariance.allFinite());
+    EXPECT_TRUE(bridge_res.current_pose_covariance.all_finite());
     EXPECT_TRUE(bridge_res.current_pose_covariance.trace() > cov_p1_clean.trace());
 }
 
@@ -975,9 +975,9 @@ void test_variable_dt_constant_velocity_motion_factor() {
 
     // Verify build_slam_problem inserts ConstantVelocityMotionFactor across non-uniform node timestamps.
     const std::vector<odometry::TrajectoryNode> uneven_traj = {
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{1}, .frame_index = 1, .timestamp = utils::duration(0.00), .world_from_vehicle = pose0},
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{2}, .frame_index = 2, .timestamp = utils::duration(0.04), .world_from_vehicle = pose1, .relative_motion = step1},
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{3}, .frame_index = 5, .timestamp = utils::duration(0.16), .world_from_vehicle = pose2, .relative_motion = step2}
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{1}, .frame_index = utils::FrameIndex{1}, .timestamp = utils::duration(0.00), .world_from_vehicle = pose0},
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{2}, .frame_index = utils::FrameIndex{2}, .timestamp = utils::duration(0.04), .world_from_vehicle = pose1, .relative_motion = step1},
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{3}, .frame_index = utils::FrameIndex{5}, .timestamp = utils::duration(0.16), .world_from_vehicle = pose2, .relative_motion = step2}
     };
     estimator::SlamBackendConfig cfg;
     cfg.planar_arc_lateral_sigma = utils::length(0.0);
@@ -993,9 +993,9 @@ void test_first_observation_high_variance_gate() {
     const geometry::Pose2d p1{.translation = utils::pos2d(2.0, 0.0), .yaw = utils::angle(0.0)};
     const geometry::Pose2d p2{.translation = utils::pos2d(4.0, 0.0), .yaw = utils::angle(0.0)};
     const std::vector<odometry::TrajectoryNode> traj = {
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{1}, .frame_index = 1, .timestamp = utils::duration(0.0), .world_from_vehicle = p0, .pose_observable = true},
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{2}, .frame_index = 2, .timestamp = utils::duration(0.1), .world_from_vehicle = p1, .relative_motion = p1, .pose_observable = true},
-        odometry::TrajectoryNode{.pose_id = utils::PoseId{3}, .frame_index = 3, .timestamp = utils::duration(0.2), .world_from_vehicle = p2, .relative_motion = p1, .pose_observable = true}
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{1}, .frame_index = utils::FrameIndex{1}, .timestamp = utils::duration(0.0), .world_from_vehicle = p0, .pose_observable = true},
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{2}, .frame_index = utils::FrameIndex{2}, .timestamp = utils::duration(0.1), .world_from_vehicle = p1, .relative_motion = p1, .pose_observable = true},
+        odometry::TrajectoryNode{.pose_id = utils::PoseId{3}, .frame_index = utils::FrameIndex{3}, .timestamp = utils::duration(0.2), .world_from_vehicle = p2, .relative_motion = p1, .pose_observable = true}
     };
 
     const utils::Position2d true_cone = utils::pos2d(10.0, 1.5);
@@ -1100,26 +1100,24 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
         step_cov(2, 2) = 1.0e-4;
         odometry::TrajectoryNode node{
             .pose_id = utils::PoseId{f},
-            .frame_index = f,
+            .frame_index = utils::FrameIndex{f},
             .timestamp = utils::duration(static_cast<double>(f) * 0.04),
             .world_from_vehicle = pose,
-            .pose_covariance = step_cov,
+            .pose_covariance = geometry::WorldPoseCovariance3d{step_cov},
             .relative_motion = rel,
-            .relative_covariance = step_cov,
+            .relative_covariance = geometry::LocalPoseCovariance3d{step_cov},
             .pose_observable = (f > 1),
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 3
         };
         raw_traj.push_back(node);
         return odometry::OdometryResult{
-            .frame_index = f,
+            .frame_index = utils::FrameIndex{f},
             .timestamp = node.timestamp,
             .estimator_state = odometry::EstimatorState::Tracking,
             .scale_observability = odometry::ScaleObservability::Approximate,
             .pose_observable = (f > 1),
             .current_pose = pose,
-            .current_pose_covariance = step_cov,
+            .current_pose_covariance = geometry::WorldPoseCovariance3d{step_cov},
             .latest_node = node
         };
     };
@@ -1231,31 +1229,30 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         const geometry::Pose2d rel = raw_traj.empty()
             ? geometry::Pose2d::identity()
             : geometry::Pose2d::between(raw_traj.back().world_from_vehicle, pose);
-        const Eigen::Matrix3d step_cov = Eigen::Vector3d(
+        const Eigen::Matrix3d step_cov_mat = Eigen::Vector3d(
             rel_trans_var_m2,
             rel_trans_var_m2,
             rel_yaw_var_rad2
         ).asDiagonal();
-        const Eigen::Matrix3d pose_cov = raw_traj.empty()
-            ? step_cov
-            : (raw_traj.back().pose_covariance + step_cov);
+        const geometry::LocalPoseCovariance3d step_cov{step_cov_mat};
+        const geometry::WorldPoseCovariance3d pose_cov = raw_traj.empty()
+            ? geometry::WorldPoseCovariance3d{step_cov_mat}
+            : (raw_traj.back().pose_covariance + geometry::WorldPoseCovariance3d{step_cov_mat});
         odometry::TrajectoryNode node{
             .pose_id = utils::PoseId{frame_idx},
-            .frame_index = frame_idx,
+            .frame_index = utils::FrameIndex{frame_idx},
             .timestamp = utils::duration(static_cast<double>(frame_idx) * 0.04),
             .world_from_vehicle = pose,
             .pose_covariance = pose_cov,
             .relative_motion = rel,
             .relative_covariance = step_cov,
             .pose_observable = true,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 3
         };
         raw_traj.push_back(node);
 
         return odometry::OdometryResult{
-            .frame_index = frame_idx,
+            .frame_index = utils::FrameIndex{frame_idx},
             .timestamp = node.timestamp,
             .estimator_state = odometry::EstimatorState::Tracking,
             .scale_observability = odometry::ScaleObservability::Approximate,
@@ -1407,7 +1404,7 @@ void test_video_sequence_factor_graph_slam() {
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
         const auto tr =
             batch_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
-        const auto ores = batch_odom.update(tr.tracks, dt);
+        const auto ores = batch_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         (void)batch_map.update(tr.tracks, ores);
     }
 
@@ -1469,7 +1466,8 @@ void test_video_sequence_factor_graph_slam() {
         const auto tr =
             online_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
-        const odometry::OdometryResult raw_ores = online_odom.update(tr.tracks, dt);
+        const odometry::OdometryResult raw_ores =
+            online_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = online_backend.predict_odometry(raw_ores);
         const mapping::GlobalMapResult mres = online_map.update(tr.tracks, pred_ores);
 
@@ -1487,7 +1485,7 @@ void test_video_sequence_factor_graph_slam() {
 
     EXPECT_TRUE(last_slam_res.optimized_trajectory.size() == 80);
     EXPECT_TRUE(last_slam_res.optimized_landmarks.size() >= 12);
-    EXPECT_TRUE(last_slam_res.current_pose_covariance.allFinite());
+    EXPECT_TRUE(last_slam_res.current_pose_covariance.all_finite());
     EXPECT_TRUE(last_slam_res.current_pose_covariance.trace() > 0.0);
 
     // Verify online cornering SLAM tracks the ~100 deg hairpin turn closely without yaw under-rotation or scale blowup.
@@ -1539,7 +1537,8 @@ void test_video_sequence_factor_graph_slam() {
         const auto tr =
             ext_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
-        const odometry::OdometryResult raw_ores = ext_odom.update(tr.tracks, dt);
+        const odometry::OdometryResult raw_ores =
+            ext_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = ext_backend.predict_odometry(raw_ores);
         const mapping::GlobalMapResult mres = ext_map.update(tr.tracks, pred_ores);
 
@@ -1618,15 +1617,13 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
             Eigen::Vector3d(0.01, 0.01, 4.0e-4).asDiagonal();
         raw_traj.push_back(odometry::TrajectoryNode{
             .pose_id = utils::PoseId{frame_idx},
-            .frame_index = frame_idx,
+            .frame_index = utils::FrameIndex{frame_idx},
             .timestamp = utils::duration(static_cast<double>(frame_idx) * 0.04),
             .world_from_vehicle = world_pose,
-            .pose_covariance = step_cov,
+            .pose_covariance = geometry::WorldPoseCovariance3d{step_cov},
             .relative_motion = raw_traj.empty() ? geometry::Pose2d::identity() : rel_step,
-            .relative_covariance = step_cov,
+            .relative_covariance = geometry::LocalPoseCovariance3d{step_cov},
             .pose_observable = true,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 4
         });
     };
@@ -1683,22 +1680,20 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
         std::vector<odometry::TrajectoryNode> grid_traj = raw_traj;
         grid_traj.push_back(odometry::TrajectoryNode{
             .pose_id = utils::PoseId{95},
-            .frame_index = 95,
+            .frame_index = utils::FrameIndex{95},
             .timestamp = utils::duration(95.0 * 0.04),
             .world_from_vehicle = grid_traj.back().world_from_vehicle,
-            .pose_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .pose_covariance = geometry::WorldPoseCovariance3d{0.01 * Eigen::Matrix3d::Identity()},
             .relative_motion = geometry::Pose2d::identity(),
-            .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .relative_covariance = geometry::LocalPoseCovariance3d{0.01 * Eigen::Matrix3d::Identity()},
             .pose_observable = true,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 4
         });
         loop_closure::LoopClosureResult grid_lc{};
         grid_lc.status = loop_closure::LoopClosureStatus::Verified;
         grid_lc.closure_triggered_this_frame = true;
         grid_lc.earliest_matched_frame = 1;
-        grid_lc.aligned_odometry.frame_index = 95;
+        grid_lc.aligned_odometry.frame_index = utils::FrameIndex{95};
         grid_lc.aligned_odometry.current_pose = grid_traj.back().world_from_vehicle;
         grid_lc.diagnostics.lap_completed = false;
         grid_lc.diagnostics.active_inter_pass_matches = 4;
@@ -1706,15 +1701,13 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
 
         grid_traj.push_back(odometry::TrajectoryNode{
             .pose_id = utils::PoseId{96},
-            .frame_index = 96,
+            .frame_index = utils::FrameIndex{96},
             .timestamp = utils::duration(96.0 * 0.04),
             .world_from_vehicle = grid_traj.back().world_from_vehicle,
-            .pose_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .pose_covariance = geometry::WorldPoseCovariance3d{0.01 * Eigen::Matrix3d::Identity()},
             .relative_motion = geometry::Pose2d::identity(),
-            .relative_covariance = 0.01 * Eigen::Matrix3d::Identity(),
+            .relative_covariance = geometry::LocalPoseCovariance3d{0.01 * Eigen::Matrix3d::Identity()},
             .pose_observable = true,
-            .estimator_state = odometry::EstimatorState::Tracking,
-            .scale_observability = odometry::ScaleObservability::Approximate,
             .inlier_count = 4
         });
         const estimator::SlamBackendResult after_grid = grid_backend.update(grid_traj, landmarks);
@@ -1734,7 +1727,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     lap1_lc.status = loop_closure::LoopClosureStatus::Verified;
     lap1_lc.closure_triggered_this_frame = true;
     lap1_lc.earliest_matched_frame = 1;
-    lap1_lc.aligned_odometry.frame_index = 100;
+    lap1_lc.aligned_odometry.frame_index = utils::FrameIndex{100};
     lap1_lc.aligned_odometry.current_pose = gt_100;
     lap1_lc.diagnostics.lap_completed = true;
     lap1_lc.diagnostics.completed_lap_count = 1;
@@ -1754,7 +1747,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     add_obs(1, 101, gt_101);
     loop_closure::LoopClosureResult track_lc{};
     track_lc.status = loop_closure::LoopClosureStatus::TrackingClosedLoop;
-    track_lc.aligned_odometry.frame_index = 101;
+    track_lc.aligned_odometry.frame_index = utils::FrameIndex{101};
     track_lc.aligned_odometry.current_pose = gt_101;
     track_lc.diagnostics.lap_completed = true;
     track_lc.diagnostics.completed_lap_count = 1;
@@ -1804,7 +1797,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     reloc_lc.status = loop_closure::LoopClosureStatus::Verified;
     reloc_lc.closure_triggered_this_frame = true;
     reloc_lc.earliest_matched_frame = 1;
-    reloc_lc.aligned_odometry.frame_index = 112;
+    reloc_lc.aligned_odometry.frame_index = utils::FrameIndex{112};
     reloc_lc.aligned_odometry.current_pose = gt_112;
     reloc_lc.diagnostics.lap_completed = true;
     reloc_lc.diagnostics.completed_lap_count = 1;
@@ -1846,7 +1839,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
         geometry::Pose2d{.translation = utils::pos2d(1.0, 0.0), .yaw = utils::angle(0.0)}
     );
     loop_closure::LoopClosureResult next_lc = track_lc;
-    next_lc.aligned_odometry.frame_index = 113;
+    next_lc.aligned_odometry.frame_index = utils::FrameIndex{113};
     next_lc.aligned_odometry.current_pose =
         geometry::Pose2d{.translation = utils::pos2d(13.0, 0.0), .yaw = utils::angle(0.0)};
     const estimator::SlamBackendResult next_res = backend.update(raw_traj, landmarks, next_lc);
@@ -1862,14 +1855,14 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
 void test_slam_snapshot_retroactive_publication() {
     odometry::TrajectoryNode raw_n0{
         .pose_id = utils::PoseId{1},
-        .frame_index = 1,
+        .frame_index = utils::FrameIndex{1},
         .world_from_vehicle = geometry::Pose2d::identity(),
         .smoothed_speed = utils::speed(4.0),
         .pose_observable = true
     };
     odometry::TrajectoryNode raw_n1{
         .pose_id = utils::PoseId{2},
-        .frame_index = 2,
+        .frame_index = utils::FrameIndex{2},
         .world_from_vehicle = geometry::Pose2d{
             .translation = utils::pos2d(2.6, -0.5),
             .yaw = utils::angle(-0.12)
@@ -1885,7 +1878,7 @@ void test_slam_snapshot_retroactive_publication() {
         .translation = utils::pos2d(2.0, 0.1),
         .yaw = utils::angle(0.05)
     };
-    opt_n1.pose_covariance = 0.02 * Eigen::Matrix3d::Identity();
+    opt_n1.pose_covariance = geometry::WorldPoseCovariance3d{0.02 * Eigen::Matrix3d::Identity()};
     opt_n1.smoothed_speed = utils::speed(4.2);
 
     mapping::GlobalLandmark raw_lm;
@@ -1906,8 +1899,6 @@ void test_slam_snapshot_retroactive_publication() {
     slam_res.optimized_trajectory = {opt_n0, opt_n1};
     slam_res.current_pose = opt_n1.world_from_vehicle;
     slam_res.current_pose_covariance = opt_n1.pose_covariance;
-    slam_res.trajectory_min = utils::pos2d(0.0, 0.0);
-    slam_res.trajectory_max = utils::pos2d(2.0, 0.1);
     slam_res.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
         .id = utils::LandmarkId{7},
         .position = utils::pos2d(7.1, 2.3),
@@ -1926,7 +1917,7 @@ void test_slam_snapshot_retroactive_publication() {
     };
 
     odometry::OdometryResult odom_res;
-    odom_res.frame_index = 2;
+    odom_res.frame_index = utils::FrameIndex{2};
     odom_res.current_pose = raw_n1.world_from_vehicle;
     odom_res.smoothed_speed = raw_n1.smoothed_speed;
     odom_res.latest_node = raw_n1;

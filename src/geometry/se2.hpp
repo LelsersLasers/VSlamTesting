@@ -37,6 +37,33 @@ struct PoseCovariance3d {
     [[nodiscard]] bool all_finite() const noexcept {
         return this->matrix.allFinite();
     }
+
+    [[nodiscard]] bool is_zero(double prec = 1.0e-12) const noexcept {
+        return this->matrix.isZero(prec);
+    }
+
+    [[nodiscard]] double trace() const noexcept {
+        return this->matrix.trace();
+    }
+
+    [[nodiscard]] double operator()(Eigen::Index row, Eigen::Index col) const noexcept {
+        return this->matrix(row, col);
+    }
+
+    [[nodiscard]] PoseCovariance3d operator+(const PoseCovariance3d& rhs) const noexcept {
+        return PoseCovariance3d{this->matrix + rhs.matrix};
+    }
+
+    [[nodiscard]] PoseCovariance3d operator*(double scalar) const noexcept {
+        return PoseCovariance3d{scalar * this->matrix};
+    }
+
+    [[nodiscard]] friend PoseCovariance3d operator*(
+        double scalar,
+        const PoseCovariance3d& cov
+    ) noexcept {
+        return PoseCovariance3d{scalar * cov.matrix};
+    }
 };
 
 using LocalPoseCovariance3d = PoseCovariance3d<struct LocalVehicleFrameTag>;

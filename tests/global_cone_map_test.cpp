@@ -113,39 +113,34 @@ odometry::OdometryResult make_odom_result(
     reg.status = (frame_index == 1)
         ? odometry::RegistrationStatus::InsufficientCorrespondences
         : odometry::RegistrationStatus::Success;
-    reg.covariance = step_cov;
+    reg.covariance = geometry::LocalPoseCovariance3d{step_cov};
     reg.inlier_count = 4;
 
     odometry::TrajectoryNode node{
         .pose_id = utils::PoseId{frame_index},
-        .frame_index = frame_index,
+        .frame_index = utils::FrameIndex{frame_index},
         .timestamp = utils::duration(static_cast<double>(frame_index) / 24.0),
         .world_from_vehicle = world_from_vehicle,
-        .pose_covariance = step_cov,
+        .pose_covariance = geometry::WorldPoseCovariance3d{step_cov},
         .relative_motion = geometry::Pose2d::identity(),
-        .relative_covariance = step_cov,
+        .relative_covariance = geometry::LocalPoseCovariance3d{step_cov},
         .pose_observable = (frame_index > 1 && state == odometry::EstimatorState::Tracking),
-        .estimator_state = state,
-        .scale_observability = odometry::ScaleObservability::Approximate,
         .inlier_count = 4
     };
 
     return odometry::OdometryResult{
-        .frame_index = frame_index,
+        .frame_index = utils::FrameIndex{frame_index},
         .timestamp = node.timestamp,
         .estimator_state = state,
         .scale_observability = odometry::ScaleObservability::Approximate,
         .pose_observable = node.pose_observable,
         .frames_since_valid_pose = 0,
-        .data_age = utils::duration(0.0),
         .current_pose = world_from_vehicle,
-        .current_pose_covariance = step_cov,
+        .current_pose_covariance = geometry::WorldPoseCovariance3d{step_cov},
         .latest_registration = reg,
         .smoothed_speed = utils::speed(5.0),
         .smoothed_yaw_rate = utils::angularSpeed(0.0),
-        .latest_node = node,
-        .trajectory_min = world_from_vehicle.translation,
-        .trajectory_max = world_from_vehicle.translation
+        .latest_node = node
     };
 }
 
@@ -986,7 +981,11 @@ void test_video_sequence_global_map_stability() {
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
-        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(
+            tr.tracks,
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+            dt
+        );
         last_map_res = global_map.update(tr.tracks, ores);
 
         total_matched_associations += last_map_res.diagnostics.matched_count;
@@ -1066,7 +1065,11 @@ void test_video_sequence_global_map_stability() {
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
-        const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
+        const odometry::OdometryResult ores = odometry_estimator.update(
+            tr.tracks,
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+            dt
+        );
         last_corner_res = global_map.update(tr.tracks, ores);
 
         corner_matched_associations += last_corner_res.diagnostics.matched_count;

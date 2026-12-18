@@ -57,9 +57,7 @@ struct SlamBackendResult {
     std::vector<odometry::TrajectoryNode> optimized_trajectory{};
     std::vector<mapping::OptimizedLandmarkEstimate> optimized_landmarks{};
     geometry::Pose2d current_pose{geometry::Pose2d::identity()};
-    Eigen::Matrix3d current_pose_covariance{Eigen::Matrix3d::Zero()};
-    utils::Position2d trajectory_min{utils::pos2d(0.0, 0.0)};
-    utils::Position2d trajectory_max{utils::pos2d(0.0, 0.0)};
+    geometry::WorldPoseCovariance3d current_pose_covariance{geometry::WorldPoseCovariance3d::zero()};
     SlamOptimizationDiagnostics diagnostics{};
     LoopClosureCorrectionSnapshot closure_correction{};
 };

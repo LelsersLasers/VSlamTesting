@@ -70,7 +70,7 @@ struct LandmarkAssociationMatrices {
 // Extracts a bounded world-frame $3 \times 3$ local pose covariance for cone-to-map association.
 // Uses bounded per-step relative covariance rotated into the world frame so shared global pose-landmark
 // drift relative to $T_0$ is not double-counted in the local innovation covariance.
-[[nodiscard]] Eigen::Matrix3d extract_bounded_world_pose_covariance(
+[[nodiscard]] geometry::WorldPoseCovariance3d extract_bounded_world_pose_covariance(
     const odometry::OdometryResult& odometry,
     const GlobalMapConfig& config
 ) noexcept {
@@ -80,7 +80,9 @@ struct LandmarkAssociationMatrices {
             odometry.current_pose.compose(odometry.latest_node->relative_motion.inverse());
         return geometry::rotate_pose_covariance_to_world(
             prev_pose,
-            bound_pose_covariance(odometry.latest_node->relative_covariance, config)
+            geometry::LocalPoseCovariance3d{
+                bound_pose_covariance(odometry.latest_node->relative_covariance.matrix, config)
+            }
         );
     }
     if (odometry.latest_registration.is_accepted()) {
@@ -88,10 +90,14 @@ struct LandmarkAssociationMatrices {
             odometry.current_pose.compose(odometry.latest_registration.relative_pose.inverse());
         return geometry::rotate_pose_covariance_to_world(
             prev_pose,
-            bound_pose_covariance(odometry.latest_registration.covariance, config)
+            geometry::LocalPoseCovariance3d{
+                bound_pose_covariance(odometry.latest_registration.covariance.matrix, config)
+            }
         );
     }
-    return bound_pose_covariance(odometry.current_pose_covariance, config);
+    return geometry::WorldPoseCovariance3d{
+        bound_pose_covariance(odometry.current_pose_covariance.matrix, config)
+    };
 }
 
 // Computes additive cost penalty for color compatibility between a landmark and observation,
@@ -1097,7 +1103,7 @@ void deduplicate_converged_landmarks(
     utils::PoseId current_pose_id,
     const GlobalMapConfig& config
 ) {
-    const Eigen::Matrix3d world_pose_cov =
+    const geometry::WorldPoseCovariance3d world_pose_cov =
         extract_bounded_world_pose_covariance(odometry, config);
 
     std::vector<ProjectedFrameObservation> frame_obs;
@@ -1121,9 +1127,9 @@ void deduplicate_converged_landmarks(
                 local_obs,
                 track.id,
                 current_pose_id,
-                odometry.frame_index,
+                odometry.frame_index.value,
                 odometry.current_pose,
-                world_pose_cov,
+                world_pose_cov.matrix,
                 config.cone_base_sigma_floor
             )
         });
@@ -1607,7 +1613,7 @@ GlobalMapResult GlobalConeMap::update(
     const std::vector<tracking::ConeTrack>& tracks,
     const odometry::OdometryResult& odometry
 ) {
-    const uint64_t current_frame = odometry.frame_index;
+    const uint64_t current_frame = odometry.frame_index.value;
     GlobalMapDiagnostics diag;
     diag.frame_index = current_frame;
 

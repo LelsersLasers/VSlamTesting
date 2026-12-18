@@ -234,7 +234,7 @@ void draw_all_uncertainty_ellipses(
         draw_list,
         viewport,
         slam_snapshot.odometry.current_pose.translation,
-        slam_snapshot.odometry.current_pose_covariance.topLeftCorner<2, 2>(),
+        slam_snapshot.odometry.current_pose_covariance.matrix.topLeftCorner<2, 2>(),
         ui_config.ellipse_sigma,
         IM_COL32(30, 225, 95, 38),
         IM_COL32(95, 255, 145, 195),

@@ -50,7 +50,8 @@ struct AugmentedPlanningLandmarks {
         : (trajectory.empty()
             ? geometry::Pose2d::identity()
             : trajectory.back().world_from_vehicle);
-    const uint64_t current_frame = trajectory.empty() ? 0 : trajectory.back().frame_index;
+    const uint64_t current_frame =
+        trajectory.empty() ? 0 : trajectory.back().frame_index.value;
 
     out.synthetic_id_threshold = max_global_id + 1'000'000ULL;
     out.landmarks.reserve(global_landmarks.size() + local_tracks.size());

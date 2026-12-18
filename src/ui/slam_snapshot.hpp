@@ -88,7 +88,7 @@ struct SlamSnapshot {
     for (const odometry::TrajectoryNode& node : nodes) {
         out.push_back(UiTrajectoryNode{
             .pose_id = node.pose_id,
-            .frame_index = node.frame_index,
+            .frame_index = node.frame_index.value,
             .world_from_vehicle = node.world_from_vehicle,
             .smoothed_speed = node.smoothed_speed,
             .pose_observable = node.pose_observable
@@ -116,8 +116,6 @@ struct SlamSnapshot {
             slam_res.optimized_trajectory.back();
         published_odom.current_pose = slam_res.current_pose;
         published_odom.current_pose_covariance = slam_res.current_pose_covariance;
-        published_odom.trajectory_min = slam_res.trajectory_min;
-        published_odom.trajectory_max = slam_res.trajectory_max;
         if (published_odom.smoothed_speed.has_value()) {
             published_odom.smoothed_speed = latest_opt_node.smoothed_speed;
         }
@@ -157,7 +155,7 @@ struct SlamSnapshot {
     );
 
     const geometry::Pose2d& w_from_v = published_odom.current_pose;
-    const Eigen::Matrix3d world_step_pose_cov =
+    const geometry::WorldPoseCovariance3d world_step_pose_cov =
         published_odom.latest_node.has_value()
             ? geometry::rotate_pose_covariance_to_world(
                   w_from_v,
@@ -168,7 +166,7 @@ struct SlamSnapshot {
                          w_from_v,
                          published_odom.latest_registration.covariance
                      )
-                   : Eigen::Matrix3d::Zero());
+                   : geometry::WorldPoseCovariance3d::zero());
 
     std::vector<WorldProjectedCone> world_cones;
     world_cones.reserve(tracks.size());
