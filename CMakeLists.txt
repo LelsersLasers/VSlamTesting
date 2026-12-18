@@ -133,21 +133,32 @@ target_link_libraries(vslam_slam PUBLIC
     vslam_geometry
 )
 
-# 8. Persistent global cone mapping, Bayesian landmark existence, and loop closure
-# (split into separate vslam_mapping and vslam_loop_closure libraries in Phase 3).
-add_library(vslam_mapping_lc STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
+# 8. Persistent global cone mapping & Bayesian landmark existence (strictly independent of loop_closure).
+add_library(vslam_mapping STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/global_cone_map.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_association.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_existence.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_fusion.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/mapping/landmark_types.cpp"
 )
-target_include_directories(vslam_mapping_lc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(vslam_mapping_lc PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(vslam_mapping_lc PUBLIC
+target_include_directories(vslam_mapping PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_mapping PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_mapping PUBLIC
     vslam_odometry
     vslam_perception
 )
 
-# 9. Estimator backend bridging map/trajectory/loop-closure into the factor-graph SLAM solver.
+# 9. Constellation loop closure, multi-pass track-lock alignment, global relocalization, and lap tracking.
+add_library(vslam_loop_closure STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
+)
+target_include_directories(vslam_loop_closure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_loop_closure PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_loop_closure PUBLIC
+    vslam_mapping
+)
+
+# 10. Estimator backend bridging map/trajectory/loop-closure into the factor-graph SLAM solver.
 add_library(vslam_estimator STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
@@ -155,11 +166,11 @@ add_library(vslam_estimator STATIC
 target_include_directories(vslam_estimator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_estimator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_estimator PUBLIC
-    vslam_mapping_lc
+    vslam_loop_closure
     vslam_slam
 )
 
-# 10. Track reconstruction, Delaunay triangulation, and spline path planning.
+# 11. Track reconstruction, Delaunay triangulation, and spline path planning.
 add_library(vslam_planning STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_classifier.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor.cpp"
@@ -171,7 +182,7 @@ add_library(vslam_planning STATIC
 target_include_directories(vslam_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_planning PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_planning PUBLIC
-    vslam_mapping_lc
+    vslam_loop_closure
 )
 
 # 11. Unified top-level YAML system configuration loader.

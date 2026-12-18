@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
     tracking::ConeTracker cone_tracker(camera_cal, sys_cfg.cone_tracker);
     odometry::MonocularOdometry monocular_odometry(camera_cal, sys_cfg.odometry);
     mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map, roi_mask);
+    loop_closure::LoopCloser loop_closer(sys_cfg.loop_closure);
     estimator::SlamBackend slam_backend(sys_cfg.slam_backend);
     planning::TrackReconstructor track_reconstructor(sys_cfg.track_reconstructor);
 
@@ -152,6 +153,7 @@ int main(int argc, char** argv) {
         cone_tracker.reset();
         monocular_odometry.reset();
         global_cone_map.reset();
+        loop_closer.reset();
         slam_backend.reset();
         track_reconstructor.reset();
     };
@@ -222,19 +224,23 @@ int main(int argc, char** argv) {
                 monocular_odometry.update(tracking_res.tracks, current_frame_index, frame_dt);
             const odometry::OdometryResult predicted_odom_res =
                 slam_backend.predict_odometry(raw_odom_res);
-            mapping::GlobalMapResult map_res =
-                global_cone_map.update(tracking_res.tracks, predicted_odom_res);
+            const loop_closure::MapLoopClosureStepResult map_lc_res =
+                loop_closure::step_map_with_loop_closure(
+                    global_cone_map,
+                    loop_closer,
+                    tracking_res.tracks,
+                    predicted_odom_res
+                );
             estimator::SlamBackendResult slam_res = slam_backend.update(
                 monocular_odometry.trajectory(),
-                map_res.landmarks,
-                map_res.loop_closure
+                global_cone_map.landmarks(),
+                map_lc_res.loop_closure
             );
             if (slam_res.diagnostics.optimized_this_frame) {
                 global_cone_map.sync_optimized_landmarks(
                     slam_res.optimized_landmarks,
                     slam_res.optimized_trajectory
                 );
-                map_res.landmarks = global_cone_map.landmarks();
             }
             // Clear cached optimized_landmarks after sync (and on non-optimized frames) so build_slam_snapshot
             // always displays GlobalConeMap's latest synced/fused positions rather than stale cached estimates.
@@ -246,20 +252,20 @@ int main(int argc, char** argv) {
                 ? active_trajectory.back().world_from_vehicle
                 : predicted_odom_res.current_pose;
             const bool open_track_with_local_tracks =
-                !map_res.loop_closure.diagnostics.lap_completed &&
+                !map_lc_res.loop_closure.diagnostics.lap_completed &&
                 !tracking_res.tracks.empty();
             const bool should_reconstruct_track =
                 slam_res.diagnostics.optimized_this_frame ||
-                map_res.diagnostics.newly_confirmed_count > 0 ||
-                map_res.diagnostics.new_landmarks_count > 0 ||
-                map_res.diagnostics.matched_count > 0 ||
+                map_lc_res.map.diagnostics.newly_confirmed_count > 0 ||
+                map_lc_res.map.diagnostics.new_landmarks_count > 0 ||
+                map_lc_res.map.diagnostics.matched_count > 0 ||
                 open_track_with_local_tracks ||
                 track_reconstructor.latest_result().boundary_cones.empty();
             planning::TrackReconstructionResult track_recon_res = should_reconstruct_track
                 ? track_reconstructor.reconstruct(
-                      map_res.landmarks,
+                      global_cone_map.landmarks(),
                       active_trajectory,
-                      map_res.loop_closure,
+                      map_lc_res.loop_closure,
                       tracking_res.tracks,
                       current_track_pose
                   )
@@ -276,7 +282,9 @@ int main(int argc, char** argv) {
                 slam_ms,
                 predicted_odom_res,
                 tracking_res.tracks,
-                map_res,
+                global_cone_map.landmarks(),
+                map_lc_res.map,
+                map_lc_res.loop_closure,
                 slam_res,
                 monocular_odometry.trajectory(),
                 std::move(track_recon_res),

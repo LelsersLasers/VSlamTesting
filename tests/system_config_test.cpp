@@ -125,8 +125,8 @@ void test_top_level_yaml_strict_and_matches_defaults() {
     // Global map, loop closure, SLAM backend
     expect_true(
         loaded.global_map.reobservation_min_frame_gap == def.global_map.reobservation_min_frame_gap &&
-            loaded.global_map.loop_closure.reobservation_min_frame_gap ==
-                def.global_map.loop_closure.reobservation_min_frame_gap &&
+            loaded.loop_closure.reobservation_min_frame_gap ==
+                def.loop_closure.reobservation_min_frame_gap &&
             loaded.slam_backend.reobservation_min_frame_gap ==
                 def.slam_backend.reobservation_min_frame_gap,
         "shared reobservation_min_frame_gap parity"
@@ -167,33 +167,33 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "global_map.existence.max_approach_yaw_difference"
     );
     expect_near(
-        loaded.global_map.loop_closure.open_loop_trans_drift_per_m,
-        def.global_map.loop_closure.open_loop_trans_drift_per_m,
+        loaded.loop_closure.open_loop_trans_drift_per_m,
+        def.loop_closure.open_loop_trans_drift_per_m,
         1e-12,
         "loop_closure.open_loop_trans_drift_per_m"
     );
     expect_true(
-        loaded.global_map.loop_closure.min_competing_candidate_inliers ==
-            def.global_map.loop_closure.min_competing_candidate_inliers &&
-            loaded.global_map.loop_closure.min_track_lock_full_bearing_cones ==
-                def.global_map.loop_closure.min_track_lock_full_bearing_cones,
+        loaded.loop_closure.min_competing_candidate_inliers ==
+            def.loop_closure.min_competing_candidate_inliers &&
+            loaded.loop_closure.min_track_lock_full_bearing_cones ==
+                def.loop_closure.min_track_lock_full_bearing_cones,
         "loop_closure competing/bearing cone counts"
     );
     expect_near(
-        loaded.global_map.loop_closure.min_track_lock_lon_spread_ratio,
-        def.global_map.loop_closure.min_track_lock_lon_spread_ratio,
+        loaded.loop_closure.min_track_lock_lon_spread_ratio,
+        def.loop_closure.min_track_lock_lon_spread_ratio,
         1e-12,
         "loop_closure.min_track_lock_lon_spread_ratio"
     );
     expect_near(
-        loaded.global_map.loop_closure.closed_loop_base_trans_inlier_scale,
-        def.global_map.loop_closure.closed_loop_base_trans_inlier_scale,
+        loaded.loop_closure.closed_loop_base_trans_inlier_scale,
+        def.loop_closure.closed_loop_base_trans_inlier_scale,
         1e-12,
         "loop_closure.closed_loop_base_trans_inlier_scale"
     );
     expect_near(
-        loaded.global_map.loop_closure.track_lock_anchor_consistency_inlier_scale,
-        def.global_map.loop_closure.track_lock_anchor_consistency_inlier_scale,
+        loaded.loop_closure.track_lock_anchor_consistency_inlier_scale,
+        def.loop_closure.track_lock_anchor_consistency_inlier_scale,
         1e-12,
         "loop_closure.track_lock_anchor_consistency_inlier_scale"
     );
@@ -269,11 +269,11 @@ slam_backend:
     expect_near(utils::siValue(cfg.ui.cone_geometry.small_base_radius), 0.130, 1e-12, "cone radius -> ui");
 
     expect_true(cfg.global_map.reobservation_min_frame_gap == 120, "reobs gap -> global_map");
-    expect_true(cfg.global_map.loop_closure.reobservation_min_frame_gap == 120, "reobs gap -> loop_closure");
+    expect_true(cfg.loop_closure.reobservation_min_frame_gap == 120, "reobs gap -> loop_closure");
     expect_true(cfg.slam_backend.reobservation_min_frame_gap == 120, "reobs gap -> slam_backend");
 
     expect_near(cfg.cone_tracker.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> cone_tracker");
-    expect_near(cfg.global_map.unknown_color_penalty, 0.42, 1e-12, "color penalty -> global_map");
+    expect_near(cfg.global_map.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> global_map");
 
     expect_near(utils::siValue(cfg.odometry.registration.noise_model.longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> registration");
     expect_near(utils::siValue(cfg.slam_backend.cone_longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> slam_backend");

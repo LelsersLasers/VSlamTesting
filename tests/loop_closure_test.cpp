@@ -340,6 +340,7 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
 void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
     const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
+    loop_closure::LoopCloser loop_closer;
 
     estimator::SlamBackendConfig backend_cfg;
     backend_cfg.optimize_every_n_frames = 3;
@@ -418,11 +419,12 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
             ));
         }
 
-        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tracks, pred_odom);
         const estimator::SlamBackendResult sres =
-            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+            backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
     }
     EXPECT_TRUE(global_map.landmarks().size() == 6);
@@ -448,17 +450,18 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         };
         const odometry::OdometryResult raw_odom = push_odom(f, drifted_pose, 0.025, 4.0e-4);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update({}, pred_odom);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, {}, pred_odom);
         const estimator::SlamBackendResult sres =
-            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+            backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
     }
 
     // Frames 110..112: Vehicle returns to start straight (x = 0.0 .. 1.4, y = 0.0, yaw = 0.0)
     // and reobserves the 6 start-zone landmarks under new TrackIds.
-    mapping::GlobalMapResult final_map_res{};
+    loop_closure::MapLoopClosureStepResult final_map_res{};
     estimator::SlamBackendResult final_slam_res{};
     geometry::Pose2d final_gt_pose{};
 
@@ -488,27 +491,35 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
             ));
         }
 
-        final_map_res = global_map.update(return_tracks, pred_odom);
+        final_map_res = loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            return_tracks,
+            pred_odom
+        );
         final_slam_res = backend.update(
             raw_traj,
-            final_map_res.landmarks,
+            global_map.landmarks(),
             final_map_res.loop_closure
         );
         if (final_slam_res.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(final_slam_res.optimized_landmarks);
+            global_map.sync_optimized_landmarks(
+                final_slam_res.optimized_landmarks,
+                final_slam_res.optimized_trajectory
+            );
         }
     }
 
     // Verify LoopCloser verified the closure, created zero duplicate landmarks, and detected lap completion.
     EXPECT_TRUE(final_map_res.loop_closure.is_verified());
-    EXPECT_TRUE(final_map_res.landmarks.size() == 6);
-    EXPECT_TRUE(final_map_res.diagnostics.new_landmarks_count == 0);
+    EXPECT_TRUE(global_map.landmarks().size() == 6);
+    EXPECT_TRUE(final_map_res.map.diagnostics.new_landmarks_count == 0);
     EXPECT_TRUE(final_map_res.loop_closure.diagnostics.lap_completed);
     EXPECT_TRUE(final_map_res.loop_closure.diagnostics.completed_lap_count == 1);
     EXPECT_TRUE(final_map_res.loop_closure.diagnostics.start_zone_matches == 6);
 
     // Verify no duplicate observations per (pose_id, landmark_id) exist in the factor graph.
-    for (const mapping::GlobalLandmark& lm : final_map_res.landmarks) {
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
         std::unordered_set<utils::PoseId> unique_poses;
         for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
             EXPECT_TRUE(unique_poses.insert(rec.pose_id).second);
@@ -558,7 +569,9 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         2.5,
         backend.predict_odometry(make_test_odom(112, final_slam_res.current_pose)),
         {},
-        final_map_res,
+        global_map.landmarks(),
+        final_map_res.map,
+        final_map_res.loop_closure,
         final_slam_res,
         raw_traj
     );
@@ -673,6 +686,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
 
     const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
+    loop_closure::LoopCloser loop_closer;
     const estimator::SlamBackendConfig backend_cfg{};
     estimator::SlamBackend backend(backend_cfg);
 
@@ -715,9 +729,10 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
                 0.015
             ));
         }
-        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tracks, pred_odom);
         const estimator::SlamBackendResult sres =
-            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+            backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
@@ -735,9 +750,10 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         };
         const odometry::OdometryResult raw_odom = push_odom(f, drifted_pose, 0.025, 4.0e-4);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update({}, pred_odom);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, {}, pred_odom);
         const estimator::SlamBackendResult sres =
-            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+            backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
@@ -766,8 +782,9 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
                 0.015
             ));
         }
-        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
-        lap1_slam_res = backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tracks, pred_odom);
+        lap1_slam_res = backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (lap1_slam_res.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(
                 lap1_slam_res.optimized_landmarks,
@@ -805,9 +822,10 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         };
         const odometry::OdometryResult raw_odom = push_odom(f, lap2_raw, 0.025, 4.0e-4);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update({}, pred_odom);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, {}, pred_odom);
         const estimator::SlamBackendResult sres =
-            backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+            backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
             EXPECT_TRUE(sres.diagnostics.pose_variables <= sliding_window_cap);
             global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
@@ -838,8 +856,9 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
                 0.015
             ));
         }
-        const mapping::GlobalMapResult mres = global_map.update(tracks, pred_odom);
-        lap2_reloc_res = backend.update(raw_traj, mres.landmarks, mres.loop_closure);
+        const loop_closure::MapLoopClosureStepResult mres =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tracks, pred_odom);
+        lap2_reloc_res = backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (lap2_reloc_res.diagnostics.optimized_this_frame) {
             // Post-lap relocalization must remain inside the bounded sliding window (never full graph).
             EXPECT_TRUE(lap2_reloc_res.diagnostics.pose_variables <= sliding_window_cap);
@@ -890,6 +909,7 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
 
     const camera::CameraCalibration cal = make_test_calibration();
     mapping::GlobalConeMap global_map(cal);
+    loop_closure::LoopCloser loop_closer;
 
     // Frames 1..5: Build Pass-1 confirmed landmarks.
     for (uint64_t f = 1; f <= 5; ++f) {
@@ -907,7 +927,12 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
                 0.015
             ));
         }
-        (void)global_map.update(tracks, make_test_odom(f, pose));
+        (void)loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            tracks,
+            make_test_odom(f, pose)
+        );
     }
     EXPECT_TRUE(global_map.landmarks().size() == 6);
 
@@ -922,7 +947,12 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
             ),
             .yaw = utils::angle(0.0)
         };
-        (void)global_map.update({}, make_test_odom(f, pose));
+        (void)loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            {},
+            make_test_odom(f, pose)
+        );
     }
 
     // Frame 110: Before closure verifies (only 3 cones visible), the drifted pose spawns
@@ -946,7 +976,12 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
                 0.02
             ));
         }
-        (void)global_map.update(partial_tracks, make_test_odom(110, drifted_return_110));
+        (void)loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            partial_tracks,
+            make_test_odom(110, drifted_return_110)
+        );
     }
 
     // Frame 111: All 6 cones are visible with the same TrackIds (50..52) that already spawned
@@ -970,11 +1005,16 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
             0.02
         ));
     }
-    const mapping::GlobalMapResult handoff_res =
-        global_map.update(full_return_tracks, make_test_odom(111, drifted_return_111));
+    const loop_closure::MapLoopClosureStepResult handoff_res =
+        loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            full_return_tracks,
+            make_test_odom(111, drifted_return_111)
+        );
     EXPECT_TRUE(handoff_res.loop_closure.status == loop_closure::LoopClosureStatus::Verified);
-    EXPECT_TRUE(handoff_res.diagnostics.matched_count == 6);
-    EXPECT_TRUE(handoff_res.diagnostics.ambiguous_count == 0);
+    EXPECT_TRUE(handoff_res.map.diagnostics.matched_count == 6);
+    EXPECT_TRUE(handoff_res.map.diagnostics.ambiguous_count == 0);
     EXPECT_TRUE(handoff_res.loop_closure.diagnostics.lap_completed);
 
     // Part B: After lap completion, feed unlocalized frames far off-track (no active verified
@@ -990,9 +1030,14 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
             make_test_track(301, f, utils::pos2d(4.5, -1.8), perception::ConeColor::Yellow, 0.02),
             make_test_track(302, f, utils::pos2d(8.0,  2.0), perception::ConeColor::Blue,   0.02)
         };
-        const mapping::GlobalMapResult lost_res =
-            global_map.update(bogus_tracks, make_test_odom(f, lost_pose));
-        EXPECT_TRUE(lost_res.diagnostics.new_landmarks_count == 0);
+        const loop_closure::MapLoopClosureStepResult lost_res =
+            loop_closure::step_map_with_loop_closure(
+                global_map,
+                loop_closer,
+                bogus_tracks,
+                make_test_odom(f, lost_pose)
+            );
+        EXPECT_TRUE(lost_res.map.diagnostics.new_landmarks_count == 0);
     }
     EXPECT_TRUE(global_map.landmarks().size() == landmarks_before_lost);
 }
@@ -1401,6 +1446,7 @@ void test_real_video_full_lap_loop_closure() {
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
     mapping::GlobalConeMap global_map(cal, {}, roi_mask);
+    loop_closure::LoopCloser loop_closer;
     estimator::SlamBackend backend;
 
     cv::VideoCapture cap(video_path);
@@ -1410,7 +1456,7 @@ void test_real_video_full_lap_loop_closure() {
 
     constexpr int32_t max_frames = 960;
     cv::Mat frame;
-    mapping::GlobalMapResult last_map_res{};
+    loop_closure::MapLoopClosureStepResult last_map_res{};
     estimator::SlamBackendResult last_slam_res{};
     size_t verified_closure_frames = 0;
     size_t lap2_optimized_frames = 0;
@@ -1432,14 +1478,19 @@ void test_real_video_full_lap_loop_closure() {
         const odometry::OdometryResult raw_ores =
             odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
-        last_map_res = global_map.update(tr.tracks, pred_ores);
+        last_map_res = loop_closure::step_map_with_loop_closure(
+            global_map,
+            loop_closer,
+            tr.tracks,
+            pred_ores
+        );
         if (last_map_res.loop_closure.is_verified()) {
             ++verified_closure_frames;
         }
 
         last_slam_res = backend.update(
             odom.trajectory(),
-            last_map_res.landmarks,
+            global_map.landmarks(),
             last_map_res.loop_closure
         );
         if (last_slam_res.diagnostics.optimized_this_frame) {
@@ -1500,7 +1551,7 @@ void test_real_video_full_lap_loop_closure() {
     std::println(
         "[Video Full-Lap Loop Closure (f=0..{})] confirmed_landmarks: {} | verified_closures: {} (active frames: {}) | lap_completed: {} (laps: {}, first_frame: {}) | corr_pose: {:.2f}m / {:.1f} deg | corr_map_med/max: {:.2f}/{:.2f}m | lap2_map_drift_med: {:.3f}m | Odo/Map/SLAM p50/p95/max: {:.2f}/{:.2f}/{:.2f} ms (post-lap max: {:.2f} ms, lap2 opt: {}/{})",
         last_slam_res.optimized_trajectory.size(),
-        last_map_res.diagnostics.confirmed_landmarks,
+        last_map_res.map.diagnostics.confirmed_landmarks,
         lcd.total_closures_verified,
         verified_closure_frames,
         lcd.lap_completed,
@@ -1529,8 +1580,8 @@ void test_real_video_full_lap_loop_closure() {
     }
     EXPECT_TRUE(last_slam_res.closure_correction.has_correction);
     // Verify SLAM/map quality across Lap 2: no duplicate landmark explosion and stable Pass-1 map.
-    EXPECT_TRUE(last_map_res.diagnostics.confirmed_landmarks >= 120);
-    EXPECT_TRUE(last_map_res.diagnostics.confirmed_landmarks <= 155);
+    EXPECT_TRUE(last_map_res.map.diagnostics.confirmed_landmarks >= 120);
+    EXPECT_TRUE(last_map_res.map.diagnostics.confirmed_landmarks <= 155);
     EXPECT_TRUE(lap2_map_drift_med_m < 0.15);
     EXPECT_TRUE(last_slam_res.diagnostics.final_cost < 250.0);
     // Verify Lap 2 obeys cadence (no every-frame solve storm) and runs strictly faster than real-time (< 25 ms max).

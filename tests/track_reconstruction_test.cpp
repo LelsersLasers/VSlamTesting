@@ -401,6 +401,7 @@ void test_real_video_full_lap_track_reconstruction() {
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
     mapping::GlobalConeMap global_map(cal, {}, roi_mask);
+    loop_closure::LoopCloser loop_closer;
     estimator::SlamBackend backend;
     planning::TrackReconstructor reconstructor;
 
@@ -425,18 +426,18 @@ void test_real_video_full_lap_track_reconstruction() {
         const odometry::OdometryResult raw_ores =
             odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
-        mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
+        const loop_closure::MapLoopClosureStepResult map_lc =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tr.tracks, pred_ores);
         estimator::SlamBackendResult slam_res = backend.update(
             odom.trajectory(),
-            map_res.landmarks,
-            map_res.loop_closure
+            global_map.landmarks(),
+            map_lc.loop_closure
         );
         if (slam_res.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(
                 slam_res.optimized_landmarks,
                 slam_res.optimized_trajectory
             );
-            map_res.landmarks = global_map.landmarks();
         }
 
         const auto& active_traj = !slam_res.optimized_trajectory.empty()
@@ -445,17 +446,17 @@ void test_real_video_full_lap_track_reconstruction() {
 
         if (f == 200) {
             mid_lap_recon = reconstructor.reconstruct(
-                map_res.landmarks,
+                global_map.landmarks(),
                 active_traj,
-                map_res.loop_closure
+                map_lc.loop_closure
             );
             max_recon_ms = std::max(max_recon_ms, mid_lap_recon.diagnostics.compute_ms);
-        } else if (map_res.loop_closure.diagnostics.lap_completed &&
+        } else if (map_lc.loop_closure.diagnostics.lap_completed &&
                    (slam_res.diagnostics.optimized_this_frame || !post_lap_recon.is_closed_loop)) {
             post_lap_recon = reconstructor.reconstruct(
-                map_res.landmarks,
+                global_map.landmarks(),
                 active_traj,
-                map_res.loop_closure
+                map_lc.loop_closure
             );
             max_recon_ms = std::max(max_recon_ms, post_lap_recon.diagnostics.compute_ms);
         }
@@ -557,6 +558,7 @@ void test_chalmers_video_hairpin_progression() {
     tracking::ConeTracker tracker(cal);
     odometry::MonocularOdometry odom(cal);
     mapping::GlobalConeMap global_map(cal, {}, roi_mask);
+    loop_closure::LoopCloser loop_closer;
     estimator::SlamBackend backend;
     planning::TrackReconstructor reconstructor;
 
@@ -594,18 +596,18 @@ void test_chalmers_video_hairpin_progression() {
         const odometry::OdometryResult raw_ores =
             odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f)}, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
-        mapping::GlobalMapResult map_res = global_map.update(tr.tracks, pred_ores);
+        const loop_closure::MapLoopClosureStepResult map_lc =
+            loop_closure::step_map_with_loop_closure(global_map, loop_closer, tr.tracks, pred_ores);
         estimator::SlamBackendResult slam_res = backend.update(
             odom.trajectory(),
-            map_res.landmarks,
-            map_res.loop_closure
+            global_map.landmarks(),
+            map_lc.loop_closure
         );
         if (slam_res.diagnostics.optimized_this_frame) {
             global_map.sync_optimized_landmarks(
                 slam_res.optimized_landmarks,
                 slam_res.optimized_trajectory
             );
-            map_res.landmarks = global_map.landmarks();
         }
 
         if (f == 150 || f == 184 || f == 230 || f == 403 || f == 500 || f == 550 || f == 1050) {
@@ -613,9 +615,9 @@ void test_chalmers_video_hairpin_progression() {
                 ? slam_res.optimized_trajectory
                 : odom.trajectory();
             const planning::TrackReconstructionResult recon = reconstructor.reconstruct(
-                map_res.landmarks,
+                global_map.landmarks(),
                 active_traj,
-                map_res.loop_closure
+                map_lc.loop_closure
             );
             const double len_m = utils::siValue(recon.spline.total_arc_length);
             if (f == 150) {

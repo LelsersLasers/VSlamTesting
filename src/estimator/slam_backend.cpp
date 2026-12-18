@@ -715,24 +715,10 @@ SlamBackendResult SlamBackend::update(
             }
         }
 
-        std::optional<utils::Angle> opt_created_yaw{};
-        if (!lm.observation_history.empty()) {
-            const utils::VariableId created_pose_var =
-                slam::pose_variable_id(lm.observation_history.front().pose_id);
-            if (created_pose_var.is_valid()) {
-                if (solved_state.contains(created_pose_var)) {
-                    opt_created_yaw = solved_state.pose(created_pose_var).yaw;
-                } else if (this->warm_start_state_.contains(created_pose_var)) {
-                    opt_created_yaw = this->warm_start_state_.pose(created_pose_var).yaw;
-                }
-            }
-        }
-
         result.optimized_landmarks.push_back(mapping::OptimizedLandmarkEstimate{
             .id = lm.id,
             .position = lm_pos,
-            .marginal_covariance = utils::cov2d(lm_cov_m2),
-            .optimized_created_yaw = opt_created_yaw
+            .marginal_covariance = utils::cov2d(lm_cov_m2)
         });
     }
 

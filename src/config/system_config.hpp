@@ -46,6 +46,7 @@ struct SystemConfig {
     tracking::ConeTrackerConfig cone_tracker{};
     odometry::OdometryConfig odometry{};
     mapping::GlobalMapConfig global_map{};
+    loop_closure::LoopClosureConfig loop_closure{};
     estimator::SlamBackendConfig slam_backend{};
     planning::TrackReconstructorConfig track_reconstructor{};
     ui::UiConfig ui{};

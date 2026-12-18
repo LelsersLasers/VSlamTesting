@@ -280,7 +280,7 @@ void validate_system_config(const SystemConfig& cfg) {
             "global_mapping.existence pruning RMS, corroboration/visibility range, chassis, and approach-heading bounds are invalid."
         );
     }
-    const auto& lc = cfg.global_map.loop_closure;
+    const auto& lc = cfg.loop_closure;
     if (lc.closed_loop_base_trans_inlier_scale <= 0.0 ||
         lc.track_lock_anchor_consistency_inlier_scale <= 0.0 ||
         lc.min_track_lock_lon_spread_ratio < 0.0) {
@@ -332,21 +332,21 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_deg_angle("max_inter_pass_heading_diff_deg", max_heading);
 
         cfg.global_map.reobservation_min_frame_gap = reobs_gap;
-        cfg.global_map.loop_closure.reobservation_min_frame_gap = reobs_gap;
+        cfg.loop_closure.reobservation_min_frame_gap = reobs_gap;
         cfg.slam_backend.reobservation_min_frame_gap = reobs_gap;
 
         cfg.global_map.closed_loop_hold_frames = closed_hold;
-        cfg.global_map.loop_closure.closed_loop_hold_frames = closed_hold;
+        cfg.loop_closure.closed_loop_hold_frames = closed_hold;
 
         cfg.global_map.recent_track_lock_frames = track_lock;
-        cfg.global_map.loop_closure.recent_track_lock_frames = track_lock;
+        cfg.loop_closure.recent_track_lock_frames = track_lock;
 
         cfg.global_map.max_inter_pass_heading_diff = max_heading;
-        cfg.global_map.loop_closure.max_candidate_heading_diff = max_heading;
+        cfg.loop_closure.max_candidate_heading_diff = max_heading;
         cfg.slam_backend.max_reobservation_heading_diff = max_heading;
 
         r.read_section("color_matching", [&](MapReader& cm) {
-            perception::ColorMatchConfig color_cfg{};
+            utils::ColorMatchConfig color_cfg{};
             cm.read_scalar("unknown_color_penalty", color_cfg.unknown_color_penalty);
             cm.read_scalar("orange_variant_penalty", color_cfg.orange_variant_penalty);
             cm.read_scalar(
@@ -357,13 +357,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             cm.read_scalar("min_color_evidence_weight", color_cfg.min_color_evidence_weight);
 
             cfg.cone_tracker.color_match = color_cfg;
-
-            cfg.global_map.unknown_color_penalty = color_cfg.unknown_color_penalty;
-            cfg.global_map.orange_variant_penalty = color_cfg.orange_variant_penalty;
-            cfg.global_map.low_confidence_color_mismatch_penalty =
-                color_cfg.low_confidence_color_mismatch_penalty;
-            cfg.global_map.confident_color_threshold = color_cfg.confident_color_threshold;
-            cfg.global_map.min_color_evidence_weight = color_cfg.min_color_evidence_weight;
+            cfg.global_map.color_match = color_cfg;
         });
 
         r.read_section("cone_noise_model", [&](MapReader& nm) {
@@ -782,13 +776,14 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
     // 9. Loop Closure
     top.read_section("loop_closure", [&](MapReader& r) {
-        auto& lc = cfg.global_map.loop_closure;
+        auto& lc = cfg.loop_closure;
         r.read_scalar("min_query_track_hits", lc.min_query_track_hits);
         r.read_length_m("max_query_cone_range_m", lc.max_query_cone_range);
         r.read_scalar("max_query_cone_variance_m2", lc.max_query_cone_variance_m2);
         r.read_length_m("candidate_search_radius_m", lc.candidate_search_radius);
         r.read_scalar("min_constellation_landmarks", lc.min_constellation_landmarks);
         r.read_scalar("min_sparse_map_landmarks", lc.min_sparse_map_landmarks);
+        cfg.global_map.min_sparse_map_landmarks = lc.min_sparse_map_landmarks;
         r.read_scalar("corridor_min_historical_landmarks", lc.corridor_min_historical_landmarks);
         r.read_length_m("min_pair_baseline_m", lc.min_pair_baseline);
         r.read_length_m("max_pair_distance_mismatch_m", lc.max_pair_distance_mismatch);

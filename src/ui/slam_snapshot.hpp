@@ -104,7 +104,9 @@ struct SlamSnapshot {
     double compute_ms,
     const odometry::OdometryResult& odom_res,
     const std::vector<tracking::ConeTrack>& tracks,
+    std::span<const mapping::GlobalLandmark> landmarks = {},
     const mapping::GlobalMapResult& map_res = {},
+    const loop_closure::LoopClosureResult& loop_res = {},
     const estimator::SlamBackendResult& slam_res = {},
     const std::vector<odometry::TrajectoryNode>& raw_trajectory = {},
     planning::TrackReconstructionResult track_reconstruction = {},
@@ -201,8 +203,8 @@ struct SlamSnapshot {
     );
 
     std::vector<UiLandmark> ui_landmarks;
-    ui_landmarks.reserve(map_res.landmarks.size());
-    for (const mapping::GlobalLandmark& lm : map_res.landmarks) {
+    ui_landmarks.reserve(landmarks.size());
+    for (const mapping::GlobalLandmark& lm : landmarks) {
         utils::Position2d lm_pos = lm.position;
         utils::Covariance2d lm_marginal_cov = lm.marginal_covariance;
         if (!slam_res.optimized_landmarks.empty()) {
@@ -257,7 +259,7 @@ struct SlamSnapshot {
         .landmarks = std::move(ui_landmarks),
         .map_diagnostics = map_res.diagnostics,
         .slam_diagnostics = slam_res.diagnostics,
-        .loop_closure = map_res.loop_closure,
+        .loop_closure = loop_res,
         .closure_correction = slam_res.closure_correction,
         .track_reconstruction = std::move(track_reconstruction)
     };

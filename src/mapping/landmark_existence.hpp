@@ -3,9 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "camera/camera_calibration.hpp"
-#include "loop_closure/loop_closer.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "perception/roi_mask.hpp"
 #include "utils/quantities.hpp"
@@ -114,7 +114,7 @@ struct LandmarkExistenceConfig {
 struct LandmarkExistenceFrameContext {
     uint64_t current_frame{0};
     const odometry::OdometryResult& aligned_odometry;
-    const loop_closure::LoopClosureResult& loop_closure;
+    bool cross_lap_se2_lock_verified{false};
     const camera::CameraCalibration& calibration;
     const perception::RoiMask* roi_mask{nullptr};
     std::span<const camera::LocalConeObservation> detected_local_cones{};
@@ -160,17 +160,6 @@ void mark_landmark_rejected(
     GlobalLandmark& landmark,
     GlobalMapDiagnostics& diag,
     bool count_as_existence_prune = false
-) noexcept;
-
-// Returns true when active inter-pass correspondences provide a full-DOF SE(2) pose lock
-// (sufficient match count, non-degenerate Kabsch spatial spread for yaw observability, and
-// bounded world-frame RMS alignment residual).
-[[nodiscard]] bool has_observable_inter_pass_se2_lock(
-    const loop_closure::LoopClosureResult& loop_closure,
-    const geometry::Pose2d& world_from_vehicle,
-    size_t min_correspondences,
-    double min_spread_sq_m2,
-    utils::Length max_rms_residual
 ) noexcept;
 
 // Evaluates negative camera/ROI/occlusion observability and Bayesian existence decay across all active landmarks,

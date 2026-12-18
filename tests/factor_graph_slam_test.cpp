@@ -1135,13 +1135,13 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
         const double rel_var = (f == 2) ? 2.0 : 1.0e-3;
         const odometry::OdometryResult raw_odom = push_pose(f, pose, rel_var);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update(
+        (void)global_map.update(
             {make_track(1, f, pose.inverse_transform_point(far_cone), 0.02)},
             pred_odom
         );
-        const estimator::SlamBackendResult sres = backend.update(raw_traj, mres.landmarks);
+        const estimator::SlamBackendResult sres = backend.update(raw_traj, global_map.landmarks());
         if (sres.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
     }
 
@@ -1173,7 +1173,7 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
         {make_track(9, 36, true_local_from_40, 0.03)},
         return_odom
     );
-    EXPECT_TRUE(loop_mres.landmarks.size() == 1);
+    EXPECT_TRUE(global_map.landmarks().size() == 1);
     EXPECT_TRUE(loop_mres.diagnostics.matched_count == 1);
     EXPECT_TRUE(loop_mres.diagnostics.new_landmarks_count == 0);
 }
@@ -1274,16 +1274,16 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         };
         const odometry::OdometryResult raw_odom = push_pose(f, gt_pose, 1.0e-4, 1.0e-5);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update(
+        (void)global_map.update(
             {
                 make_track(1, f * 10 + 1, gt_pose.inverse_transform_point(gt_left_cone), 0.01, perception::ConeColor::Blue),
                 make_track(2, f * 10 + 2, gt_pose.inverse_transform_point(gt_right_cone), 0.01, perception::ConeColor::Yellow)
             },
             pred_odom
         );
-        const estimator::SlamBackendResult sres = backend.update(raw_traj, mres.landmarks);
+        const estimator::SlamBackendResult sres = backend.update(raw_traj, global_map.landmarks());
         if (sres.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(sres.optimized_landmarks);
+            global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
     }
 
@@ -1315,16 +1315,19 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         };
         const odometry::OdometryResult raw_odom = push_pose(f, drifted_return_pose, 1.0e-3, 1.0e-4);
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
-        const mapping::GlobalMapResult mres = global_map.update(
+        (void)global_map.update(
             {
                 make_track(11, f, final_gt_pose.inverse_transform_point(gt_left_cone), 0.08, perception::ConeColor::Blue),
                 make_track(12, f, final_gt_pose.inverse_transform_point(gt_right_cone), 0.08, perception::ConeColor::Yellow)
             },
             pred_odom
         );
-        final_slam_res = backend.update(raw_traj, mres.landmarks);
+        final_slam_res = backend.update(raw_traj, global_map.landmarks());
         if (final_slam_res.diagnostics.optimized_this_frame) {
-            global_map.sync_optimized_landmarks(final_slam_res.optimized_landmarks);
+            global_map.sync_optimized_landmarks(
+                final_slam_res.optimized_landmarks,
+                final_slam_res.optimized_trajectory
+            );
         }
     }
 
@@ -1469,12 +1472,15 @@ void test_video_sequence_factor_graph_slam() {
         const odometry::OdometryResult raw_ores =
             online_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = online_backend.predict_odometry(raw_ores);
-        const mapping::GlobalMapResult mres = online_map.update(tr.tracks, pred_ores);
+        (void)online_map.update(tr.tracks, pred_ores);
 
         const auto t0 = std::chrono::steady_clock::now();
-        last_slam_res = online_backend.update(online_odom.trajectory(), mres.landmarks);
+        last_slam_res = online_backend.update(online_odom.trajectory(), online_map.landmarks());
         if (last_slam_res.diagnostics.optimized_this_frame) {
-            online_map.sync_optimized_landmarks(last_slam_res.optimized_landmarks);
+            online_map.sync_optimized_landmarks(
+                last_slam_res.optimized_landmarks,
+                last_slam_res.optimized_trajectory
+            );
         }
         const auto t1 = std::chrono::steady_clock::now();
 
@@ -1540,12 +1546,15 @@ void test_video_sequence_factor_graph_slam() {
         const odometry::OdometryResult raw_ores =
             ext_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult pred_ores = ext_backend.predict_odometry(raw_ores);
-        const mapping::GlobalMapResult mres = ext_map.update(tr.tracks, pred_ores);
+        (void)ext_map.update(tr.tracks, pred_ores);
 
         const auto t0 = std::chrono::steady_clock::now();
-        ext_last_res = ext_backend.update(ext_odom.trajectory(), mres.landmarks);
+        ext_last_res = ext_backend.update(ext_odom.trajectory(), ext_map.landmarks());
         if (ext_last_res.diagnostics.optimized_this_frame) {
-            ext_map.sync_optimized_landmarks(ext_last_res.optimized_landmarks);
+            ext_map.sync_optimized_landmarks(
+                ext_last_res.optimized_landmarks,
+                ext_last_res.optimized_trajectory
+            );
             ++optimized_frame_count;
         }
         const auto t1 = std::chrono::steady_clock::now();
@@ -1891,8 +1900,8 @@ void test_slam_snapshot_retroactive_publication() {
     raw_lm.last_observed_frame = 2;
     raw_lm.observation_count = 4;
 
+    const std::vector<mapping::GlobalLandmark> map_landmarks = {raw_lm};
     mapping::GlobalMapResult map_res;
-    map_res.landmarks = {raw_lm};
     map_res.diagnostics.confirmed_landmarks = 1;
 
     estimator::SlamBackendResult slam_res;
@@ -1934,7 +1943,9 @@ void test_slam_snapshot_retroactive_publication() {
         3.5,
         odom_res,
         {active_track},
+        map_landmarks,
         map_res,
+        {},
         slam_res,
         raw_traj
     );

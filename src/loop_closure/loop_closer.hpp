@@ -6,17 +6,13 @@
 #include <span>
 #include <vector>
 
-#include "geometry/frames.hpp"
+#include "geometry/se2.hpp"
+#include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
-
-namespace mapping {
-struct GlobalLandmark;
-struct FrameLandmarkAssociation;
-} // namespace mapping
 
 namespace loop_closure {
 
@@ -139,7 +135,7 @@ struct VerifiedLandmarkCorrespondence {
     utils::LandmarkId landmark_id{};
     utils::PoseId landmark_created_pose_id{};
     uint64_t landmark_created_frame{0};
-    perception::ConeColor color{perception::ConeColor::Unknown};
+    utils::ConeColor color{utils::ConeColor::Unknown};
     utils::Position2d local_position{utils::pos2d(0.0, 0.0)};
     utils::Position2d world_landmark_position{utils::pos2d(0.0, 0.0)};
     utils::Position2d projected_world_position{utils::pos2d(0.0, 0.0)};
@@ -166,7 +162,7 @@ struct LoopClosureCandidate {
 
 // Cumulative and per-frame loop-closure and lap-completion telemetry.
 struct LoopClosureDiagnostics {
-    uint64_t frame_index{0};
+    utils::FrameIndex frame_index{};
     LoopClosureStatus status{LoopClosureStatus::Inactive};
     size_t candidate_landmarks_count{0};
     size_t query_cones_count{0};
@@ -215,12 +211,32 @@ struct LoopClosureResult {
     }
 };
 
-// Finds the Pass-1 vehicle heading recorded when a landmark was observed at the closest local range to obs_range_m.
-[[nodiscard]] double find_pass1_vehicle_yaw_at_range(
-    const mapping::GlobalLandmark& landmark,
-    double obs_range_m,
-    uint64_t reobservation_min_frame_gap
+// Returns true when active inter-pass correspondences provide a full-DOF SE(2) pose lock
+// (sufficient match count, non-degenerate Kabsch spatial spread for yaw observability, and
+// bounded world-frame RMS alignment residual).
+[[nodiscard]] bool has_observable_inter_pass_se2_lock(
+    const LoopClosureResult& loop_closure,
+    const geometry::Pose2d& world_from_vehicle,
+    size_t min_correspondences,
+    double min_spread_sq_m2,
+    utils::Length max_rms_residual
 ) noexcept;
+
+// Combined output of stepping LoopCloser + GlobalConeMap together for a single frame.
+struct MapLoopClosureStepResult {
+    mapping::GlobalMapResult map{};
+    LoopClosureResult loop_closure{};
+};
+
+// Executes the complete acyclic per-frame LoopCloser <-> GlobalConeMap coordination:
+// 1) loop_closer.evaluate(...) -> 2) global_map.associate_and_fuse(...) ->
+// 3) loop_closer.update_post_association(...) -> 4) global_map.finalize_frame(...).
+[[nodiscard]] MapLoopClosureStepResult step_map_with_loop_closure(
+    mapping::GlobalConeMap& global_map,
+    class LoopCloser& loop_closer,
+    const std::vector<tracking::ConeTrack>& tracks,
+    const odometry::OdometryResult& predicted_odometry
+);
 
 // Stateful loop-closure detector and verifier generating revisited-place candidates from persistent
 // cone arrangements and color evidence, verifying 2D rigid geometry, rejecting ambiguous/repeated

@@ -7,7 +7,7 @@
 
 #include <Eigen/Core>
 
-#include "mapping/global_cone_map.hpp"
+#include "mapping/landmark_types.hpp"
 
 namespace mapping {
 
@@ -103,7 +103,7 @@ namespace {
     return false;
 }
 
-// Extracts bounded translational and yaw standard deviations from the current odometry step
+// Extracts bounded translational and yaw standard deviations from the shared bounded world pose covariance
 // so projected pose/yaw uncertainty inflates the unexplained-detection guard without blowing up
 // during long open-loop excursions.
 void extract_bounded_pose_sigmas(
@@ -115,18 +115,14 @@ void extract_bounded_pose_sigmas(
     const double max_trans_m = std::max(0.0, utils::siValue(config.max_local_pose_trans_sigma));
     const double max_yaw_rad = std::max(0.0, utils::siValue(config.max_local_pose_yaw_sigma));
 
-    Eigen::Matrix3d cov = odometry.current_pose_covariance.matrix;
-    if (odometry.latest_node.has_value() &&
-        odometry.latest_node->relative_covariance.all_finite() &&
-        !odometry.latest_node->relative_covariance.is_zero(1.0e-12)) {
-        cov = odometry.latest_node->relative_covariance.matrix;
-    } else if (odometry.latest_registration.is_accepted() &&
-               odometry.latest_registration.covariance.all_finite()) {
-        cov = odometry.latest_registration.covariance.matrix;
+    geometry::WorldPoseCovariance3d world_cov =
+        extract_bounded_world_pose_covariance(odometry, config);
+    if (!world_cov.all_finite() || world_cov.is_zero(1.0e-12)) {
+        world_cov = odometry.current_pose_covariance;
     }
 
-    const double var_xy = std::max(0.0, 0.5 * (cov(0, 0) + cov(1, 1)));
-    const double var_yaw = std::max(0.0, cov(2, 2));
+    const double var_xy = std::max(0.0, 0.5 * (world_cov(0, 0) + world_cov(1, 1)));
+    const double var_yaw = std::max(0.0, world_cov(2, 2));
     out_trans_sigma_m = std::isfinite(var_xy) ? std::min(max_trans_m, std::sqrt(var_xy)) : max_trans_m;
     out_yaw_sigma_rad = std::isfinite(var_yaw) ? std::min(max_yaw_rad, std::sqrt(var_yaw)) : max_yaw_rad;
 }
@@ -171,45 +167,6 @@ void extract_bounded_pose_sigmas(
 }
 
 } // namespace
-
-bool has_observable_inter_pass_se2_lock(
-    const loop_closure::LoopClosureResult& loop_closure,
-    const geometry::Pose2d& world_from_vehicle,
-    size_t min_correspondences,
-    double min_spread_sq_m2,
-    utils::Length max_rms_residual
-) noexcept {
-    if (!loop_closure.allow_inter_pass_reobservation || !loop_closure.is_verified()) {
-        return false;
-    }
-    const auto& corrs = loop_closure.active_correspondences;
-    const size_t effective_required = std::max<size_t>(2, min_correspondences);
-    if (corrs.size() < effective_required) {
-        return false;
-    }
-
-    Eigen::Vector2d mean_loc = Eigen::Vector2d::Zero();
-    for (const loop_closure::VerifiedLandmarkCorrespondence& c : corrs) {
-        mean_loc += utils::siValue(c.local_position);
-    }
-    mean_loc /= static_cast<double>(corrs.size());
-
-    double spread_sq_m2 = 0.0;
-    double sum_sq_res_m2 = 0.0;
-    for (const loop_closure::VerifiedLandmarkCorrespondence& c : corrs) {
-        spread_sq_m2 += (utils::siValue(c.local_position) - mean_loc).squaredNorm();
-        const utils::Position2d proj_world =
-            world_from_vehicle.transform_point(c.local_position);
-        const double res_m =
-            utils::siValue(utils::distance(proj_world, c.world_landmark_position));
-        sum_sq_res_m2 += res_m * res_m;
-    }
-    if (!std::isfinite(spread_sq_m2) || spread_sq_m2 < std::max(0.0, min_spread_sq_m2)) {
-        return false;
-    }
-    const double rms_res_m = std::sqrt(sum_sq_res_m2 / static_cast<double>(corrs.size()));
-    return std::isfinite(rms_res_m) && rms_res_m <= utils::siValue(max_rms_residual);
-}
 
 double confirmation_log_odds_threshold(const GlobalMapConfig& config) noexcept {
     return config.existence.confirm_log_odds;
@@ -352,16 +309,7 @@ void update_negative_landmark_existence(
 
     const bool camera_channel_active = !ctx.detected_local_cones.empty();
     const bool cross_lap_pose_verified =
-        camera_channel_active &&
-        (ctx.loop_closure.diagnostics.active_inter_pass_matches >=
-         ex_cfg.min_inter_pass_matches_for_pruning) &&
-        has_observable_inter_pass_se2_lock(
-            ctx.loop_closure,
-            world_from_vehicle,
-            ex_cfg.min_inter_pass_matches_for_pruning,
-            config.loop_closure.min_track_lock_kabsch_spread_m2,
-            ex_cfg.max_pruning_closure_rms_residual
-        );
+        camera_channel_active && ctx.cross_lap_se2_lock_verified;
 
     double pose_trans_sigma_m = 0.0;
     double pose_yaw_sigma_rad = 0.0;
@@ -457,7 +405,7 @@ void update_negative_landmark_existence(
             if (!cross_lap_pose_verified) {
                 continue;
             }
-            if (landmarks.size() >= config.loop_closure.min_sparse_map_landmarks &&
+            if (landmarks.size() >= config.min_sparse_map_landmarks &&
                 range_m > max_reobs_assoc_range_m) {
                 continue;
             }

@@ -294,24 +294,24 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
         const odometry::OdometryResult odom = make_odom_result(f, pose);
 
         const mapping::GlobalMapResult res = global_map.update({track}, odom);
-        EXPECT_TRUE(res.landmarks.size() == 1);
+        EXPECT_TRUE(global_map.landmarks().size() == 1);
         EXPECT_TRUE(res.associations.size() == 1);
-        EXPECT_TRUE(res.landmarks[0].id == utils::LandmarkId{1});
+        EXPECT_TRUE(global_map.landmarks()[0].id == utils::LandmarkId{1});
 
         if (f == 1) {
-            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Tentative);
+            EXPECT_TRUE(global_map.landmarks()[0].status == mapping::LandmarkStatus::Tentative);
             EXPECT_TRUE(
                 res.associations[0].outcome ==
                 mapping::LandmarkAssociationOutcome::InitializedNew
             );
         } else if (f == 2) {
-            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Tentative);
+            EXPECT_TRUE(global_map.landmarks()[0].status == mapping::LandmarkStatus::Tentative);
             EXPECT_TRUE(
                 res.associations[0].outcome ==
                 mapping::LandmarkAssociationOutcome::MatchedExisting
             );
         } else {
-            EXPECT_TRUE(res.landmarks[0].status == mapping::LandmarkStatus::Confirmed);
+            EXPECT_TRUE(global_map.landmarks()[0].status == mapping::LandmarkStatus::Confirmed);
             EXPECT_TRUE(res.diagnostics.confirmed_landmarks == 1);
             EXPECT_TRUE(res.diagnostics.newly_confirmed_count == 1);
         }
@@ -331,12 +331,12 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     const odometry::OdometryResult odom_f7 = make_odom_result(7, rotated_pose);
 
     const mapping::GlobalMapResult res_f7 = global_map.update({new_track}, odom_f7);
-    EXPECT_TRUE(res_f7.landmarks.size() == 1);
+    EXPECT_TRUE(global_map.landmarks().size() == 1);
     EXPECT_TRUE(res_f7.diagnostics.new_landmarks_count == 0);
     EXPECT_TRUE(res_f7.diagnostics.matched_count == 1);
     EXPECT_TRUE(res_f7.associations[0].landmark_id == utils::LandmarkId{1});
 
-    const mapping::GlobalLandmark& lm = res_f7.landmarks[0];
+    const mapping::GlobalLandmark& lm = global_map.landmarks()[0];
     EXPECT_TRUE(lm.observation_count == 4);
     EXPECT_TRUE(lm.observation_history.size() == 4);
     EXPECT_TRUE(lm.observation_history.front().track_id == utils::TrackId{1});
@@ -345,8 +345,14 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     EXPECT_TRUE(lm.observation_history.back().detection_id == utils::DetectionId{99});
     EXPECT_TRUE(lm.observation_history.back().local_observation.sigma_u_px > 0.0);
 
-    const ui::SlamSnapshot snap =
-        ui::build_slam_snapshot(7, 0.8, odom_f7, {new_track}, res_f7);
+    const ui::SlamSnapshot snap = ui::build_slam_snapshot(
+        7,
+        0.8,
+        odom_f7,
+        {new_track},
+        global_map.landmarks(),
+        res_f7
+    );
     EXPECT_TRUE(snap.landmarks.size() == 1);
     EXPECT_TRUE(snap.landmarks[0].id == utils::LandmarkId{1});
     EXPECT_TRUE(snap.landmarks[0].is_active());
@@ -370,13 +376,13 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         far_cov,
         perception::ConeColor::Yellow
     );
-    const mapping::GlobalMapResult init_res = global_map.update(
+    (void)global_map.update(
         {make_matched_track(1, far_obs)},
         make_odom_result(1, geometry::Pose2d::identity())
     );
-    EXPECT_TRUE(init_res.landmarks.size() == 1);
+    EXPECT_TRUE(global_map.landmarks().size() == 1);
     const double initial_err_m = utils::siValue(
-        utils::distance(init_res.landmarks[0].position, true_cone_world)
+        utils::distance(global_map.landmarks()[0].position, true_cone_world)
     );
     EXPECT_TRUE(std::abs(initial_err_m - 0.90) < 1.0e-6);
 
@@ -425,11 +431,11 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         noisy_obs_cov,
         perception::ConeColor::Yellow
     );
-    const mapping::GlobalMapResult after_noisy = global_map.update(
+    (void)global_map.update(
         {make_matched_track(1, noisy_obs)},
         make_odom_result(16, last_pose)
     );
-    const mapping::GlobalLandmark& updated_lm = after_noisy.landmarks.front();
+    const mapping::GlobalLandmark& updated_lm = global_map.landmarks().front();
     const double marginal_trace =
         utils::siValue(updated_lm.marginal_covariance).trace();
     const double latest_obs_trace =
@@ -580,7 +586,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         );
         const mapping::GlobalMapResult res =
             map_guard.update({make_matched_track(1, obs)}, lost_odom);
-        EXPECT_TRUE(res.landmarks.empty());
+        EXPECT_TRUE(map_guard.landmarks().empty());
         EXPECT_TRUE(res.associations.size() == 1);
         EXPECT_TRUE(
             res.associations[0].outcome ==
@@ -823,7 +829,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 .marginal_covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity())
             }
         };
-        frag_map.sync_optimized_landmarks(opt_lms);
+        frag_map.sync_optimized_landmarks(opt_lms, {});
 
         // Frame 107 (> 100 + recent_track_lock_frames): deduplicate_converged_landmarks merges L#2 into L#1
         // and deduplicates the overlapping f=4 observation record (5 + 4 - 1 = 8 unique frames).
@@ -881,6 +887,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
     // and matches all 4 landmarks without spawning duplicates.
     {
         mapping::GlobalConeMap const_map(cal);
+        loop_closure::LoopCloser const_lc;
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
         const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate_cones = {
             {utils::pos2d(5.0,  1.8), perception::ConeColor::Blue},
@@ -896,7 +903,12 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                     make_local_obs(i + 1, gate_cones[i].first, cov, gate_cones[i].second)
                 ));
             }
-            (void)const_map.update(tracks, make_odom_result(f, geometry::Pose2d::identity()));
+            (void)loop_closure::step_map_with_loop_closure(
+                const_map,
+                const_lc,
+                tracks,
+                make_odom_result(f, geometry::Pose2d::identity())
+            );
         }
         EXPECT_TRUE(const_map.landmarks().size() == 4);
 
@@ -912,10 +924,15 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 make_local_obs(20 + i, gate_cones[i].first, cov, gate_cones[i].second)
             ));
         }
-        const mapping::GlobalMapResult loop_res =
-            const_map.update(pass2_tracks, make_odom_result(105, drifted_pose));
-        EXPECT_TRUE(loop_res.diagnostics.matched_count == 4);
-        EXPECT_TRUE(loop_res.diagnostics.new_landmarks_count == 0);
+        const loop_closure::MapLoopClosureStepResult loop_res =
+            loop_closure::step_map_with_loop_closure(
+                const_map,
+                const_lc,
+                pass2_tracks,
+                make_odom_result(105, drifted_pose)
+            );
+        EXPECT_TRUE(loop_res.map.diagnostics.matched_count == 4);
+        EXPECT_TRUE(loop_res.map.diagnostics.new_landmarks_count == 0);
         EXPECT_TRUE(const_map.landmarks().size() == 4);
 
         // Frame 106: In a tight corner immediately after loop acquisition, only 2 single-color (Blue) cones
@@ -931,10 +948,15 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 make_local_obs(31, gate_cones[2].first, cov, perception::ConeColor::Blue)
             )
         };
-        const mapping::GlobalMapResult corner_res =
-            const_map.update(corner_tracks, make_odom_result(106, geometry::Pose2d::identity()));
-        EXPECT_TRUE(corner_res.diagnostics.matched_count == 2);
-        EXPECT_TRUE(corner_res.diagnostics.new_landmarks_count == 0);
+        const loop_closure::MapLoopClosureStepResult corner_res =
+            loop_closure::step_map_with_loop_closure(
+                const_map,
+                const_lc,
+                corner_tracks,
+                make_odom_result(106, geometry::Pose2d::identity())
+            );
+        EXPECT_TRUE(corner_res.map.diagnostics.matched_count == 2);
+        EXPECT_TRUE(corner_res.map.diagnostics.new_landmarks_count == 0);
         EXPECT_TRUE(const_map.landmarks().size() == 4);
     }
 }
@@ -990,7 +1012,7 @@ void test_video_sequence_global_map_stability() {
 
         total_matched_associations += last_map_res.diagnostics.matched_count;
 
-        for (const mapping::GlobalLandmark& lm : last_map_res.landmarks) {
+        for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
             const Eigen::Vector2d pos_m = utils::siValue(lm.position);
             EXPECT_TRUE(std::isfinite(pos_m.x()) && std::isfinite(pos_m.y()));
             EXPECT_TRUE(utils::siValue(lm.marginal_covariance).allFinite());
@@ -1010,7 +1032,7 @@ void test_video_sequence_global_map_stability() {
 
     // Check how many confirmed landmarks were observed by more than one TrackId, and measure positional stability.
     std::vector<double> position_drifts_m;
-    for (const mapping::GlobalLandmark& lm : last_map_res.landmarks) {
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
         if (lm.status != mapping::LandmarkStatus::Confirmed) {
             continue;
         }
@@ -1074,7 +1096,7 @@ void test_video_sequence_global_map_stability() {
 
         corner_matched_associations += last_corner_res.diagnostics.matched_count;
 
-        for (const mapping::GlobalLandmark& lm : last_corner_res.landmarks) {
+        for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
             const double latest_local_range_m = lm.observation_history.empty()
                 ? 100.0
                 : utils::siValue(utils::norm(lm.observation_history.back().local_observation.position));
@@ -1088,7 +1110,7 @@ void test_video_sequence_global_map_stability() {
     }
 
     std::vector<double> corner_drifts_m;
-    for (const mapping::GlobalLandmark& lm : last_corner_res.landmarks) {
+    for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
         if (lm.status != mapping::LandmarkStatus::Confirmed) {
             continue;
         }
@@ -1194,11 +1216,20 @@ void test_sync_optimized_landmarks_preserves_local_information_against_global_dr
         mapping::OptimizedLandmarkEstimate{
             .id = gmap.landmarks()[0].id,
             .position = utils::pos2d(6.0, 1.8),
-            .marginal_covariance = utils::cov2d(8.0 * Eigen::Matrix2d::Identity()),
-            .optimized_created_yaw = utils::degAngle(25.0)
+            .marginal_covariance = utils::cov2d(8.0 * Eigen::Matrix2d::Identity())
         }
     };
-    gmap.sync_optimized_landmarks(opt_ests);
+    const std::vector<odometry::TrajectoryNode> opt_traj = {
+        odometry::TrajectoryNode{
+            .pose_id = utils::PoseId{1},
+            .frame_index = utils::FrameIndex{1},
+            .world_from_vehicle = geometry::Pose2d{
+                .translation = utils::pos2d(0.0, 0.0),
+                .yaw = utils::degAngle(25.0)
+            }
+        }
+    };
+    gmap.sync_optimized_landmarks(opt_ests, opt_traj);
 
     const Eigen::Matrix2d info_after = gmap.landmarks()[0].local_information;
     // Orthogonal SO(2) similarity transform must preserve trace and determinant of local_information,
