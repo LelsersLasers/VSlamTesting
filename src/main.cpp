@@ -242,9 +242,6 @@ int main(int argc, char** argv) {
                     slam_res.optimized_trajectory
                 );
             }
-            // Clear cached optimized_landmarks after sync (and on non-optimized frames) so build_slam_snapshot
-            // always displays GlobalConeMap's latest synced/fused positions rather than stale cached estimates.
-            slam_res.optimized_landmarks.clear();
             const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : monocular_odometry.trajectory();

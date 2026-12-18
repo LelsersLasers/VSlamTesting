@@ -27,13 +27,13 @@ struct WorldViewportTransform {
     const SlamSnapshot& snapshot,
     uint64_t display_frames
 ) noexcept {
-    if (!snapshot.closure_correction.has_correction) {
+    if (!snapshot.closure_correction || !snapshot.closure_correction->has_correction) {
         return false;
     }
-    if (snapshot.frame_index < snapshot.closure_correction.closure_frame_index) {
+    if (snapshot.frame_index < snapshot.closure_correction->closure_frame_index) {
         return false;
     }
-    return (snapshot.frame_index - snapshot.closure_correction.closure_frame_index) <=
+    return (snapshot.frame_index - snapshot.closure_correction->closure_frame_index) <=
            display_frames;
 }
 
@@ -70,7 +70,7 @@ struct WorldViewportTransform {
     }
     if (is_closure_correction_overlay_active(snapshot, gm_cfg.closure_overlay_display_frames)) {
         for (const utils::Position2d& pre_pt :
-             snapshot.closure_correction.before_trajectory_positions) {
+             snapshot.closure_correction->before_trajectory_positions) {
             expand_bounds(pre_pt);
         }
     }
@@ -851,7 +851,7 @@ void draw_before_after_closure_correction(
         return;
     }
 
-    const estimator::LoopClosureCorrectionSnapshot& correction = snapshot.closure_correction;
+    const estimator::LoopClosureCorrectionSnapshot& correction = *snapshot.closure_correction;
     const uint64_t age_frames = snapshot.frame_index - correction.closure_frame_index;
     const double fade = std::clamp(
         1.0 - 0.65 * (static_cast<double>(age_frames) /
@@ -1121,7 +1121,7 @@ struct TelemetryFooterLines {
     );
 
     const loop_closure::LoopClosureDiagnostics& lcdiag = snapshot.loop_closure.diagnostics;
-    const estimator::LoopClosureCorrectionSnapshot& corr = snapshot.closure_correction;
+    const estimator::LoopClosureCorrectionSnapshot& corr = *snapshot.closure_correction;
     const std::string lap_label = lcdiag.lap_completed
         ? std::format(
               "COMPLETE (Lap #{}, {:.1f}m)",

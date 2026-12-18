@@ -643,8 +643,6 @@ slam_backend:
   max_historical_obs_per_landmark: 8
   min_active_pass1_obs_per_landmark: 2
   anchored_gauge_min_landmarks: 2
-  fix_historical_poses_outside_window: false
-  min_active_pose_index: 0
   # Post-lap anchored sliding-window priors and relocalization window-reset triggers.
   # Units: m, rad^2, deg. Impact: Anchors Lap-1 map while preventing abrupt reloc discontinuities.
   anchored_landmark_prior_sigma_m: 0.05

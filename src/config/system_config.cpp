@@ -35,6 +35,12 @@ public:
         return std::format("{}.{}", this->path_, key);
     }
 
+    [[nodiscard]] bool has_key(std::string_view key) const {
+        return this->node_.IsDefined() && this->node_.IsMap() &&
+               this->node_[std::string(key)].IsDefined() &&
+               !this->node_[std::string(key)].IsNull();
+    }
+
     template <typename T>
     void read_scalar(std::string_view key, T& target) {
         const std::string key_str(key);
@@ -200,18 +206,49 @@ void read_hsv_range(MapReader& r, perception::HsvRange& band) {
     );
 }
 
-[[nodiscard]] estimator::RelativePoseFactorPolicy parse_rel_pose_policy(const std::string& name) {
-    if (name == "Never") {
-        return estimator::RelativePoseFactorPolicy::Never;
+[[nodiscard]] estimator::BackboneMode parse_backbone_mode(const std::string& name) {
+    if (name == "None") {
+        return estimator::BackboneMode::None;
     }
-    if (name == "UnconstrainedPosesOnly") {
-        return estimator::RelativePoseFactorPolicy::UnconstrainedPosesOnly;
+    if (name == "UnconstrainedOnly") {
+        return estimator::BackboneMode::UnconstrainedOnly;
     }
-    if (name == "Always") {
-        return estimator::RelativePoseFactorPolicy::Always;
+    if (name == "DifferentialBackbone") {
+        return estimator::BackboneMode::DifferentialBackbone;
+    }
+    if (name == "AlwaysRaw") {
+        return estimator::BackboneMode::AlwaysRaw;
     }
     throw std::runtime_error(
-        std::format("Invalid slam_backend.relative_pose_policy '{}' (expected 'Never', 'UnconstrainedPosesOnly', or 'Always').", name)
+        std::format(
+            "Invalid slam_backend.backbone_mode '{}' (expected 'None', 'UnconstrainedOnly', 'DifferentialBackbone', or 'AlwaysRaw').",
+            name
+        )
+    );
+}
+
+[[nodiscard]] estimator::BackboneMode parse_legacy_backbone_mode(
+    const std::string& policy_name,
+    bool use_differential_backbone
+) {
+    if (policy_name == "Never") {
+        return estimator::BackboneMode::None;
+    }
+    if (policy_name == "UnconstrainedPosesOnly") {
+        return use_differential_backbone
+            ? estimator::BackboneMode::DifferentialBackbone
+            : estimator::BackboneMode::UnconstrainedOnly;
+    }
+    if (policy_name == "Always") {
+        return use_differential_backbone
+            ? estimator::BackboneMode::DifferentialBackbone
+            : estimator::BackboneMode::AlwaysRaw;
+    }
+    throw std::runtime_error(
+        std::format(
+            "Invalid slam_backend.relative_pose_policy '{}' (expected 'Never', 'UnconstrainedPosesOnly', or 'Always').",
+            policy_name
+        )
     );
 }
 
@@ -333,7 +370,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
         cfg.global_map.reobservation_min_frame_gap = reobs_gap;
         cfg.loop_closure.reobservation_min_frame_gap = reobs_gap;
-        cfg.slam_backend.reobservation_min_frame_gap = reobs_gap;
+        cfg.slam_backend.cadence.reobservation_min_frame_gap = reobs_gap;
 
         cfg.global_map.closed_loop_hold_frames = closed_hold;
         cfg.loop_closure.closed_loop_hold_frames = closed_hold;
@@ -343,7 +380,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
         cfg.global_map.max_inter_pass_heading_diff = max_heading;
         cfg.loop_closure.max_candidate_heading_diff = max_heading;
-        cfg.slam_backend.max_reobservation_heading_diff = max_heading;
+        cfg.slam_backend.observation.max_reobservation_heading_diff = max_heading;
 
         r.read_section("color_matching", [&](MapReader& cm) {
             utils::ColorMatchConfig color_cfg{};
@@ -372,11 +409,14 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
             cfg.odometry.registration.noise_model = noise_cfg;
 
-            cfg.slam_backend.cone_longitudinal_sigma_floor = noise_cfg.longitudinal_sigma_floor;
-            cfg.slam_backend.cone_lateral_sigma_floor = noise_cfg.lateral_sigma_floor;
-            cfg.slam_backend.uncorrelated_radial_lateral_weight =
+            cfg.slam_backend.observation.cone_longitudinal_sigma_floor =
+                noise_cfg.longitudinal_sigma_floor;
+            cfg.slam_backend.observation.cone_lateral_sigma_floor =
+                noise_cfg.lateral_sigma_floor;
+            cfg.slam_backend.observation.uncorrelated_radial_lateral_weight =
                 noise_cfg.uncorrelated_radial_lateral_weight;
-            cfg.slam_backend.max_cone_factor_variance = noise_cfg.max_observation_variance;
+            cfg.slam_backend.observation.max_cone_factor_variance =
+                noise_cfg.max_observation_variance;
         });
 
         r.read_section("landmark_fusion", [&](MapReader& lf) {
@@ -387,8 +427,8 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
             cfg.global_map.repeated_observation_information_gain = info_gain;
             cfg.global_map.min_landmark_positional_sigma = min_sigma;
-            cfg.slam_backend.repeated_observation_information_gain = info_gain;
-            cfg.slam_backend.min_landmark_positional_sigma = min_sigma;
+            cfg.slam_backend.observation.repeated_observation_information_gain = info_gain;
+            cfg.slam_backend.observation.min_landmark_positional_sigma = min_sigma;
         });
 
         r.read_section("fallback_relative_pose", [&](MapReader& fp) {
@@ -399,8 +439,8 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
 
             cfg.odometry.coasting_trans_sigma_per_frame = trans_sigma;
             cfg.odometry.coasting_yaw_sigma_per_frame = yaw_sigma;
-            cfg.slam_backend.fallback_rel_trans_sigma = trans_sigma;
-            cfg.slam_backend.fallback_rel_yaw_sigma = yaw_sigma;
+            cfg.slam_backend.backbone.fallback_rel_trans_sigma = trans_sigma;
+            cfg.slam_backend.backbone.fallback_rel_yaw_sigma = yaw_sigma;
         });
     });
 
@@ -926,83 +966,128 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             o.read_scalar("lm_inflated_lambda_factor", oc.lm_inflated_lambda_factor);
         });
 
-        std::string policy_str = "UnconstrainedPosesOnly";
-        r.read_scalar("relative_pose_policy", policy_str);
-        sb.relative_pose_policy = parse_rel_pose_policy(policy_str);
-        r.read_scalar("optimize_every_n_frames", sb.optimize_every_n_frames);
-        r.read_scalar("closure_reopt_cooldown_frames", sb.closure_reopt_cooldown_frames);
-        r.read_scalar("loop_closure_max_iterations", sb.loop_closure_max_iterations);
-        r.read_scalar("max_full_rate_pose_window", sb.max_full_rate_pose_window);
-        r.read_scalar("open_loop_sliding_pose_window", sb.open_loop_sliding_pose_window);
-        r.read_scalar("min_open_loop_window_floor", sb.min_open_loop_window_floor);
-        r.read_scalar("closed_loop_sliding_pose_window", sb.closed_loop_sliding_pose_window);
-        r.read_scalar("historical_keyframe_stride", sb.historical_keyframe_stride);
-        r.read_scalar("max_historical_keyframes", sb.max_historical_keyframes);
-        r.read_scalar("max_historical_obs_per_landmark", sb.max_historical_obs_per_landmark);
-        r.read_scalar("min_active_pass1_obs_per_landmark", sb.min_active_pass1_obs_per_landmark);
-        r.read_scalar("anchored_gauge_min_landmarks", sb.anchored_gauge_min_landmarks);
-        r.read_scalar("fix_historical_poses_outside_window", sb.fix_historical_poses_outside_window);
-        r.read_scalar("min_active_pose_index", sb.min_active_pose_index);
-        r.read_length_m("anchored_landmark_prior_sigma_m", sb.anchored_landmark_prior_sigma);
-        r.read_length_m("anchored_reobs_sigma_floor_m", sb.anchored_reobs_sigma_floor);
-        r.read_angular_var_rad2("closed_loop_max_yaw_var_rad2", sb.closed_loop_max_yaw_var);
+        if (r.has_key("backbone_mode")) {
+            std::string backbone_mode_str;
+            r.read_scalar("backbone_mode", backbone_mode_str);
+            sb.backbone.mode = parse_backbone_mode(backbone_mode_str);
+        } else {
+            std::string policy_str = "UnconstrainedPosesOnly";
+            r.read_scalar("relative_pose_policy", policy_str);
+            bool use_diff_backbone = true;
+            r.read_scalar("use_differential_backbone", use_diff_backbone);
+            sb.backbone.mode = parse_legacy_backbone_mode(policy_str, use_diff_backbone);
+        }
+
+        r.read_scalar("optimize_every_n_frames", sb.cadence.optimize_every_n_frames);
+        r.read_scalar("closure_reopt_cooldown_frames", sb.cadence.closure_reopt_cooldown_frames);
+        r.read_scalar("loop_closure_max_iterations", sb.cadence.loop_closure_max_iterations);
+        r.read_scalar("max_full_rate_pose_window", sb.windowing.max_full_rate_pose_window);
+        r.read_scalar("open_loop_sliding_pose_window", sb.windowing.open_loop_sliding_pose_window);
+        r.read_scalar("min_open_loop_window_floor", sb.windowing.min_open_loop_window_floor);
+        r.read_scalar(
+            "closed_loop_sliding_pose_window",
+            sb.windowing.closed_loop_sliding_pose_window
+        );
+        r.read_scalar("historical_keyframe_stride", sb.windowing.historical_keyframe_stride);
+        r.read_scalar("max_historical_keyframes", sb.windowing.max_historical_keyframes);
+        r.read_scalar(
+            "max_historical_obs_per_landmark",
+            sb.windowing.max_historical_obs_per_landmark
+        );
+        r.read_scalar(
+            "min_active_pass1_obs_per_landmark",
+            sb.windowing.min_active_pass1_obs_per_landmark
+        );
+        r.read_scalar("anchored_gauge_min_landmarks", sb.windowing.anchored_gauge_min_landmarks);
+        r.read_length_m(
+            "anchored_landmark_prior_sigma_m",
+            sb.windowing.anchored_landmark_prior_sigma
+        );
+        r.read_length_m("anchored_reobs_sigma_floor_m", sb.windowing.anchored_reobs_sigma_floor);
+        r.read_angular_var_rad2(
+            "closed_loop_max_yaw_var_rad2",
+            sb.windowing.closed_loop_max_yaw_var
+        );
         r.read_length_m(
             "closed_loop_window_prior_trans_sigma_m",
-            sb.closed_loop_window_prior_trans_sigma
+            sb.windowing.closed_loop_window_prior_trans_sigma
         );
         r.read_deg_angle(
             "closed_loop_window_prior_yaw_sigma_deg",
-            sb.closed_loop_window_prior_yaw_sigma
+            sb.windowing.closed_loop_window_prior_yaw_sigma
         );
         r.read_length_m(
             "relocalization_reset_trans_threshold_m",
-            sb.relocalization_reset_trans_threshold
+            sb.relocalization.reset_trans_threshold
         );
         r.read_deg_angle(
             "relocalization_reset_yaw_threshold_deg",
-            sb.relocalization_reset_yaw_threshold
+            sb.relocalization.reset_yaw_threshold
         );
-        r.read_scalar("relocalization_anchor_min_matches", sb.relocalization_anchor_min_matches);
-        r.read_speed_mps("max_kinematic_sync_dv_mps", sb.max_kinematic_sync_dv);
-        r.read_ang_speed_radps("max_kinematic_sync_dw_radps", sb.max_kinematic_sync_dw);
-        r.read_scalar("kinematic_sync_window_frames", sb.kinematic_sync_window_frames);
-        r.read_speed_mps("kinematic_sync_huber_dv_mps", sb.kinematic_sync_huber_dv);
-        r.read_ang_speed_radps("kinematic_sync_huber_dw_radps", sb.kinematic_sync_huber_dw);
-        r.read_duration_s("kinematic_sync_min_dt_s", sb.kinematic_sync_min_dt);
-        r.read_duration_s("kinematic_sync_max_dt_s", sb.kinematic_sync_max_dt);
-        r.read_scalar("min_shared_multiview_landmarks", sb.min_shared_multiview_landmarks);
-        r.read_length_m("min_multiview_spatial_spread_m", sb.min_multiview_spatial_spread);
-        r.read_scalar("huber_cone_threshold_sigma", sb.huber_cone_threshold);
-        r.read_scalar("multipass_huber_threshold_sigma", sb.multipass_huber_threshold);
-        r.read_scalar("huber_relative_pose_threshold_sigma", sb.huber_relative_pose_threshold);
-        r.read_scalar("min_inter_pass_yaw_gate_frames", sb.min_inter_pass_yaw_gate_frames);
-        r.read_length_m("excess_range_margin_m", sb.excess_range_margin);
+        r.read_scalar("relocalization_anchor_min_matches", sb.relocalization.anchor_min_matches);
+        r.read_speed_mps("max_kinematic_sync_dv_mps", sb.kinematic_sync.max_dv);
+        r.read_ang_speed_radps("max_kinematic_sync_dw_radps", sb.kinematic_sync.max_dw);
+        r.read_scalar("kinematic_sync_window_frames", sb.kinematic_sync.window_frames);
+        r.read_speed_mps("kinematic_sync_huber_dv_mps", sb.kinematic_sync.huber_dv);
+        r.read_ang_speed_radps("kinematic_sync_huber_dw_radps", sb.kinematic_sync.huber_dw);
+        r.read_duration_s("kinematic_sync_min_dt_s", sb.kinematic_sync.min_dt);
+        r.read_duration_s("kinematic_sync_max_dt_s", sb.kinematic_sync.max_dt);
+        r.read_scalar(
+            "min_shared_multiview_landmarks",
+            sb.backbone.min_shared_multiview_landmarks
+        );
+        r.read_length_m(
+            "min_multiview_spatial_spread_m",
+            sb.backbone.min_multiview_spatial_spread
+        );
+        r.read_scalar("huber_cone_threshold_sigma", sb.observation.huber_cone_threshold);
+        r.read_scalar(
+            "multipass_huber_threshold_sigma",
+            sb.observation.multipass_huber_threshold
+        );
+        r.read_scalar(
+            "huber_relative_pose_threshold_sigma",
+            sb.backbone.huber_relative_pose_threshold
+        );
+        r.read_scalar(
+            "min_inter_pass_yaw_gate_frames",
+            sb.observation.min_inter_pass_yaw_gate_frames
+        );
+        r.read_length_m("excess_range_margin_m", sb.observation.excess_range_margin);
         r.read_scalar(
             "excess_range_weight_quad_scale_inv_m2",
-            sb.excess_range_weight_quad_scale
+            sb.observation.excess_range_weight_quad_scale
         );
-        r.read_scalar("single_pass_depth_discount_weight", sb.single_pass_depth_discount_weight);
-        r.read_scalar("multi_pass_depth_discount_weight", sb.multi_pass_depth_discount_weight);
-        r.read_scalar("use_differential_backbone", sb.use_differential_backbone);
+        r.read_scalar(
+            "single_pass_depth_discount_weight",
+            sb.observation.single_pass_depth_discount_weight
+        );
+        r.read_scalar(
+            "multi_pass_depth_discount_weight",
+            sb.observation.multi_pass_depth_discount_weight
+        );
         r.read_area_m2(
             "differential_backbone_min_trans_var_m2",
-            sb.differential_backbone_min_trans_var
+            sb.backbone.differential_min_trans_var
         );
         r.read_angular_var_rad2(
             "differential_backbone_min_yaw_var_rad2",
-            sb.differential_backbone_min_yaw_var
+            sb.backbone.differential_min_yaw_var
         );
         r.read_angular_var_rad2(
             "differential_backbone_max_yaw_var_rad2",
-            sb.differential_backbone_max_yaw_var
+            sb.backbone.differential_max_yaw_var
         );
-        r.read_length_m("anchor_prior_trans_sigma_m", sb.anchor_prior_trans_sigma);
-        r.read_rad_angle("anchor_prior_yaw_sigma_rad", sb.anchor_prior_yaw_sigma);
-        r.read_length_m("planar_arc_lateral_sigma_m", sb.planar_arc_lateral_sigma);
-        r.read_length_m("constant_velocity_lon_sigma_m", sb.constant_velocity_lon_sigma);
-        r.read_deg_angle("constant_velocity_yaw_sigma_deg", sb.constant_velocity_yaw_sigma);
-        r.read_scalar("depth_correlation_rho", sb.depth_correlation_rho);
-        r.read_scalar("max_correlated_depth_frames", sb.max_correlated_depth_frames);
+        r.read_length_m("anchor_prior_trans_sigma_m", sb.windowing.anchor_prior_trans_sigma);
+        r.read_rad_angle("anchor_prior_yaw_sigma_rad", sb.windowing.anchor_prior_yaw_sigma);
+        r.read_length_m("planar_arc_lateral_sigma_m", sb.backbone.planar_arc_lateral_sigma);
+        r.read_length_m("constant_velocity_lon_sigma_m", sb.backbone.constant_velocity_lon_sigma);
+        r.read_deg_angle(
+            "constant_velocity_yaw_sigma_deg",
+            sb.backbone.constant_velocity_yaw_sigma
+        );
+        r.read_scalar("depth_correlation_rho", sb.observation.depth_correlation_rho);
+        r.read_scalar("max_correlated_depth_frames", sb.observation.max_correlated_depth_frames);
         r.read_scalar("marginal_diagonal_reg", sb.marginal_diagonal_reg);
     });
 

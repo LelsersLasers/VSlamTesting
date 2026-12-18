@@ -343,10 +343,10 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
     loop_closure::LoopCloser loop_closer;
 
     estimator::SlamBackendConfig backend_cfg;
-    backend_cfg.optimize_every_n_frames = 3;
-    backend_cfg.planar_arc_lateral_sigma = utils::length(0.0);
-    backend_cfg.constant_velocity_lon_sigma = utils::length(0.0);
-    backend_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
+    backend_cfg.cadence.optimize_every_n_frames = 3;
+    backend_cfg.backbone.planar_arc_lateral_sigma = utils::length(0.0);
+    backend_cfg.backbone.constant_velocity_lon_sigma = utils::length(0.0);
+    backend_cfg.backbone.mode = estimator::BackboneMode::DifferentialBackbone;
     estimator::SlamBackend backend(backend_cfg);
 
     // Ground-truth start-zone landmarks (non-periodic spacing on left/right track boundaries).
@@ -535,11 +535,11 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
     );
     EXPECT_TRUE(open_loop_err_m > 2.0);
     EXPECT_TRUE(closed_loop_err_m < 0.20);
-    EXPECT_TRUE(final_slam_res.closure_correction.has_correction);
-    EXPECT_TRUE(final_slam_res.closure_correction.pose_translation_correction > utils::length(1.8));
+    EXPECT_TRUE(final_slam_res.closure_correction->has_correction);
+    EXPECT_TRUE(final_slam_res.closure_correction->pose_translation_correction > utils::length(1.8));
     EXPECT_TRUE(
-        final_slam_res.closure_correction.before_trajectory_positions.size() ==
-        final_slam_res.closure_correction.after_trajectory_positions.size()
+        final_slam_res.closure_correction->before_trajectory_positions.size() ==
+        final_slam_res.closure_correction->after_trajectory_positions.size()
     );
 
     // Verify predict_odometry synchronizes latest_node->world_from_vehicle and UI SlamSnapshot carries closure state.
@@ -577,7 +577,7 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
     );
     EXPECT_TRUE(snap.loop_closure.is_verified());
     EXPECT_TRUE(snap.loop_closure.diagnostics.lap_completed);
-    EXPECT_TRUE(snap.closure_correction.has_correction);
+    EXPECT_TRUE(snap.closure_correction->has_correction);
 }
 
 // 4. Verifies that lap completion requires BOTH full excursion away from the start zone AND verified
@@ -793,9 +793,9 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         }
     }
 
-    EXPECT_TRUE(lap1_slam_res.closure_correction.has_correction);
+    EXPECT_TRUE(lap1_slam_res.closure_correction->has_correction);
     const utils::Length lap1_snapshot_trans =
-        lap1_slam_res.closure_correction.pose_translation_correction;
+        lap1_slam_res.closure_correction->pose_translation_correction;
     std::unordered_map<utils::LandmarkId, utils::Position2d> anchored_lap1_landmarks;
     for (const mapping::GlobalLandmark& lm : global_map.landmarks()) {
         if (lm.status == mapping::LandmarkStatus::Confirmed) {
@@ -806,7 +806,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
 
     // Frames 113..220: Drive Lap 2 blind so odometry drifts by ~3.5m / 6 deg, then relocalize
     // against the start-zone landmarks on frames 221..223.
-    const size_t sliding_window_cap = backend_cfg.closed_loop_sliding_pose_window;
+    const size_t sliding_window_cap = backend_cfg.windowing.closed_loop_sliding_pose_window;
     const geometry::Pose2d lap2_raw_start = raw_traj.back().world_from_vehicle;
     for (uint64_t f = 113; f <= 220; ++f) {
         const double progress = static_cast<double>(f - 112) / 108.0;
@@ -827,7 +827,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         const estimator::SlamBackendResult sres =
             backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (sres.diagnostics.optimized_this_frame) {
-            EXPECT_TRUE(sres.diagnostics.pose_variables <= sliding_window_cap);
+            EXPECT_TRUE(sres.diagnostics.active_pose_variables <= sliding_window_cap);
             global_map.sync_optimized_landmarks(sres.optimized_landmarks, sres.optimized_trajectory);
         }
     }
@@ -861,7 +861,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
         lap2_reloc_res = backend.update(raw_traj, global_map.landmarks(), mres.loop_closure);
         if (lap2_reloc_res.diagnostics.optimized_this_frame) {
             // Post-lap relocalization must remain inside the bounded sliding window (never full graph).
-            EXPECT_TRUE(lap2_reloc_res.diagnostics.pose_variables <= sliding_window_cap);
+            EXPECT_TRUE(lap2_reloc_res.diagnostics.active_pose_variables <= sliding_window_cap);
             global_map.sync_optimized_landmarks(
                 lap2_reloc_res.optimized_landmarks,
                 lap2_reloc_res.optimized_trajectory
@@ -888,7 +888,7 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
 
     // Lap-1 closure correction snapshot must not be overwritten by Lap-2 relocalization.
     EXPECT_NEAR(
-        utils::siValue(lap2_reloc_res.closure_correction.pose_translation_correction),
+        utils::siValue(lap2_reloc_res.closure_correction->pose_translation_correction),
         utils::siValue(lap1_snapshot_trans),
         1.0e-9
     );
@@ -1557,10 +1557,10 @@ void test_real_video_full_lap_loop_closure() {
         lcd.lap_completed,
         lcd.completed_lap_count,
         lcd.first_lap_completion_frame.value_or(0),
-        utils::siValue(last_slam_res.closure_correction.pose_translation_correction),
-        utils::degValue(last_slam_res.closure_correction.pose_yaw_correction),
-        utils::siValue(last_slam_res.closure_correction.median_landmark_shift),
-        utils::siValue(last_slam_res.closure_correction.max_landmark_shift),
+        utils::siValue(last_slam_res.closure_correction->pose_translation_correction),
+        utils::degValue(last_slam_res.closure_correction->pose_yaw_correction),
+        utils::siValue(last_slam_res.closure_correction->median_landmark_shift),
+        utils::siValue(last_slam_res.closure_correction->max_landmark_shift),
         lap2_map_drift_med_m,
         p50_ms,
         p95_ms,
@@ -1578,7 +1578,7 @@ void test_real_video_full_lap_loop_closure() {
     if (lcd.first_lap_completion_frame.has_value()) {
         EXPECT_TRUE(*lcd.first_lap_completion_frame >= 400);
     }
-    EXPECT_TRUE(last_slam_res.closure_correction.has_correction);
+    EXPECT_TRUE(last_slam_res.closure_correction->has_correction);
     // Verify SLAM/map quality across Lap 2: no duplicate landmark explosion and stable Pass-1 map.
     EXPECT_TRUE(last_map_res.map.diagnostics.confirmed_landmarks >= 120);
     EXPECT_TRUE(last_map_res.map.diagnostics.confirmed_landmarks <= 155);

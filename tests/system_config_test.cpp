@@ -127,8 +127,8 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         loaded.global_map.reobservation_min_frame_gap == def.global_map.reobservation_min_frame_gap &&
             loaded.loop_closure.reobservation_min_frame_gap ==
                 def.loop_closure.reobservation_min_frame_gap &&
-            loaded.slam_backend.reobservation_min_frame_gap ==
-                def.slam_backend.reobservation_min_frame_gap,
+            loaded.slam_backend.cadence.reobservation_min_frame_gap ==
+                def.slam_backend.cadence.reobservation_min_frame_gap,
         "shared reobservation_min_frame_gap parity"
     );
     expect_true(
@@ -198,9 +198,9 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "loop_closure.track_lock_anchor_consistency_inlier_scale"
     );
     expect_true(
-        loaded.slam_backend.relocalization_anchor_min_matches ==
-            def.slam_backend.relocalization_anchor_min_matches,
-        "slam_backend.relocalization_anchor_min_matches"
+        loaded.slam_backend.relocalization.anchor_min_matches ==
+            def.slam_backend.relocalization.anchor_min_matches,
+        "slam_backend.relocalization.anchor_min_matches"
     );
     expect_near(
         loaded.slam_backend.optimizer.lm_min_shrink_factor,
@@ -270,19 +270,19 @@ slam_backend:
 
     expect_true(cfg.global_map.reobservation_min_frame_gap == 120, "reobs gap -> global_map");
     expect_true(cfg.loop_closure.reobservation_min_frame_gap == 120, "reobs gap -> loop_closure");
-    expect_true(cfg.slam_backend.reobservation_min_frame_gap == 120, "reobs gap -> slam_backend");
+    expect_true(cfg.slam_backend.cadence.reobservation_min_frame_gap == 120, "reobs gap -> slam_backend");
 
     expect_near(cfg.cone_tracker.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> cone_tracker");
     expect_near(cfg.global_map.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> global_map");
 
     expect_near(utils::siValue(cfg.odometry.registration.noise_model.longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> registration");
-    expect_near(utils::siValue(cfg.slam_backend.cone_longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> slam_backend");
+    expect_near(utils::siValue(cfg.slam_backend.observation.cone_longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> slam_backend");
 
     expect_near(cfg.global_map.repeated_observation_information_gain, 0.50, 1e-12, "info gain -> global_map");
-    expect_near(cfg.slam_backend.repeated_observation_information_gain, 0.50, 1e-12, "info gain -> slam_backend");
+    expect_near(cfg.slam_backend.observation.repeated_observation_information_gain, 0.50, 1e-12, "info gain -> slam_backend");
 
     expect_near(utils::siValue(cfg.odometry.coasting_trans_sigma_per_frame), 0.40, 1e-12, "fallback trans -> odometry");
-    expect_near(utils::siValue(cfg.slam_backend.fallback_rel_trans_sigma), 0.40, 1e-12, "fallback trans -> slam_backend");
+    expect_near(utils::siValue(cfg.slam_backend.backbone.fallback_rel_trans_sigma), 0.40, 1e-12, "fallback trans -> slam_backend");
 
     expect_true(cfg.slam_backend.optimizer.method == slam::SolverMethod::GaussNewton, "solver method override");
     expect_true(cfg.slam_backend.optimizer.max_iterations == 15, "optimizer max_iterations override");

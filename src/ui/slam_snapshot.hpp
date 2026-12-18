@@ -75,7 +75,9 @@ struct SlamSnapshot {
     mapping::GlobalMapDiagnostics map_diagnostics{};
     estimator::SlamOptimizationDiagnostics slam_diagnostics{};
     loop_closure::LoopClosureResult loop_closure{};
-    estimator::LoopClosureCorrectionSnapshot closure_correction{};
+    std::shared_ptr<const estimator::LoopClosureCorrectionSnapshot> closure_correction{
+        estimator::empty_closure_correction_snapshot()
+    };
     planning::TrackReconstructionResult track_reconstruction{};
 };
 
@@ -260,7 +262,9 @@ struct SlamSnapshot {
         .map_diagnostics = map_res.diagnostics,
         .slam_diagnostics = slam_res.diagnostics,
         .loop_closure = loop_res,
-        .closure_correction = slam_res.closure_correction,
+        .closure_correction = slam_res.closure_correction
+            ? slam_res.closure_correction
+            : estimator::empty_closure_correction_snapshot(),
         .track_reconstruction = std::move(track_reconstruction)
     };
 }

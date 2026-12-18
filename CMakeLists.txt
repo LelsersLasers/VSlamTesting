@@ -165,6 +165,11 @@ target_link_libraries(vslam_loop_closure PUBLIC
 
 # 10. Estimator backend bridging map/trajectory/loop-closure into the factor-graph SLAM solver.
 add_library(vslam_estimator STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/active_window_selector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/closure_correction_tracker.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/kinematic_synchronizer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/observation_factor_policy.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/relocalization_bridge.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/estimator/slam_problem_builder.cpp"
 )

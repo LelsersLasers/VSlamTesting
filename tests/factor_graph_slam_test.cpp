@@ -782,33 +782,33 @@ void test_anti_double_counting_and_bridge_relative_pose_policy() {
     }
 
     estimator::SlamBackendConfig pure_cfg;
-    pure_cfg.planar_arc_lateral_sigma = utils::length(0.0);
-    pure_cfg.constant_velocity_lon_sigma = utils::length(0.0);
-    pure_cfg.cone_longitudinal_sigma_floor = utils::length(0.0);
-    pure_cfg.cone_lateral_sigma_floor = utils::length(0.0);
-    pure_cfg.depth_correlation_rho = 0.0;
-    pure_cfg.min_landmark_positional_sigma = utils::length(0.0);
-    pure_cfg.repeated_observation_information_gain = 1.0;
-    pure_cfg.huber_cone_threshold = 0.0;
-    pure_cfg.huber_relative_pose_threshold = 0.0;
+    pure_cfg.backbone.planar_arc_lateral_sigma = utils::length(0.0);
+    pure_cfg.backbone.constant_velocity_lon_sigma = utils::length(0.0);
+    pure_cfg.observation.cone_longitudinal_sigma_floor = utils::length(0.0);
+    pure_cfg.observation.cone_lateral_sigma_floor = utils::length(0.0);
+    pure_cfg.observation.depth_correlation_rho = 0.0;
+    pure_cfg.observation.min_landmark_positional_sigma = utils::length(0.0);
+    pure_cfg.observation.repeated_observation_information_gain = 1.0;
+    pure_cfg.observation.huber_cone_threshold = 0.0;
+    pure_cfg.backbone.huber_relative_pose_threshold = 0.0;
 
-    // 1. Two-pose problem [P0, P1]: UnconstrainedPosesOnly must NOT add a RelativePoseFactor.
+    // 1. Two-pose problem [P0, P1]: UnconstrainedOnly must NOT add a RelativePoseFactor.
     const std::vector<odometry::TrajectoryNode> two_poses = {n0, n1};
     const estimator::BuiltSlamProblem no_double_prob =
         estimator::build_slam_problem(two_poses, landmarks, pure_cfg);
     EXPECT_TRUE(no_double_prob.relative_pose_factor_count == 0);
     EXPECT_TRUE(no_double_prob.cone_factor_count == 6);
 
-    // Explicit `use_differential_backbone = false` must also honor UnconstrainedPosesOnly when depth_correlation_rho > 0.
+    // Explicit `BackboneMode::UnconstrainedOnly` must also skip RelativePoseFactor when depth_correlation_rho > 0.
     estimator::SlamBackendConfig explicit_non_backbone_cfg = pure_cfg;
-    explicit_non_backbone_cfg.depth_correlation_rho = 1.0;
-    explicit_non_backbone_cfg.use_differential_backbone = false;
+    explicit_non_backbone_cfg.observation.depth_correlation_rho = 1.0;
+    explicit_non_backbone_cfg.backbone.mode = estimator::BackboneMode::UnconstrainedOnly;
     const estimator::BuiltSlamProblem explicit_no_rel_prob =
         estimator::build_slam_problem(two_poses, landmarks, explicit_non_backbone_cfg);
     EXPECT_TRUE(explicit_no_rel_prob.relative_pose_factor_count == 0);
 
     estimator::SlamBackendConfig double_counted_cfg = pure_cfg;
-    double_counted_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
+    double_counted_cfg.backbone.mode = estimator::BackboneMode::AlwaysRaw;
     const estimator::BuiltSlamProblem double_prob =
         estimator::build_slam_problem(two_poses, landmarks, double_counted_cfg);
     EXPECT_TRUE(double_prob.relative_pose_factor_count == 1);
@@ -969,8 +969,8 @@ void test_variable_dt_constant_velocity_motion_factor() {
         odometry::TrajectoryNode{.pose_id = utils::PoseId{3}, .frame_index = utils::FrameIndex{5}, .timestamp = utils::duration(0.16), .world_from_vehicle = pose2, .relative_motion = step2}
     };
     estimator::SlamBackendConfig cfg;
-    cfg.planar_arc_lateral_sigma = utils::length(0.0);
-    cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Never;
+    cfg.backbone.planar_arc_lateral_sigma = utils::length(0.0);
+    cfg.backbone.mode = estimator::BackboneMode::None;
     const estimator::BuiltSlamProblem prob = estimator::build_slam_problem(uneven_traj, {}, cfg);
     // 1 PosePriorFactor + 1 ConstantVelocityMotionFactor = 2 factors, with zero cost on steady-velocity arc.
     EXPECT_TRUE(prob.graph.size() == 2);
@@ -1018,8 +1018,8 @@ void test_first_observation_high_variance_gate() {
     lm.observation_count = 3;
 
     estimator::SlamBackendConfig cfg;
-    cfg.max_cone_factor_variance = utils::area(6.25);
-    cfg.huber_cone_threshold = 0.0;
+    cfg.observation.max_cone_factor_variance = utils::area(6.25);
+    cfg.observation.huber_cone_threshold = 0.0;
     const estimator::BuiltSlamProblem prob = estimator::build_slam_problem(traj, {lm}, cfg);
     EXPECT_TRUE(prob.cone_factor_count == 2);
 
@@ -1048,10 +1048,10 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
 
     mapping::GlobalConeMap global_map(cal);
     estimator::SlamBackendConfig backend_cfg;
-    backend_cfg.optimize_every_n_frames = 2;
-    backend_cfg.planar_arc_lateral_sigma = utils::length(0.0);
-    backend_cfg.constant_velocity_lon_sigma = utils::length(0.0);
-    backend_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
+    backend_cfg.cadence.optimize_every_n_frames = 2;
+    backend_cfg.backbone.planar_arc_lateral_sigma = utils::length(0.0);
+    backend_cfg.backbone.constant_velocity_lon_sigma = utils::length(0.0);
+    backend_cfg.backbone.mode = estimator::BackboneMode::DifferentialBackbone;
     estimator::SlamBackend backend(backend_cfg);
 
     auto make_track = [](uint64_t tid, uint64_t f, const utils::Position2d& local_pos, double var_m2) {
@@ -1176,10 +1176,10 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
 
     mapping::GlobalConeMap global_map(cal);
     estimator::SlamBackendConfig backend_cfg;
-    backend_cfg.optimize_every_n_frames = 1;
-    backend_cfg.planar_arc_lateral_sigma = utils::length(0.0);
-    backend_cfg.constant_velocity_lon_sigma = utils::length(0.0);
-    backend_cfg.relative_pose_policy = estimator::RelativePoseFactorPolicy::Always;
+    backend_cfg.cadence.optimize_every_n_frames = 1;
+    backend_cfg.backbone.planar_arc_lateral_sigma = utils::length(0.0);
+    backend_cfg.backbone.constant_velocity_lon_sigma = utils::length(0.0);
+    backend_cfg.backbone.mode = estimator::BackboneMode::DifferentialBackbone;
     estimator::SlamBackend backend(backend_cfg);
     std::vector<odometry::TrajectoryNode> raw_traj;
 
@@ -1344,7 +1344,7 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         drifted_yaw_traj,
         global_map.landmarks(),
         backend_cfg,
-        &backend.warm_start_state()
+        estimator::SlamBuildContext{.warm_start_state = &backend.warm_start_state()}
     );
     EXPECT_TRUE(built_with_raw_yaw_drift.cone_factor_count == final_slam_res.diagnostics.cone_factors);
 }
@@ -1450,6 +1450,7 @@ void test_video_sequence_factor_graph_slam() {
     cap.set(cv::CAP_PROP_POS_FRAMES, 300.0);
     double max_backend_ms = 0.0;
     estimator::SlamBackendResult last_slam_res{};
+    std::vector<mapping::OptimizedLandmarkEstimate> last_opt_landmarks{};
 
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
@@ -1466,6 +1467,7 @@ void test_video_sequence_factor_graph_slam() {
         const auto t0 = std::chrono::steady_clock::now();
         last_slam_res = online_backend.update(online_odom.trajectory(), online_map.landmarks());
         if (last_slam_res.diagnostics.optimized_this_frame) {
+            last_opt_landmarks = last_slam_res.optimized_landmarks;
             online_map.sync_optimized_landmarks(
                 last_slam_res.optimized_landmarks,
                 last_slam_res.optimized_trajectory
@@ -1479,7 +1481,7 @@ void test_video_sequence_factor_graph_slam() {
     }
 
     EXPECT_TRUE(last_slam_res.optimized_trajectory.size() == 80);
-    EXPECT_TRUE(last_slam_res.optimized_landmarks.size() >= 12);
+    EXPECT_TRUE(last_opt_landmarks.size() >= 12);
     EXPECT_TRUE(last_slam_res.current_pose_covariance.all_finite());
     EXPECT_TRUE(last_slam_res.current_pose_covariance.trace() > 0.0);
 
@@ -1494,7 +1496,7 @@ void test_video_sequence_factor_graph_slam() {
         utils::siValue(utils::distance(last_slam_res.current_pose.translation, raw_corner_end.translation)) < 5.0
     );
 
-    for (const mapping::OptimizedLandmarkEstimate& lm_est : last_slam_res.optimized_landmarks) {
+    for (const mapping::OptimizedLandmarkEstimate& lm_est : last_opt_landmarks) {
         const Eigen::Vector2d pos_m = utils::siValue(lm_est.position);
         const Eigen::Matrix2d cov_m2 = utils::siValue(lm_est.marginal_covariance);
         EXPECT_TRUE(pos_m.allFinite());
@@ -1504,8 +1506,8 @@ void test_video_sequence_factor_graph_slam() {
 
     std::println(
         "[Video Online Corner SLAM (f=300..380)] poses: {} | opt_landmarks: {} | cone_factors: {} | rel_factors: {} | max_backend_ms: {:.2f} ms",
-        last_slam_res.diagnostics.pose_variables,
-        last_slam_res.optimized_landmarks.size(),
+        last_slam_res.diagnostics.total_trajectory_poses,
+        last_opt_landmarks.size(),
         last_slam_res.diagnostics.cone_factors,
         last_slam_res.diagnostics.relative_pose_factors,
         max_backend_ms
@@ -1524,6 +1526,7 @@ void test_video_sequence_factor_graph_slam() {
     ext_backend_ms_samples.reserve(360);
     double max_ext_backend_ms = 0.0;
     estimator::SlamBackendResult ext_last_res{};
+    size_t ext_last_opt_landmark_count = 0;
 
     for (int32_t f = 0; f < 360 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
@@ -1540,6 +1543,7 @@ void test_video_sequence_factor_graph_slam() {
         const auto t0 = std::chrono::steady_clock::now();
         ext_last_res = ext_backend.update(ext_odom.trajectory(), ext_map.landmarks());
         if (ext_last_res.diagnostics.optimized_this_frame) {
+            ext_last_opt_landmark_count = ext_last_res.optimized_landmarks.size();
             ext_map.sync_optimized_landmarks(
                 ext_last_res.optimized_landmarks,
                 ext_last_res.optimized_trajectory
@@ -1551,7 +1555,7 @@ void test_video_sequence_factor_graph_slam() {
             std::chrono::duration<double, std::milli>(t1 - t0).count();
         ext_backend_ms_samples.push_back(step_ms);
         max_ext_backend_ms = std::max(max_ext_backend_ms, step_ms);
-        EXPECT_TRUE(ext_last_res.diagnostics.pose_variables == ext_odom.trajectory().size());
+        EXPECT_TRUE(ext_last_res.diagnostics.total_trajectory_poses == ext_odom.trajectory().size());
     }
 
     std::ranges::sort(ext_backend_ms_samples);
@@ -1566,7 +1570,7 @@ void test_video_sequence_factor_graph_slam() {
         "[Video Extended Scaling & Cadence (f=0..360)] poses: {} | optimized_frames: {}/360 | opt_landmarks: {} | p95_backend_ms: {:.2f} ms | max_backend_ms: {:.2f} ms",
         ext_last_res.optimized_trajectory.size(),
         optimized_frame_count,
-        ext_last_res.optimized_landmarks.size(),
+        ext_last_opt_landmark_count,
         p95_ext_backend_ms,
         max_ext_backend_ms
     );
@@ -1580,7 +1584,7 @@ void test_video_sequence_factor_graph_slam() {
 
 void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     estimator::SlamBackendConfig cfg;
-    cfg.optimize_every_n_frames = 3;
+    cfg.cadence.optimize_every_n_frames = 3;
     estimator::SlamBackend backend(cfg);
 
     const std::vector<utils::Position2d> gt_cones = {
@@ -1671,7 +1675,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
     // prematurely latch post-lap sliding-window anchoring before Lap 1 actually completes.
     {
         estimator::SlamBackendConfig tiny_win_cfg = cfg;
-        tiny_win_cfg.closed_loop_sliding_pose_window = 2;
+        tiny_win_cfg.windowing.closed_loop_sliding_pose_window = 2;
         estimator::SlamBackend grid_backend(tiny_win_cfg);
         (void)grid_backend.update(raw_traj, landmarks);
 
@@ -1710,7 +1714,7 @@ void test_post_lap_relocalization_bridges_dropout_trajectory_span() {
         });
         const estimator::SlamBackendResult after_grid = grid_backend.update(grid_traj, landmarks);
         EXPECT_TRUE(after_grid.diagnostics.optimized_this_frame);
-        EXPECT_TRUE(after_grid.diagnostics.pose_variables == grid_traj.size());
+        EXPECT_TRUE(after_grid.diagnostics.active_pose_variables == grid_traj.size());
     }
 
     // Frame 100: Complete Lap 1 back at origin (latches full_lap_closure_optimized_).
@@ -1905,7 +1909,8 @@ void test_slam_snapshot_retroactive_publication() {
     slam_res.diagnostics = estimator::SlamOptimizationDiagnostics{
         .optimized_this_frame = true,
         .status = slam::OptimizationStatus::ConvergedStepNorm,
-        .pose_variables = 2,
+        .active_pose_variables = 2,
+        .total_trajectory_poses = 2,
         .landmark_variables = 1,
         .cone_factors = 2,
         .relative_pose_factors = 0,

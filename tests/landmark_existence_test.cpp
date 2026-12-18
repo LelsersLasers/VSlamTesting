@@ -22,6 +22,7 @@
 #include "odometry/monocular_odometry.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
+#include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -588,7 +589,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
     mapping::GlobalConeMap gmap(cal);
     loop_closure::LoopCloser lc;
     estimator::SlamBackendConfig backend_cfg{};
-    backend_cfg.optimize_every_n_frames = 4;
+    backend_cfg.cadence.optimize_every_n_frames = 4;
     estimator::SlamBackend backend(backend_cfg);
 
     const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate = {
@@ -658,6 +659,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
     geometry::Pose2d lap1_mid_pose_snapshot{};
     bool captured_lap1_snapshot = false;
     estimator::SlamBackendResult final_sres{};
+    std::vector<mapping::OptimizedLandmarkEstimate> last_opt_landmarks{};
 
     for (uint64_t f = 110; f <= 125; ++f) {
         const geometry::Pose2d pose = geometry::Pose2d::identity();
@@ -670,6 +672,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
             loop_closure::step_map_with_loop_closure(gmap, lc, tracks, pred);
         final_sres = backend.update(raw_traj, gmap.landmarks(), mres.loop_closure);
         if (final_sres.diagnostics.optimized_this_frame) {
+            last_opt_landmarks = final_sres.optimized_landmarks;
             gmap.sync_optimized_landmarks(final_sres.optimized_landmarks, final_sres.optimized_trajectory);
         }
         if (f == 111) {
@@ -677,7 +680,9 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
             captured_lap1_snapshot = true;
         }
         if (gmap.landmarks()[4].status == mapping::LandmarkStatus::Rejected) {
-            // Immediately on the rejection frame (even if non-optimizing!), optimized_landmarks must omit stray_id.
+            // Immediately on the rejection frame (even if non-optimizing!), warm-start and any emitted
+            // optimized_landmarks must omit stray_id.
+            EXPECT_TRUE(!backend.warm_start_state().contains(slam::landmark_variable_id(stray_id)));
             for (const mapping::OptimizedLandmarkEstimate& opt_lm : final_sres.optimized_landmarks) {
                 EXPECT_TRUE(opt_lm.id != stray_id);
             }
@@ -686,7 +691,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
 
     EXPECT_TRUE(captured_lap1_snapshot);
     EXPECT_TRUE(gmap.landmarks()[4].status == mapping::LandmarkStatus::Rejected);
-    EXPECT_TRUE(final_sres.optimized_landmarks.size() == 4);
+    EXPECT_TRUE(last_opt_landmarks.size() == 4);
     EXPECT_TRUE(
         utils::distance(
             final_sres.optimized_trajectory[50].world_from_vehicle.translation,
