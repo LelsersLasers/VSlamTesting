@@ -239,10 +239,10 @@ void test_state_blocks_and_manifold_wrapping() {
     // Verify deep copy semantics isolate trial increments from original State.
     slam::State trial = state;
     Eigen::Vector3d pose_step(0.5, -0.3, 0.15);
-    trial.block(p1).apply_increment(pose_step);
+    trial.apply_increment(p1, pose_step);
 
     Eigen::Vector2d lm_step(-0.25, 0.75);
-    trial.block(l1).apply_increment(lm_step);
+    trial.apply_increment(l1, lm_step);
 
     EXPECT_TRUE(std::abs(utils::siValue(state.pose(p1).yaw) - 3.10) < 1.0e-12);
     EXPECT_TRUE(std::abs(utils::siValue(trial.pose(p1).x()) - 4.0) < 1.0e-12);
@@ -322,21 +322,10 @@ void test_analytical_vs_numerical_jacobians() {
         cov3
     );
     EXPECT_TRUE(slam::check_factor_jacobians(prior_factor, state, 1.0e-6, 1.0e-7).passed);
-
-    const slam::PosePriorFactor prior_from_info =
-        slam::PosePriorFactor::from_information(
-            p_wrap,
-            prior_factor.prior_pose(),
-            cov3.inverse()
-        );
-    Eigen::VectorXd res_cov;
-    Eigen::VectorXd res_info;
-    slam::JacobianBlocks jac_cov;
-    slam::JacobianBlocks jac_info;
-    prior_factor.evaluate(state, res_cov, jac_cov);
-    prior_from_info.evaluate(state, res_info, jac_info);
-    EXPECT_TRUE((res_cov - res_info).norm() < 1.0e-11);
-    EXPECT_TRUE((jac_cov[0].matrix - jac_info[0].matrix).norm() < 1.0e-11);
+    EXPECT_TRUE(
+        (prior_factor.sqrt_information().transpose() * prior_factor.sqrt_information() - cov3.inverse())
+            .norm() < 1.0e-11
+    );
 
     for (utils::VariableId pid : {p0, p1, p_wrap}) {
         const slam::ConeObservationFactor cone_factor(

@@ -114,6 +114,13 @@ void apply_state_increment(
     const Eigen::VectorXd& step
 );
 
+// Adds a uniform Tikhonov diagonal floor $\epsilon I$ in place to every column's diagonal entry
+// of a compressed column-major sparse Hessian without altering its sparsity pattern.
+void add_sparse_diagonal_floor_in_place(
+    Eigen::SparseMatrix<double>& hessian,
+    double reg_floor
+) noexcept;
+
 // Evaluates all factors and assembles the sparse Jacobian $\tilde{J}$ and normal equations $H \Delta\mathbf{x} = -\mathbf{g}$.
 [[nodiscard]] LinearizedSystem assemble_linear_system(
     const FactorGraph& graph,

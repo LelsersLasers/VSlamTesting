@@ -123,6 +123,7 @@ add_library(vslam_slam STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/factors.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/jacobian_checker.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/marginal_covariance.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/motion_factors.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/optimizer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/robust_loss.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/slam/state.cpp"

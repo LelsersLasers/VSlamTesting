@@ -44,7 +44,7 @@ LinearizationLayout build_linearization_layout(const State& state) {
 
     Eigen::Index offset = 0;
     for (const State::VariableEntry& entry : state.entries()) {
-        const int32_t dim = entry.block().tangent_dim();
+        const int32_t dim = entry.tangent_dim();
         layout.entries.push_back(VariableLayoutEntry{
             .variable_id = entry.id,
             .col_offset = offset,
@@ -66,9 +66,37 @@ void apply_state_increment(
         throw std::invalid_argument("Step vector dimension does not match LinearizationLayout");
     }
 
+    // Parallel linear scan over sorted state and layout entries eliminates O(V log V) binary searches.
+    const std::span<State::VariableEntry> state_entries = state.mutable_entries();
+    size_t s_idx = 0;
     for (const VariableLayoutEntry& entry : layout.entries) {
+        while (s_idx < state_entries.size() && state_entries[s_idx].id < entry.variable_id) {
+            ++s_idx;
+        }
         const auto dim = static_cast<Eigen::Index>(entry.tangent_dim);
-        state.block(entry.variable_id).apply_increment(step.segment(entry.col_offset, dim));
+        if (s_idx < state_entries.size() && state_entries[s_idx].id == entry.variable_id) {
+            state_entries[s_idx].apply_increment(step.segment(entry.col_offset, dim));
+            ++s_idx;
+        } else {
+            state.apply_increment(entry.variable_id, step.segment(entry.col_offset, dim));
+        }
+    }
+}
+
+void add_sparse_diagonal_floor_in_place(
+    Eigen::SparseMatrix<double>& hessian,
+    double reg_floor
+) noexcept {
+    if (reg_floor == 0.0) {
+        return;
+    }
+    for (Eigen::Index col = 0; col < hessian.outerSize(); ++col) {
+        for (Eigen::SparseMatrix<double>::InnerIterator it(hessian, col); it; ++it) {
+            if (it.row() == col) {
+                it.valueRef() += reg_floor;
+                break;
+            }
+        }
     }
 }
 

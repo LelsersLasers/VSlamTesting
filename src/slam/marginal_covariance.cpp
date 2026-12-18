@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -207,17 +206,7 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
         return MarginalCovariances{};
     }
 
-    const double reg = std::max(0.0, diagonal_regularization);
-    if (reg > 0.0) {
-        for (Eigen::Index col = 0; col < sys.hessian.outerSize(); ++col) {
-            for (Eigen::SparseMatrix<double>::InnerIterator it(sys.hessian, col); it; ++it) {
-                if (it.row() == col) {
-                    it.valueRef() += reg;
-                    break;
-                }
-            }
-        }
-    }
+    add_sparse_diagonal_floor_in_place(sys.hessian, std::max(0.0, diagonal_regularization));
 
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> local_ldlt;
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>& ldlt =
@@ -237,20 +226,28 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
             Eigen::SparseMatrix<double>(ldlt.matrixL()),
             ldlt.vectorD()
         );
+    const Eigen::SparseMatrix<double>* z_ptr = takahashi_z.has_value() ? &(*takahashi_z) : nullptr;
 
     MarginalCovariances marginals;
+    auto extract_and_store = [&](const VariableLayoutEntry& entry) -> bool {
+        Eigen::MatrixXd cov_block = extract_variable_covariance_block(
+            entry,
+            ldlt,
+            z_ptr,
+            sys.layout.total_tangent_dim
+        );
+        if (!cov_block.allFinite()) {
+            return false;
+        }
+        marginals.insert(entry.variable_id, std::move(cov_block));
+        return true;
+    };
+
     if (target_variables.empty()) {
         for (const VariableLayoutEntry& entry : sys.layout.entries) {
-            Eigen::MatrixXd cov_block = extract_variable_covariance_block(
-                entry,
-                ldlt,
-                takahashi_z.has_value() ? &(*takahashi_z) : nullptr,
-                sys.layout.total_tangent_dim
-            );
-            if (!cov_block.allFinite()) {
+            if (!extract_and_store(entry)) {
                 return std::nullopt;
             }
-            marginals.insert(entry.variable_id, std::move(cov_block));
         }
     } else {
         for (utils::VariableId vid : target_variables) {
@@ -258,17 +255,9 @@ std::optional<MarginalCovariances> compute_marginal_covariances(
             if (!idx.has_value()) {
                 continue;
             }
-            const VariableLayoutEntry& entry = sys.layout.entries[*idx];
-            Eigen::MatrixXd cov_block = extract_variable_covariance_block(
-                entry,
-                ldlt,
-                takahashi_z.has_value() ? &(*takahashi_z) : nullptr,
-                sys.layout.total_tangent_dim
-            );
-            if (!cov_block.allFinite()) {
+            if (!extract_and_store(sys.layout.entries[*idx])) {
                 return std::nullopt;
             }
-            marginals.insert(entry.variable_id, std::move(cov_block));
         }
     }
 

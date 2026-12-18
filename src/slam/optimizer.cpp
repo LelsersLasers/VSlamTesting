@@ -54,45 +54,64 @@ struct AnalyzedPatternCache {
     }
 };
 
-// Returns a copy of hessian with Marquardt diagonal damping $H_\lambda = H + \text{diag}(\mathbf{d}_\lambda)$,
-// where $d_{\lambda,i} = \lambda \max(d_{\min}, H_{ii})$, without altering the compressed sparsity pattern.
-[[nodiscard]] Eigen::SparseMatrix<double> build_damped_hessian(
-    const Eigen::SparseMatrix<double>& hessian,
-    double lambda,
-    double diag_floor,
-    Eigen::VectorXd& damping_diag
-) {
-    Eigen::SparseMatrix<double> damped = hessian;
-    damping_diag.setZero(damped.cols());
-    for (Eigen::Index col = 0; col < damped.outerSize(); ++col) {
-        for (Eigen::SparseMatrix<double>::InnerIterator it(damped, col); it; ++it) {
-            if (it.row() == col) {
-                const double d_col = lambda * std::max(diag_floor, it.value());
-                damping_diag(col) = d_col;
-                it.valueRef() += d_col;
-                break;
-            }
-        }
-    }
-    return damped;
-}
+// Precomputes flat `valuePtr()` offsets and original values for every column's diagonal entry in a CSC Hessian,
+// enabling zero-copy in-place Marquardt damping and exact restoration across LM trials.
+struct SparseDiagonalCache {
+    std::vector<Eigen::Index> value_offsets{};
+    std::vector<double> base_values{};
 
-// Adds a uniform Tikhonov floor $\epsilon I$ to the existing diagonal entries of hessian.
-[[nodiscard]] Eigen::SparseMatrix<double> add_diagonal_floor(
-    const Eigen::SparseMatrix<double>& hessian,
-    double reg_floor
-) {
-    Eigen::SparseMatrix<double> reg = hessian;
-    for (Eigen::Index col = 0; col < reg.outerSize(); ++col) {
-        for (Eigen::SparseMatrix<double>::InnerIterator it(reg, col); it; ++it) {
-            if (it.row() == col) {
-                it.valueRef() += reg_floor;
-                break;
+    void extract(const Eigen::SparseMatrix<double>& hessian) {
+        const auto num_cols = static_cast<size_t>(hessian.cols());
+        this->value_offsets.assign(num_cols, -1);
+        this->base_values.assign(num_cols, 0.0);
+
+        const auto* outer = hessian.outerIndexPtr();
+        const auto* inner = hessian.innerIndexPtr();
+        const double* vals = hessian.valuePtr();
+        for (Eigen::Index col = 0; col < hessian.cols(); ++col) {
+            const auto start = static_cast<Eigen::Index>(outer[col]);
+            const auto end = static_cast<Eigen::Index>(outer[col + 1]);
+            for (Eigen::Index k = start; k < end; ++k) {
+                if (static_cast<Eigen::Index>(inner[k]) == col) {
+                    this->value_offsets[static_cast<size_t>(col)] = k;
+                    this->base_values[static_cast<size_t>(col)] = vals[k];
+                    break;
+                }
             }
         }
     }
-    return reg;
-}
+
+    void apply_damping(
+        Eigen::SparseMatrix<double>& hessian,
+        double lambda,
+        double diag_floor,
+        Eigen::VectorXd& damping_diag
+    ) const noexcept {
+        const auto num_cols = static_cast<Eigen::Index>(this->value_offsets.size());
+        damping_diag.setZero(num_cols);
+        double* vals = hessian.valuePtr();
+        for (size_t col = 0; col < this->value_offsets.size(); ++col) {
+            const Eigen::Index offset = this->value_offsets[col];
+            if (offset < 0) {
+                continue;
+            }
+            const double base = this->base_values[col];
+            const double d_col = lambda * std::max(diag_floor, base);
+            damping_diag(static_cast<Eigen::Index>(col)) = d_col;
+            vals[offset] = base + d_col;
+        }
+    }
+
+    void restore(Eigen::SparseMatrix<double>& hessian) const noexcept {
+        double* vals = hessian.valuePtr();
+        for (size_t col = 0; col < this->value_offsets.size(); ++col) {
+            const Eigen::Index offset = this->value_offsets[col];
+            if (offset >= 0) {
+                vals[offset] = this->base_values[col];
+            }
+        }
+    }
+};
 
 // Solves $A \Delta\mathbf{x} = \mathbf{rhs}$ using a pre-analyzed SimplicialLDLT solver,
 // falling back to rank-revealing SparseQR if LDLT encounters numerical indefiniteness.
@@ -122,6 +141,39 @@ struct AnalyzedPatternCache {
     return fallback_sol;
 }
 
+void publish_linearized_system(
+    LinearizedSystem* final_linearization,
+    LinearizedSystem&& sys,
+    const AnalyzedPatternCache& pattern_cache,
+    const std::shared_ptr<Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>>& ldlt
+) {
+    if (final_linearization == nullptr) {
+        return;
+    }
+    if (pattern_cache.matches(sys.hessian)) {
+        sys.analyzed_ldlt = ldlt;
+    }
+    *final_linearization = std::move(sys);
+}
+
+void finalize_updated_state(
+    const FactorGraph& graph,
+    const State& state,
+    OptimizationSummary& summary,
+    LinearizedSystem* final_linearization,
+    const AnalyzedPatternCache& pattern_cache,
+    const std::shared_ptr<Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>>& ldlt
+) {
+    if (final_linearization == nullptr) {
+        return;
+    }
+    LinearizedSystem final_sys = assemble_linear_system(graph, state);
+    summary.final_cost = final_sys.cost;
+    summary.final_gradient_inf_norm =
+        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
+    publish_linearized_system(final_linearization, std::move(final_sys), pattern_cache, ldlt);
+}
+
 [[nodiscard]] OptimizationSummary run_gauss_newton(
     const FactorGraph& graph,
     State& state,
@@ -131,15 +183,7 @@ struct AnalyzedPatternCache {
     OptimizationSummary summary;
     auto ldlt = std::make_shared<Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>>();
     AnalyzedPatternCache pattern_cache;
-
-    auto publish_final_system = [&](LinearizedSystem&& sys) {
-        if (final_linearization != nullptr) {
-            if (pattern_cache.matches(sys.hessian)) {
-                sys.analyzed_ldlt = ldlt;
-            }
-            *final_linearization = std::move(sys);
-        }
-    };
+    SparseDiagonalCache diag_cache;
 
     for (uint32_t iter = 0; iter < config.max_iterations; ++iter) {
         LinearizedSystem sys = assemble_linear_system(graph, state);
@@ -152,21 +196,24 @@ struct AnalyzedPatternCache {
 
         if (summary.final_gradient_inf_norm <= config.gradient_inf_tol) {
             summary.status = OptimizationStatus::ConvergedGradient;
-            publish_final_system(std::move(sys));
+            publish_linearized_system(final_linearization, std::move(sys), pattern_cache, ldlt);
             return summary;
         }
 
-        const Eigen::SparseMatrix<double> reg_h =
-            add_diagonal_floor(sys.hessian, config.gauss_newton_reg_floor);
-        if (!pattern_cache.matches(reg_h)) {
-            ldlt->analyzePattern(reg_h);
-            pattern_cache.record(reg_h);
+        if (!pattern_cache.matches(sys.hessian)) {
+            ldlt->analyzePattern(sys.hessian);
+            pattern_cache.record(sys.hessian);
         }
+
+        diag_cache.extract(sys.hessian);
+        add_sparse_diagonal_floor_in_place(sys.hessian, config.gauss_newton_reg_floor);
         const std::optional<Eigen::VectorXd> step =
-            solve_preanalyzed_sparse_system(*ldlt, reg_h, -sys.gradient);
+            solve_preanalyzed_sparse_system(*ldlt, sys.hessian, -sys.gradient);
+        diag_cache.restore(sys.hessian);
+
         if (!step.has_value()) {
             summary.status = OptimizationStatus::LinearSolverFailure;
-            publish_final_system(std::move(sys));
+            publish_linearized_system(final_linearization, std::move(sys), pattern_cache, ldlt);
             return summary;
         }
 
@@ -174,7 +221,7 @@ struct AnalyzedPatternCache {
         summary.final_step_norm = step->norm();
         if (summary.final_step_norm <= config.step_norm_tol) {
             summary.status = OptimizationStatus::ConvergedStepNorm;
-            publish_final_system(std::move(sys));
+            publish_linearized_system(final_linearization, std::move(sys), pattern_cache, ldlt);
             return summary;
         }
 
@@ -187,21 +234,13 @@ struct AnalyzedPatternCache {
         summary.final_cost = updated_cost;
         if (decrease >= 0.0 && rel_change <= config.relative_cost_tol) {
             summary.status = OptimizationStatus::ConvergedRelativeCost;
-            LinearizedSystem final_sys = assemble_linear_system(graph, state);
-            summary.final_cost = final_sys.cost;
-            summary.final_gradient_inf_norm =
-                final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
-            publish_final_system(std::move(final_sys));
+            finalize_updated_state(graph, state, summary, final_linearization, pattern_cache, ldlt);
             return summary;
         }
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
-    LinearizedSystem final_sys = assemble_linear_system(graph, state);
-    summary.final_cost = final_sys.cost;
-    summary.final_gradient_inf_norm =
-        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
-    publish_final_system(std::move(final_sys));
+    finalize_updated_state(graph, state, summary, final_linearization, pattern_cache, ldlt);
     return summary;
 }
 
@@ -214,16 +253,10 @@ struct AnalyzedPatternCache {
     OptimizationSummary summary;
     auto ldlt = std::make_shared<Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>>>();
     AnalyzedPatternCache pattern_cache;
+    SparseDiagonalCache diag_cache;
     Eigen::VectorXd damping_diag;
-
-    auto publish_final_system = [&](LinearizedSystem&& sys) {
-        if (final_linearization != nullptr) {
-            if (pattern_cache.matches(sys.hessian)) {
-                sys.analyzed_ldlt = ldlt;
-            }
-            *final_linearization = std::move(sys);
-        }
-    };
+    State candidate_scratch;
+    candidate_scratch.reserve(state.size());
 
     double lambda = std::clamp(config.initial_lambda, config.min_lambda, config.max_lambda);
     const double initial_nu = std::max(1.1, config.lm_initial_nu);
@@ -242,7 +275,7 @@ struct AnalyzedPatternCache {
 
         if (summary.final_gradient_inf_norm <= config.gradient_inf_tol) {
             summary.status = OptimizationStatus::ConvergedGradient;
-            publish_final_system(std::move(sys));
+            publish_linearized_system(final_linearization, std::move(sys), pattern_cache, ldlt);
             return summary;
         }
 
@@ -251,18 +284,19 @@ struct AnalyzedPatternCache {
             ldlt->analyzePattern(sys.hessian);
             pattern_cache.record(sys.hessian);
         }
+        diag_cache.extract(sys.hessian);
 
         bool step_accepted = false;
         bool any_linear_solve_succeeded = false;
         for (uint32_t trial = 0; trial < config.max_lm_trials; ++trial) {
-            const Eigen::SparseMatrix<double> damped_h = build_damped_hessian(
+            diag_cache.apply_damping(
                 sys.hessian,
                 lambda,
                 config.diagonal_damping_floor,
                 damping_diag
             );
             const std::optional<Eigen::VectorXd> step =
-                solve_preanalyzed_sparse_system(*ldlt, damped_h, -sys.gradient);
+                solve_preanalyzed_sparse_system(*ldlt, sys.hessian, -sys.gradient);
             if (!step.has_value()) {
                 lambda = std::min(config.max_lambda, lambda * nu);
                 nu *= nu_growth;
@@ -276,18 +310,24 @@ struct AnalyzedPatternCache {
                     (lambda <= config.initial_lambda * config.lm_inflated_lambda_factor) ||
                     (summary.final_gradient_inf_norm <= config.gradient_inf_tol);
                 if (trial == 0 && lambda_not_inflated) {
+                    diag_cache.restore(sys.hessian);
                     ++summary.iterations;
                     summary.status = OptimizationStatus::ConvergedStepNorm;
-                    publish_final_system(std::move(sys));
+                    publish_linearized_system(
+                        final_linearization,
+                        std::move(sys),
+                        pattern_cache,
+                        ldlt
+                    );
                     return summary;
                 }
                 // Step norm shrank only because lambda inflated across rejected trials at this state.
                 break;
             }
 
-            State candidate = state;
-            apply_state_increment(candidate, sys.layout, *step);
-            const double candidate_cost = graph.evaluate_cost(candidate);
+            candidate_scratch.copy_from(state);
+            apply_state_increment(candidate_scratch, sys.layout, *step);
+            const double candidate_cost = graph.evaluate_cost(candidate_scratch);
 
             // Exact damped trust-region quadratic model decrease:
             // $\Delta m = \frac{1}{2} \Delta\mathbf{x}^\top (\mathbf{d}_\lambda \odot \Delta\mathbf{x} - \mathbf{g})$.
@@ -302,7 +342,7 @@ struct AnalyzedPatternCache {
                 lambda = std::clamp(lambda * shrink, config.min_lambda, config.max_lambda);
                 nu = initial_nu;
 
-                state = std::move(candidate);
+                std::swap(state, candidate_scratch);
                 summary.final_cost = candidate_cost;
                 ++summary.iterations;
                 ++summary.accepted_steps;
@@ -311,11 +351,14 @@ struct AnalyzedPatternCache {
                 const double rel_decrease = actual_decrease / std::max(1.0, sys.cost);
                 if (rel_decrease <= config.relative_cost_tol) {
                     summary.status = OptimizationStatus::ConvergedRelativeCost;
-                    LinearizedSystem final_sys = assemble_linear_system(graph, state);
-                    summary.final_cost = final_sys.cost;
-                    summary.final_gradient_inf_norm =
-                        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
-                    publish_final_system(std::move(final_sys));
+                    finalize_updated_state(
+                        graph,
+                        state,
+                        summary,
+                        final_linearization,
+                        pattern_cache,
+                        ldlt
+                    );
                     return summary;
                 }
                 break;
@@ -329,6 +372,7 @@ struct AnalyzedPatternCache {
         }
 
         if (!step_accepted) {
+            diag_cache.restore(sys.hessian);
             ++summary.iterations;
             if (summary.accepted_steps > 0) {
                 summary.status = OptimizationStatus::TrustRegionStalled;
@@ -337,17 +381,13 @@ struct AnalyzedPatternCache {
             } else {
                 summary.status = OptimizationStatus::LinearSolverFailure;
             }
-            publish_final_system(std::move(sys));
+            publish_linearized_system(final_linearization, std::move(sys), pattern_cache, ldlt);
             return summary;
         }
     }
 
     summary.status = OptimizationStatus::MaxIterationsReached;
-    LinearizedSystem final_sys = assemble_linear_system(graph, state);
-    summary.final_cost = final_sys.cost;
-    summary.final_gradient_inf_norm =
-        final_sys.gradient.size() > 0 ? final_sys.gradient.lpNorm<Eigen::Infinity>() : 0.0;
-    publish_final_system(std::move(final_sys));
+    finalize_updated_state(graph, state, summary, final_linearization, pattern_cache, ldlt);
     return summary;
 }
 
