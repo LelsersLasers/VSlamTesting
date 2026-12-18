@@ -419,7 +419,8 @@ void test_real_video_full_lap_track_reconstruction() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
-        const auto tr = tracker.update(obs, dt);
+        const auto tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);
@@ -586,7 +587,8 @@ void test_chalmers_video_hairpin_progression() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto cones = detector.detect(masked);
         const auto local_obs = perception::project_detections_to_ground(local_mapper, cones);
-        const auto tr = tracker.update(local_obs, dt);
+        const auto tr =
+            tracker.update(local_obs, utils::FrameIndex{static_cast<uint64_t>(f)}, dt);
 
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);
         const odometry::OdometryResult pred_ores = backend.predict_odometry(raw_ores);

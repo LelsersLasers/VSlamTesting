@@ -86,12 +86,9 @@ tracking::ConeTrack make_test_track(
         .color = color,
         .color_evidence = {1.0, 0.0, 0.0, 0.0},
         .matched_detection_id = lobs.detection_id,
-        .last_mahalanobis = 0.2,
         .total_hits = hits,
         .consecutive_hits = hits,
-        .missed_frames = 0,
-        .created_frame = frame_index,
-        .last_seen_frame = frame_index
+        .missed_frames = 0
     };
 }
 
@@ -1433,7 +1430,8 @@ void test_real_video_full_lap_loop_closure() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
-        const auto tr = tracker.update(obs, dt);
+        const auto tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         const auto t0 = std::chrono::steady_clock::now();
         const odometry::OdometryResult raw_ores = odom.update(tr.tracks, dt);

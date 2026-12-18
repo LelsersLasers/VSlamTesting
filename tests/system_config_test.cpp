@@ -92,10 +92,10 @@ void test_top_level_yaml_strict_and_matches_defaults() {
 
     // Tracking & odometry
     expect_near(
-        loaded.cone_tracker.mahalanobis_gate,
-        def.cone_tracker.mahalanobis_gate,
+        loaded.cone_tracker.association.mahalanobis_gate,
+        def.cone_tracker.association.mahalanobis_gate,
         1e-12,
-        "cone_tracker.mahalanobis_gate"
+        "cone_tracker.association.mahalanobis_gate"
     );
     expect_near(
         utils::siValue(loaded.cone_tracker.maneuver_correlation_time),
@@ -272,7 +272,7 @@ slam_backend:
     expect_true(cfg.global_map.loop_closure.reobservation_min_frame_gap == 120, "reobs gap -> loop_closure");
     expect_true(cfg.slam_backend.reobservation_min_frame_gap == 120, "reobs gap -> slam_backend");
 
-    expect_near(cfg.cone_tracker.unknown_color_penalty, 0.42, 1e-12, "color penalty -> cone_tracker");
+    expect_near(cfg.cone_tracker.color_match.unknown_color_penalty, 0.42, 1e-12, "color penalty -> cone_tracker");
     expect_near(cfg.global_map.unknown_color_penalty, 0.42, 1e-12, "color penalty -> global_map");
 
     expect_near(utils::siValue(cfg.odometry.registration.longitudinal_sigma_floor), 0.08, 1e-12, "lon floor -> registration");

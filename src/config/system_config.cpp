@@ -356,12 +356,7 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
             cm.read_scalar("confident_color_threshold", color_cfg.confident_color_threshold);
             cm.read_scalar("min_color_evidence_weight", color_cfg.min_color_evidence_weight);
 
-            cfg.cone_tracker.unknown_color_penalty = color_cfg.unknown_color_penalty;
-            cfg.cone_tracker.orange_variant_penalty = color_cfg.orange_variant_penalty;
-            cfg.cone_tracker.low_confidence_color_mismatch_penalty =
-                color_cfg.low_confidence_color_mismatch_penalty;
-            cfg.cone_tracker.confident_color_threshold = color_cfg.confident_color_threshold;
-            cfg.cone_tracker.min_color_evidence_weight = color_cfg.min_color_evidence_weight;
+            cfg.cone_tracker.color_match = color_cfg;
 
             cfg.global_map.unknown_color_penalty = color_cfg.unknown_color_penalty;
             cfg.global_map.orange_variant_penalty = color_cfg.orange_variant_penalty;
@@ -488,12 +483,15 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
     // 6. Tracking
     top.read_section("tracking", [&](MapReader& r) {
         auto& t = cfg.cone_tracker;
-        r.read_scalar("mahalanobis_gate_sigma", t.mahalanobis_gate);
+        r.read_scalar("mahalanobis_gate_sigma", t.association.mahalanobis_gate);
         r.read_length_m("max_association_distance_m", t.max_association_distance);
-        r.read_scalar("ambiguous_mahalanobis_margin_sigma", t.ambiguous_mahalanobis_margin);
+        r.read_scalar(
+            "ambiguous_mahalanobis_margin_sigma",
+            t.association.ambiguous_mahalanobis_margin
+        );
         r.read_length_m(
             "min_ambiguous_observation_separation_m",
-            t.min_ambiguous_observation_separation
+            t.association.min_ambiguous_col_separation
         );
         r.read_scalar("tentative_state_cost_bias", t.tentative_state_cost_bias);
         r.read_scalar("lost_state_cost_bias", t.lost_state_cost_bias);

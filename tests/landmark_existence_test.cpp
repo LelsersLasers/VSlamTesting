@@ -96,12 +96,9 @@ tracking::ConeTrack make_track(
         .color = color,
         .color_evidence = {1.0, 0.0, 0.0, 0.0},
         .matched_detection_id = obs.detection_id,
-        .last_mahalanobis = 0.2,
         .total_hits = hits,
         .consecutive_hits = hits,
-        .missed_frames = 0,
-        .created_frame = 1,
-        .last_seen_frame = frame_index
+        .missed_frames = 0
     };
 }
 

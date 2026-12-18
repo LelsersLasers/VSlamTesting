@@ -146,7 +146,9 @@ int main(int argc, char** argv) {
     // Start the dedicated UI viewer thread.
     ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
 
+    uint64_t frame_counter = 0;
     auto reset_pipeline = [&]() {
+        frame_counter = 0;
         cone_tracker.reset();
         monocular_odometry.reset();
         global_cone_map.reset();
@@ -205,8 +207,9 @@ int main(int argc, char** argv) {
                 perception::project_detections_to_ground(local_mapper, cones);
 
             // Update temporal cone tracks and covariance-aware data association.
+            const utils::FrameIndex current_frame_index{++frame_counter};
             tracking::TrackingResult tracking_res =
-                cone_tracker.update(local_cones, frame_dt);
+                cone_tracker.update(local_cones, current_frame_index, frame_dt);
 
             const auto vision_end = std::chrono::steady_clock::now();
             const double vision_ms =

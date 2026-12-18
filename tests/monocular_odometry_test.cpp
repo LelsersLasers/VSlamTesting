@@ -412,6 +412,7 @@ void test_degeneracy_and_observability_policies() {
                 make_obs(3, utils::pos2d(x1,  1.7), cov, perception::ConeColor::Blue),
                 make_obs(4, utils::pos2d(x1, -1.7), cov, perception::ConeColor::Yellow)
             },
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
         const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
@@ -435,7 +436,8 @@ void test_degeneracy_and_observability_policies() {
 
     // Feed 4 empty frames: first 3 transition to DEGRADED, 4th transitions to LOST.
     for (int32_t miss = 1; miss <= 4; ++miss) {
-        const tracking::TrackingResult tr = tracker.update({}, dt);
+        const tracking::TrackingResult tr =
+            tracker.update({}, utils::FrameIndex{static_cast<uint64_t>(4 + miss)}, dt);
         const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
         if (miss <= 3) {
             EXPECT_TRUE(ores.estimator_state == odometry::EstimatorState::Degraded);
@@ -465,6 +467,7 @@ void test_degeneracy_and_observability_policies() {
                 make_obs(3, utils::pos2d(x1,  1.7), cov, perception::ConeColor::Blue),
                 make_obs(4, utils::pos2d(x1, -1.7), cov, perception::ConeColor::Yellow)
             },
+            utils::FrameIndex{static_cast<uint64_t>(9 + f)},
             dt
         );
         const odometry::OdometryResult ores = odom.update(tr.tracks, dt);
@@ -643,7 +646,8 @@ void test_video_sequence_odometry() {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const tracking::TrackingResult tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
 
         if (ores.latest_registration.is_accepted()) {
@@ -698,7 +702,8 @@ void test_video_sequence_odometry() {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const tracking::TrackingResult tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
 
         if (ores.latest_registration.is_accepted()) {
@@ -758,6 +763,7 @@ void test_odometry_safety_and_filter_invariants() {
             make_obs(3, utils::pos2d(10.0, 1.8), cov, perception::ConeColor::Blue),
             make_obs(4, utils::pos2d(10.0,-1.8), cov, perception::ConeColor::Yellow)
         },
+        utils::FrameIndex{1},
         dt
     );
     (void)odom.update(tr0.tracks, dt);
@@ -768,6 +774,7 @@ void test_odometry_safety_and_filter_invariants() {
             make_obs(3, utils::pos2d(9.8,  1.8), cov, perception::ConeColor::Blue),
             make_obs(4, utils::pos2d(9.8, -1.8), cov, perception::ConeColor::Yellow)
         },
+        utils::FrameIndex{2},
         dt
     );
     const auto r_track = odom.update(tr1.tracks, dt);

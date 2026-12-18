@@ -97,12 +97,9 @@ tracking::ConeTrack make_matched_track(
         .color = obs.color,
         .color_evidence = {1.0, 0.0, 0.0, 0.0},
         .matched_detection_id = obs.detection_id,
-        .last_mahalanobis = 0.25,
         .total_hits = hits,
         .consecutive_hits = hits,
-        .missed_frames = 0,
-        .created_frame = 1,
-        .last_seen_frame = 1
+        .missed_frames = 0
     };
 }
 
@@ -987,7 +984,8 @@ void test_video_sequence_global_map_stability() {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const tracking::TrackingResult tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
         last_map_res = global_map.update(tr.tracks, ores);
 
@@ -1066,7 +1064,8 @@ void test_video_sequence_global_map_stability() {
         const cv::Mat masked = roi_mask.apply(frame);
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult tr = tracker.update(obs, dt);
+        const tracking::TrackingResult tr =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(tr.tracks, dt);
         last_corner_res = global_map.update(tr.tracks, ores);
 

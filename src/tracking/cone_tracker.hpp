@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -8,6 +7,7 @@
 #include <Eigen/Core>
 
 #include "camera/camera_calibration.hpp"
+#include "tracking/gated_association.hpp"
 #include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -32,16 +32,10 @@ enum class AssociationStatus : uint8_t {
 
 // Tunable parameters for temporal cone tracking and covariance-aware data association.
 struct ConeTrackerConfig {
-    double mahalanobis_gate{3.5};
+    GatedAssociationConfig association{};
+    utils::ColorMatchConfig color_match{};
     utils::Length max_association_distance{utils::length(3.2)};
-    double ambiguous_mahalanobis_margin{0.60};
-    utils::Length min_ambiguous_observation_separation{utils::length(0.15)};
 
-    double unknown_color_penalty{0.35};
-    double orange_variant_penalty{0.20};
-    double low_confidence_color_mismatch_penalty{2.0};
-    float confident_color_threshold{0.50f};
-    double min_color_evidence_weight{0.10};
     double tentative_state_cost_bias{0.12};
     double lost_state_cost_bias{0.25};
 
@@ -70,6 +64,8 @@ struct ConeTrackerConfig {
 };
 
 // Temporal cone track maintained in the ISO 8855 vehicle ground frame.
+// Note: `position` is the Kalman-filtered state estimate, whereas `latest_observation`
+// holds the unsmoothed projective ground measurement from the most recent matched frame.
 struct ConeTrack {
     utils::TrackId id{};
     TrackState state{TrackState::Tentative};
@@ -86,16 +82,13 @@ struct ConeTrack {
     std::optional<camera::LocalConeObservation> prev_matched_observation{};
 
     utils::ConeColor color{utils::ConeColor::Unknown};
-    std::array<double, 4> color_evidence{0.0, 0.0, 0.0, 0.0};
+    utils::ColorEvidence color_evidence{0.0, 0.0, 0.0, 0.0};
 
     std::optional<utils::DetectionId> matched_detection_id{};
-    double last_mahalanobis{0.0};
 
     uint32_t total_hits{1};
     uint32_t consecutive_hits{1};
     uint32_t missed_frames{0};
-    uint64_t created_frame{0};
-    uint64_t last_seen_frame{0};
 
     // Extracts the marginal 2x2 position covariance from the 4D state covariance matrix.
     [[nodiscard]] utils::Covariance2d position_covariance() const noexcept {
@@ -132,7 +125,7 @@ struct ObservationAssociation {
 
 // Aggregate per-frame tracking and data association diagnostics.
 struct TrackingDiagnostics {
-    uint64_t frame_index{0};
+    utils::FrameIndex frame_index{};
     size_t confirmed_tracks{0};
     size_t tentative_tracks{0};
     size_t lost_tracks{0};
@@ -169,10 +162,11 @@ public:
     // Advances track states by dt, associates new local cone observations, and updates track lifecycles.
     [[nodiscard]] TrackingResult update(
         const std::vector<camera::LocalConeObservation>& observations,
+        utils::FrameIndex frame_index,
         utils::Duration dt
     );
 
-    // Clears all active tracks and resets frame counters (while keeping TrackId monotonic).
+    // Clears all active tracks (while keeping TrackId assignment monotonic).
     void reset() noexcept;
 
     // Returns the current list of active tracks.
@@ -183,7 +177,6 @@ private:
     ConeTrackerConfig config;
     std::vector<ConeTrack> active_tracks{};
     uint64_t next_track_id{1};
-    uint64_t frame_counter{0};
 };
 
 } // namespace tracking

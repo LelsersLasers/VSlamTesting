@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "tracking/gated_association.hpp"
 #include "tracking/hungarian.hpp"
 
 namespace mapping {
@@ -637,7 +638,7 @@ void enforce_symmetric_track_ownership_and_handoff(
         tracking::GatedAssociationConfig{
             .mahalanobis_gate = config.mahalanobis_gate,
             .ambiguous_mahalanobis_margin = config.ambiguous_mahalanobis_margin,
-            .min_ambiguous_col_separation_m = utils::siValue(config.min_ambiguous_separation)
+            .min_ambiguous_col_separation = config.min_ambiguous_separation
         },
         candidate_exempt_mask
     );

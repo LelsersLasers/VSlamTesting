@@ -25,6 +25,7 @@
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
+#include "tracking/gated_association.hpp"
 #include "tracking/hungarian.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
@@ -145,7 +146,7 @@ void test_hungarian_solver() {
         tracking::GatedAssociationConfig{
             .mahalanobis_gate = 3.5,
             .ambiguous_mahalanobis_margin = 0.60,
-            .min_ambiguous_col_separation_m = 0.15
+            .min_ambiguous_col_separation = utils::length(0.15)
         }
     );
     EXPECT_TRUE(gated.row_matched_col[0] == 0);
@@ -294,7 +295,8 @@ void test_track_confirmation_and_identity_retention() {
             make_obs(2, x_m, -1.8, perception::ConeColor::Yellow)
         };
 
-        const tracking::TrackingResult res = tracker.update(obs, dt);
+        const tracking::TrackingResult res =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(frame + 1)}, dt);
         EXPECT_TRUE(res.tracks.size() == 2);
         EXPECT_TRUE(res.observation_associations.size() == 2);
 
@@ -343,6 +345,7 @@ void test_color_and_covariance_gating() {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
         const tracking::TrackingResult res = tracker.update(
             {make_obs(1, x_m, 1.5, perception::ConeColor::Blue)},
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
         confirmed_blue_id = res.tracks.front().id;
@@ -355,6 +358,7 @@ void test_color_and_covariance_gating() {
             make_obs(1, 9.4, 1.5, perception::ConeColor::Yellow, 0.12, 0.10, 0.95f),
             make_obs(2, 17.5, -2.5, perception::ConeColor::Blue, 0.12, 0.10, 0.95f)
         },
+        utils::FrameIndex{4},
         dt
     );
 
@@ -373,7 +377,11 @@ void test_ambiguous_match_rejection() {
     // Establish a confirmed Blue track moving at -4.8 m/s along X_v (0.20 m per frame).
     for (int32_t f = 0; f < 3; ++f) {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
-        (void)tracker.update({make_obs(1, x_m, 1.5, perception::ConeColor::Blue)}, dt);
+        (void)tracker.update(
+            {make_obs(1, x_m, 1.5, perception::ConeColor::Blue)},
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+            dt
+        );
     }
 
     // Frame 4: Present two distinct Blue observations symmetrically straddling the predicted
@@ -383,6 +391,7 @@ void test_ambiguous_match_rejection() {
             make_obs(1, 9.4, 1.66, perception::ConeColor::Blue, 0.20, 0.20),
             make_obs(2, 9.4, 1.34, perception::ConeColor::Blue, 0.20, 0.20)
         },
+        utils::FrameIndex{4},
         dt
     );
 
@@ -406,6 +415,7 @@ void test_ambiguous_match_rejection() {
                 make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
                 make_obs(2, x_m, 2.30, perception::ConeColor::Blue, 0.15, 0.15)
             },
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
     }
@@ -417,6 +427,7 @@ void test_ambiguous_match_rejection() {
             make_obs(2, 9.4, 2.14, perception::ConeColor::Blue, 0.20, 0.20),
             make_obs(3, 9.4, 2.46, perception::ConeColor::Blue, 0.20, 0.20)
         },
+        utils::FrameIndex{4},
         dt
     );
     EXPECT_TRUE(mixed_res.diagnostics.matched_count == 1);
@@ -434,6 +445,7 @@ void test_ambiguous_match_rejection() {
                 make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
                 make_obs(2, x_m, 1.90, perception::ConeColor::Blue, 0.15, 0.15)
             },
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
     }
@@ -442,6 +454,7 @@ void test_ambiguous_match_rejection() {
             make_obs(1, 9.4, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
             make_obs(2, 9.4, 2.25, perception::ConeColor::Blue, 0.15, 0.15)
         },
+        utils::FrameIndex{4},
         dt
     );
     EXPECT_TRUE(neighbor_res.diagnostics.matched_count == 2);
@@ -460,6 +473,7 @@ void test_occlusion_recovery_and_fov_exit() {
         const double x_m = 8.0 - 0.20 * static_cast<double>(f);
         const tracking::TrackingResult res = tracker.update(
             {make_obs(1, x_m, 1.2, perception::ConeColor::Blue)},
+            utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
         original_id = res.tracks.front().id;
@@ -467,7 +481,7 @@ void test_occlusion_recovery_and_fov_exit() {
     }
 
     // Miss 1 frame -> track stays Confirmed in Coasting status and velocity variance grows.
-    const tracking::TrackingResult miss1 = tracker.update({}, dt);
+    const tracking::TrackingResult miss1 = tracker.update({}, utils::FrameIndex{4}, dt);
     EXPECT_TRUE(miss1.tracks.size() == 1);
     EXPECT_TRUE(miss1.tracks[0].id == original_id);
     EXPECT_TRUE(miss1.tracks[0].state == tracking::TrackState::Confirmed);
@@ -475,7 +489,7 @@ void test_occlusion_recovery_and_fov_exit() {
     EXPECT_TRUE(miss1.tracks[0].state_covariance(2, 2) > pre_miss_vel_var);
 
     // Miss a 2nd frame -> track transitions to Lost while remaining in tracker memory, and velocity variance grows again.
-    const tracking::TrackingResult miss2 = tracker.update({}, dt);
+    const tracking::TrackingResult miss2 = tracker.update({}, utils::FrameIndex{5}, dt);
     EXPECT_TRUE(miss2.tracks.size() == 1);
     EXPECT_TRUE(miss2.tracks[0].id == original_id);
     EXPECT_TRUE(miss2.tracks[0].state == tracking::TrackState::Lost);
@@ -487,6 +501,7 @@ void test_occlusion_recovery_and_fov_exit() {
     const double pred_x = utils::siValue(utils::x(miss2.tracks[0].position)) - 0.18;
     const tracking::TrackingResult recovered = tracker.update(
         {make_obs(1, pred_x, 1.2, perception::ConeColor::Blue, 0.25, 0.20)},
+        utils::FrameIndex{6},
         dt
     );
     EXPECT_TRUE(recovered.tracks.size() == 1);
@@ -497,9 +512,10 @@ void test_occlusion_recovery_and_fov_exit() {
     // Spawn a tentative track right in front of the camera that immediately passes behind X_cam.
     (void)tracker.update(
         {make_obs(2, 0.72, 0.2, perception::ConeColor::Yellow)},
+        utils::FrameIndex{7},
         dt
     );
-    const tracking::TrackingResult after_fov_exit = tracker.update({}, dt);
+    const tracking::TrackingResult after_fov_exit = tracker.update({}, utils::FrameIndex{8}, dt);
     EXPECT_TRUE(after_fov_exit.diagnostics.out_of_fov_count >= 1);
 }
 
@@ -542,7 +558,8 @@ void test_video_sequence_tracking() {
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs =
             perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult res = tracker.update(obs, dt);
+        const tracking::TrackingResult res =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         total_observations += obs.size();
         total_matches += res.diagnostics.matched_count;
@@ -594,7 +611,8 @@ void test_video_sequence_tracking() {
         const std::vector<perception::ConeDetection> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs =
             perception::project_detections_to_ground(local_mapper, dets);
-        const tracking::TrackingResult res = tracker.update(obs, dt);
+        const tracking::TrackingResult res =
+            tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         corner_obs += obs.size();
         corner_matches += res.diagnostics.matched_count;
@@ -658,10 +676,10 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
         obs.covariance = utils::cov2d(1.0e-8 * Eigen::Matrix2d::Identity());
         obs.color = perception::ConeColor::Blue;
         obs.confidence = 0.9f;
-        (void)tracker.update({obs}, step_dt);
+        (void)tracker.update({obs}, utils::FrameIndex{1}, step_dt);
         tracking::TrackingResult pred{};
         for (size_t k = 0; k < num_steps; ++k) {
-            pred = tracker.update({}, step_dt);
+            pred = tracker.update({}, utils::FrameIndex{k + 2}, step_dt);
         }
         EXPECT_TRUE(pred.tracks.size() == size_t{1});
         return pred.tracks.empty() ? Eigen::Matrix4d::Zero() : pred.tracks[0].state_covariance;
@@ -725,8 +743,11 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
                     visible_cone_indices.push_back(i);
                 }
             }
-            const tracking::TrackingResult tr =
-                corner_tracker.update(frame_obs, utils::duration(dt_s));
+            const tracking::TrackingResult tr = corner_tracker.update(
+                frame_obs,
+                utils::FrameIndex{static_cast<uint64_t>(f + 1)},
+                utils::duration(dt_s)
+            );
             for (size_t k = 0; k < visible_cone_indices.size(); ++k) {
                 const uint64_t det_id = static_cast<uint64_t>(f * 10 + visible_cone_indices[k] + 1);
                 for (const tracking::ConeTrack& t : tr.tracks) {
@@ -752,14 +773,15 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     good_obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
     good_obs.color = perception::ConeColor::Blue;
     good_obs.confidence = 0.9f;
-    (void)nan_tracker.update({good_obs}, utils::duration(0.04));
+    (void)nan_tracker.update({good_obs}, utils::FrameIndex{1}, utils::duration(0.04));
 
     camera::LocalConeObservation nan_obs = good_obs;
     nan_obs.detection_id = utils::DetectionId{2};
     Eigen::Matrix2d nan_cov = Eigen::Matrix2d::Identity();
     nan_cov(0, 0) = std::numeric_limits<double>::quiet_NaN();
     nan_obs.covariance = utils::cov2d(nan_cov);
-    const tracking::TrackingResult nan_res = nan_tracker.update({nan_obs}, utils::duration(0.04));
+    const tracking::TrackingResult nan_res =
+        nan_tracker.update({nan_obs}, utils::FrameIndex{2}, utils::duration(0.04));
     EXPECT_TRUE(nan_res.diagnostics.matched_count == size_t{0});
 
     // 4. Current-observation vs coasting-state accessors on ConeTrack:
@@ -789,9 +811,9 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
             .color = perception::ConeColor::Yellow,
             .confidence = 0.92f
         };
-        (void)acc_tracker.update({obs0}, utils::duration(dt_acc_s));
+        (void)acc_tracker.update({obs0}, utils::FrameIndex{1}, utils::duration(dt_acc_s));
         const tracking::TrackingResult tr1 =
-            acc_tracker.update({obs1}, utils::duration(dt_acc_s));
+            acc_tracker.update({obs1}, utils::FrameIndex{2}, utils::duration(dt_acc_s));
         EXPECT_TRUE(tr1.tracks.size() == size_t{1});
         if (!tr1.tracks.empty()) {
             const tracking::ConeTrack& t = tr1.tracks.front();
@@ -806,7 +828,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
         }
 
         const tracking::TrackingResult coast_tr =
-            acc_tracker.update({}, utils::duration(dt_acc_s));
+            acc_tracker.update({}, utils::FrameIndex{3}, utils::duration(dt_acc_s));
         EXPECT_TRUE(coast_tr.tracks.size() == size_t{1});
         if (!coast_tr.tracks.empty()) {
             const tracking::ConeTrack& ct = coast_tr.tracks.front();

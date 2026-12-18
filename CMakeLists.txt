@@ -93,6 +93,7 @@ target_link_libraries(vslam_camera_config PUBLIC
 # 5. Temporal cone tracking & gated Hungarian association (strictly OpenCV/YAML/ONNX-free).
 add_library(vslam_tracking STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/cone_tracker.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/gated_association.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/tracking/hungarian.cpp"
 )
 target_include_directories(vslam_tracking PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

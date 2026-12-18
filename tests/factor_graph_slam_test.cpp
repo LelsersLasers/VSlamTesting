@@ -1405,7 +1405,8 @@ void test_video_sequence_factor_graph_slam() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
-        const auto tr = batch_tracker.update(obs, dt);
+        const auto tr =
+            batch_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const auto ores = batch_odom.update(tr.tracks, dt);
         (void)batch_map.update(tr.tracks, ores);
     }
@@ -1465,7 +1466,8 @@ void test_video_sequence_factor_graph_slam() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
-        const auto tr = online_tracker.update(obs, dt);
+        const auto tr =
+            online_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         const odometry::OdometryResult raw_ores = online_odom.update(tr.tracks, dt);
         const odometry::OdometryResult pred_ores = online_backend.predict_odometry(raw_ores);
@@ -1534,7 +1536,8 @@ void test_video_sequence_factor_graph_slam() {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = perception::project_detections_to_ground(local_mapper, dets);
-        const auto tr = ext_tracker.update(obs, dt);
+        const auto tr =
+            ext_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
         const odometry::OdometryResult raw_ores = ext_odom.update(tr.tracks, dt);
         const odometry::OdometryResult pred_ores = ext_backend.predict_odometry(raw_ores);

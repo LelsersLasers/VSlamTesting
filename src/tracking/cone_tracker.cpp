@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "geometry/frames.hpp"
+#include "geometry/covariance.hpp"
+#include "tracking/gated_association.hpp"
 #include "tracking/hungarian.hpp"
 
 namespace tracking {
@@ -22,25 +23,11 @@ struct AssociationMatrices {
     Eigen::MatrixXd cost_matrix{};
 };
 
-// Computes additive cost penalty for color compatibility, or std::nullopt when incompatible.
-[[nodiscard]] std::optional<double> compute_color_penalty(
-    const ConeTrack& track,
-    const camera::LocalConeObservation& obs,
-    const ConeTrackerConfig& config
-) noexcept {
-    return utils::compute_color_match_penalty(
-        track.color,
-        track.state == TrackState::Confirmed,
-        obs.color,
-        obs.confidence,
-        utils::ColorMatchConfig{
-            .unknown_color_penalty = config.unknown_color_penalty,
-            .orange_variant_penalty = config.orange_variant_penalty,
-            .low_confidence_color_mismatch_penalty = config.low_confidence_color_mismatch_penalty,
-            .confident_color_threshold = config.confident_color_threshold
-        }
-    );
-}
+// Combined Hungarian assignment and 4-pass ambiguity classification output.
+struct ObservationAssociationStage {
+    AssociationMatrices matrices{};
+    GatedAssociationResult classification{};
+};
 
 // Returns a new ConeTrack predicted forward by dt_s using a constant-velocity model:
 // $$ F = \begin{bmatrix} 1 & 0 & \Delta t & 0 \\ 0 & 1 & 0 & \Delta t \\ 0 & 0 & 1 & 0 \\ 0 & 0 & 0 & 1 \end{bmatrix}, \quad P_{k|k-1} = F P_{k-1} F^\top + Q(\Delta t, r) $$
@@ -157,8 +144,13 @@ struct AssociationMatrices {
         for (size_t j = 0; j < observations.size(); ++j) {
             const camera::LocalConeObservation& obs = observations[j];
 
-            const std::optional<double> color_penalty =
-                compute_color_penalty(track, obs, config);
+            const std::optional<double> color_penalty = utils::compute_color_match_penalty(
+                track.color,
+                track.state == TrackState::Confirmed,
+                obs.color,
+                obs.confidence,
+                config.color_match
+            );
             if (!color_penalty.has_value()) {
                 continue;
             }
@@ -173,7 +165,7 @@ struct AssociationMatrices {
                 utils::siValue(track.position_covariance()) + utils::siValue(obs.covariance);
             const std::optional<double> d_maha =
                 geometry::mahalanobis_distance_2d(residual_m, innovation_cov);
-            if (!d_maha.has_value() || *d_maha > config.mahalanobis_gate) {
+            if (!d_maha.has_value() || *d_maha > config.association.mahalanobis_gate) {
                 continue;
             }
 
@@ -187,13 +179,61 @@ struct AssociationMatrices {
     return mats;
 }
 
+// Runs gated Hungarian assignment and 4-pass ambiguity classification between predicted tracks and observations.
+[[nodiscard]] ObservationAssociationStage associate_observations(
+    const std::vector<ConeTrack>& predicted_tracks,
+    const std::vector<camera::LocalConeObservation>& observations,
+    const ConeTrackerConfig& config
+) {
+    AssociationMatrices matrices =
+        build_association_matrices(predicted_tracks, observations, config);
+
+    const double max_color_penalty = std::max({
+        config.color_match.unknown_color_penalty,
+        config.color_match.orange_variant_penalty,
+        config.color_match.low_confidence_color_mismatch_penalty
+    });
+    const double max_state_bias = std::max(
+        config.tentative_state_cost_bias,
+        config.lost_state_cost_bias
+    );
+    const double max_valid_cost =
+        config.association.mahalanobis_gate + max_color_penalty + max_state_bias;
+    const std::vector<AssignmentPair> candidate_matches =
+        solve_hungarian(matrices.cost_matrix, max_valid_cost);
+
+    std::vector<Eigen::Vector2d> obs_positions_m;
+    obs_positions_m.reserve(observations.size());
+    for (const camera::LocalConeObservation& obs : observations) {
+        obs_positions_m.push_back(utils::siValue(obs.position));
+    }
+
+    std::vector<uint8_t> track_priority;
+    track_priority.reserve(predicted_tracks.size());
+    for (const ConeTrack& track : predicted_tracks) {
+        // Shield active (Confirmed/Tentative) tracks from being invalidated by coasting Lost tracks.
+        track_priority.push_back(track.state == TrackState::Lost ? uint8_t{0} : uint8_t{1});
+    }
+
+    GatedAssociationResult classification = classify_gated_associations(
+        matrices.maha_matrix,
+        candidate_matches,
+        obs_positions_m,
+        track_priority,
+        config.association
+    );
+
+    return ObservationAssociationStage{
+        .matrices = std::move(matrices),
+        .classification = std::move(classification)
+    };
+}
+
 // Applies the Joseph-form Kalman measurement update and returns the updated ConeTrack:
 // $$ K = P_{k|k-1} H^\top S^{-1}, \quad \mathbf{x}_k = \hat{\mathbf{x}}_{k|k-1} + K \mathbf{r}, \quad P_k = (I - K H) P_{k|k-1} (I - K H)^\top + K R K^\top $$
 [[nodiscard]] ConeTrack apply_kalman_update(
     const ConeTrack& predicted_track,
     const camera::LocalConeObservation& obs,
-    double mahalanobis_dist,
-    uint64_t current_frame,
     const ConeTrackerConfig& config
 ) noexcept {
     ConeTrack updated = predicted_track;
@@ -227,7 +267,7 @@ struct AssociationMatrices {
     updated.latest_observation = obs;
 
     const double color_weight = std::max(
-        config.min_color_evidence_weight,
+        config.color_match.min_color_evidence_weight,
         static_cast<double>(obs.confidence)
     );
     const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
@@ -240,13 +280,11 @@ struct AssociationMatrices {
     updated.color = color_est.dominant_color;
 
     updated.matched_detection_id = obs.detection_id;
-    updated.last_mahalanobis = mahalanobis_dist;
     updated.last_status = AssociationStatus::Matched;
 
     ++updated.total_hits;
     ++updated.consecutive_hits;
     updated.missed_frames = 0;
-    updated.last_seen_frame = current_frame;
 
     if (updated.state == TrackState::Lost ||
         updated.consecutive_hits >= config.min_hits_to_confirm) {
@@ -259,7 +297,7 @@ struct AssociationMatrices {
 // Advances an unmatched track's lifecycle state, returning std::nullopt when the track should be pruned.
 [[nodiscard]] std::optional<ConeTrack> advance_unmatched_track(
     const ConeTrack& predicted_track,
-    std::optional<double> ambiguous_maha,
+    bool was_ambiguous,
     bool in_fov,
     const ConeTrackerConfig& config
 ) noexcept {
@@ -267,8 +305,7 @@ struct AssociationMatrices {
     ++next.missed_frames;
     next.consecutive_hits = 0;
 
-    if (ambiguous_maha.has_value()) {
-        next.last_mahalanobis = *ambiguous_maha;
+    if (was_ambiguous) {
         next.last_status = AssociationStatus::AmbiguousRejected;
     } else if (!in_fov) {
         next.last_status = AssociationStatus::OutOfFov;
@@ -327,7 +364,6 @@ struct AssociationMatrices {
     utils::TrackId id,
     const camera::LocalConeObservation& obs,
     const utils::Velocity2d& initial_velocity,
-    uint64_t current_frame,
     const ConeTrackerConfig& config
 ) noexcept {
     const double vel_sigma = utils::siValue(config.initial_velocity_sigma);
@@ -339,7 +375,7 @@ struct AssociationMatrices {
     state_cov(3, 3) = vel_var;
 
     const double color_weight = std::max(
-        config.min_color_evidence_weight,
+        config.color_match.min_color_evidence_weight,
         static_cast<double>(obs.confidence)
     );
     const utils::ColorEstimate color_est = utils::accumulate_color_evidence(
@@ -365,13 +401,157 @@ struct AssociationMatrices {
         .color = color_est.dominant_color,
         .color_evidence = color_est.evidence,
         .matched_detection_id = obs.detection_id,
-        .last_mahalanobis = 0.0,
         .total_hits = 1,
         .consecutive_hits = 1,
-        .missed_frames = 0,
-        .created_frame = current_frame,
-        .last_seen_frame = current_frame
+        .missed_frames = 0
     };
+}
+
+// Initializes default per-observation association records prior to track matching.
+[[nodiscard]] std::vector<ObservationAssociation> init_observation_associations(
+    const std::vector<camera::LocalConeObservation>& observations
+) {
+    std::vector<ObservationAssociation> obs_associations;
+    obs_associations.reserve(observations.size());
+    for (const camera::LocalConeObservation& obs : observations) {
+        obs_associations.push_back(ObservationAssociation{
+            .observation = obs,
+            .track_id = std::nullopt,
+            .track_state = TrackState::Tentative,
+            .track_color = obs.color,
+            .status = AssociationStatus::NewTrack,
+            .mahalanobis_distance = 0.0,
+            .predicted_track_position = std::nullopt
+        });
+    }
+    return obs_associations;
+}
+
+// Updates matched tracks with Kalman measurements and advances or prunes unmatched tracks.
+[[nodiscard]] std::vector<ConeTrack> update_and_prune_tracks(
+    const std::vector<ConeTrack>& predicted_tracks,
+    const std::vector<camera::LocalConeObservation>& observations,
+    const ObservationAssociationStage& assoc_stage,
+    const camera::CameraCalibration& calibration,
+    const ConeTrackerConfig& config,
+    std::vector<ObservationAssociation>& obs_associations,
+    TrackingDiagnostics& diag
+) {
+    std::vector<ConeTrack> surviving_tracks;
+    surviving_tracks.reserve(predicted_tracks.size() + observations.size());
+
+    for (size_t i = 0; i < predicted_tracks.size(); ++i) {
+        const ConeTrack& pred_track = predicted_tracks[i];
+
+        if (const std::optional<size_t> obs_idx = assoc_stage.classification.row_matched_col[i]) {
+            const double best_maha = assoc_stage.matrices.maha_matrix(
+                static_cast<Eigen::Index>(i),
+                static_cast<Eigen::Index>(*obs_idx)
+            );
+            ConeTrack updated = apply_kalman_update(
+                pred_track,
+                observations[*obs_idx],
+                config
+            );
+
+            ObservationAssociation& assoc = obs_associations[*obs_idx];
+            assoc.track_id = updated.id;
+            assoc.track_state = updated.state;
+            assoc.track_color = updated.color;
+            assoc.status = AssociationStatus::Matched;
+            assoc.mahalanobis_distance = best_maha;
+            assoc.predicted_track_position = pred_track.predicted_position;
+
+            ++diag.matched_count;
+            surviving_tracks.push_back(std::move(updated));
+            continue;
+        }
+
+        const bool in_fov = camera::is_within_camera_fov(
+            pred_track.predicted_position,
+            calibration,
+            config.fov_min_x_margin,
+            config.fov_half_angle_margin
+        );
+        const bool was_ambiguous = assoc_stage.classification.row_ambiguous_maha[i].has_value();
+        if (!was_ambiguous && !in_fov) {
+            ++diag.out_of_fov_count;
+        }
+
+        if (std::optional<ConeTrack> coasted =
+                advance_unmatched_track(pred_track, was_ambiguous, in_fov, config)) {
+            if (coasted->last_status == AssociationStatus::Coasting) {
+                ++diag.coasting_count;
+            }
+            surviving_tracks.push_back(std::move(*coasted));
+        } else {
+            ++diag.pruned_count;
+        }
+    }
+
+    return surviving_tracks;
+}
+
+// Records ambiguity diagnostics or spawns new Tentative tracks for unmatched observations.
+void spawn_unmatched_tracks(
+    const std::vector<ConeTrack>& predicted_tracks,
+    const std::vector<camera::LocalConeObservation>& observations,
+    const GatedAssociationResult& classification,
+    const ConeTrackerConfig& config,
+    uint64_t& next_track_id,
+    std::vector<ConeTrack>& surviving_tracks,
+    std::vector<ObservationAssociation>& obs_associations,
+    TrackingDiagnostics& diag
+) {
+    const utils::Velocity2d initial_vel =
+        estimate_initial_track_velocity(surviving_tracks, config);
+
+    for (size_t j = 0; j < observations.size(); ++j) {
+        if (classification.col_matched_row[j].has_value()) {
+            continue;
+        }
+        if (const std::optional<size_t> comp_row = classification.col_ambiguous_row[j]) {
+            const ConeTrack& comp_track = predicted_tracks[*comp_row];
+            ObservationAssociation& assoc = obs_associations[j];
+            assoc.status = AssociationStatus::AmbiguousRejected;
+            assoc.track_id = comp_track.id;
+            assoc.track_state = comp_track.state;
+            assoc.track_color = comp_track.color;
+            assoc.mahalanobis_distance = classification.col_mahalanobis[j];
+            assoc.predicted_track_position = comp_track.predicted_position;
+            ++diag.ambiguous_count;
+            continue;
+        }
+
+        const utils::TrackId new_id{next_track_id++};
+        ConeTrack new_track = create_tentative_track(
+            new_id,
+            observations[j],
+            initial_vel,
+            config
+        );
+        obs_associations[j].track_id = new_id;
+        obs_associations[j].track_state = new_track.state;
+        obs_associations[j].track_color = new_track.color;
+        obs_associations[j].status = AssociationStatus::NewTrack;
+        surviving_tracks.push_back(std::move(new_track));
+        ++diag.new_tracks_count;
+    }
+}
+
+void tally_track_states(
+    const std::vector<ConeTrack>& tracks,
+    TrackingDiagnostics& diag
+) noexcept {
+    for (const ConeTrack& track : tracks) {
+        if (track.state == TrackState::Confirmed) {
+            ++diag.confirmed_tracks;
+        } else if (track.state == TrackState::Tentative) {
+            ++diag.tentative_tracks;
+        } else {
+            ++diag.lost_tracks;
+        }
+    }
 }
 
 } // namespace
@@ -413,7 +593,6 @@ ConeTracker::ConeTracker(
 
 void ConeTracker::reset() noexcept {
     this->active_tracks.clear();
-    this->frame_counter = 0;
 }
 
 const std::vector<ConeTrack>& ConeTracker::tracks() const noexcept {
@@ -422,187 +601,47 @@ const std::vector<ConeTrack>& ConeTracker::tracks() const noexcept {
 
 TrackingResult ConeTracker::update(
     const std::vector<camera::LocalConeObservation>& observations,
+    utils::FrameIndex frame_index,
     utils::Duration dt
 ) {
-    ++this->frame_counter;
-    const uint64_t current_frame = this->frame_counter;
     const double dt_s = std::clamp(
         utils::siValue(dt),
         utils::siValue(this->config.min_prediction_dt),
         utils::siValue(this->config.max_prediction_dt)
     );
 
-    // 1. Predict all active tracks forward to the current frame timestamp.
     const std::vector<ConeTrack> predicted_tracks =
         predict_all_tracks(this->active_tracks, dt_s, this->config);
+    const ObservationAssociationStage assoc_stage =
+        associate_observations(predicted_tracks, observations, this->config);
 
-    // 2. Build gated Mahalanobis and assignment cost matrices and solve global bipartite matching.
-    const AssociationMatrices matrices =
-        build_association_matrices(predicted_tracks, observations, this->config);
-    const double max_color_penalty = std::max({
-        this->config.unknown_color_penalty,
-        this->config.orange_variant_penalty,
-        this->config.low_confidence_color_mismatch_penalty
-    });
-    const double max_state_bias = std::max(
-        this->config.tentative_state_cost_bias,
-        this->config.lost_state_cost_bias
-    );
-    const double max_valid_cost =
-        this->config.mahalanobis_gate + max_color_penalty + max_state_bias;
-    const std::vector<AssignmentPair> candidate_matches =
-        solve_hungarian(matrices.cost_matrix, max_valid_cost);
-
-    // 3. Classify candidate matches into unambiguous matches vs. ambiguity rejections.
-    std::vector<Eigen::Vector2d> obs_positions_m;
-    obs_positions_m.reserve(observations.size());
-    for (const camera::LocalConeObservation& obs : observations) {
-        obs_positions_m.push_back(utils::siValue(obs.position));
-    }
-
-    std::vector<uint8_t> track_priority;
-    track_priority.reserve(predicted_tracks.size());
-    for (const ConeTrack& track : predicted_tracks) {
-        // Shield active (Confirmed/Tentative) tracks from being invalidated by coasting Lost tracks.
-        track_priority.push_back(track.state == TrackState::Lost ? uint8_t{0} : uint8_t{1});
-    }
-
-    const GatedAssociationResult classification = classify_gated_associations(
-        matrices.maha_matrix,
-        candidate_matches,
-        obs_positions_m,
-        track_priority,
-        GatedAssociationConfig{
-            .mahalanobis_gate = this->config.mahalanobis_gate,
-            .ambiguous_mahalanobis_margin = this->config.ambiguous_mahalanobis_margin,
-            .min_ambiguous_col_separation_m =
-                utils::siValue(this->config.min_ambiguous_observation_separation)
-        }
-    );
-
-    std::vector<ObservationAssociation> obs_associations;
-    obs_associations.reserve(observations.size());
-    for (const camera::LocalConeObservation& obs : observations) {
-        obs_associations.push_back(ObservationAssociation{
-            .observation = obs,
-            .track_id = std::nullopt,
-            .track_state = TrackState::Tentative,
-            .track_color = obs.color,
-            .status = AssociationStatus::NewTrack,
-            .mahalanobis_distance = 0.0,
-            .predicted_track_position = std::nullopt
-        });
-    }
-
-    // 4. Update matched tracks and advance or prune unmatched tracks.
+    std::vector<ObservationAssociation> obs_associations =
+        init_observation_associations(observations);
     TrackingDiagnostics diag;
-    diag.frame_index = current_frame;
+    diag.frame_index = frame_index;
 
-    std::vector<ConeTrack> surviving_tracks;
-    surviving_tracks.reserve(predicted_tracks.size() + observations.size());
-
-    for (size_t i = 0; i < predicted_tracks.size(); ++i) {
-        const ConeTrack& pred_track = predicted_tracks[i];
-
-        if (const std::optional<size_t> obs_idx = classification.row_matched_col[i]) {
-            const double best_maha = matrices.maha_matrix(
-                static_cast<Eigen::Index>(i),
-                static_cast<Eigen::Index>(*obs_idx)
-            );
-            ConeTrack updated = apply_kalman_update(
-                pred_track,
-                observations[*obs_idx],
-                best_maha,
-                current_frame,
-                this->config
-            );
-
-            ObservationAssociation& assoc = obs_associations[*obs_idx];
-            assoc.track_id = updated.id;
-            assoc.track_state = updated.state;
-            assoc.track_color = updated.color;
-            assoc.status = AssociationStatus::Matched;
-            assoc.mahalanobis_distance = best_maha;
-            assoc.predicted_track_position = pred_track.predicted_position;
-
-            ++diag.matched_count;
-            surviving_tracks.push_back(std::move(updated));
-            continue;
-        }
-
-        const bool in_fov = camera::is_within_camera_fov(
-            pred_track.predicted_position,
-            this->calibration,
-            this->config.fov_min_x_margin,
-            this->config.fov_half_angle_margin
-        );
-        if (!classification.row_ambiguous_maha[i].has_value() && !in_fov) {
-            ++diag.out_of_fov_count;
-        }
-
-        if (std::optional<ConeTrack> coasted = advance_unmatched_track(
-                pred_track,
-                classification.row_ambiguous_maha[i],
-                in_fov,
-                this->config
-            )) {
-            if (coasted->last_status == AssociationStatus::Coasting) {
-                ++diag.coasting_count;
-            }
-            surviving_tracks.push_back(std::move(*coasted));
-        } else {
-            ++diag.pruned_count;
-        }
-    }
-
-    // 5. Populate ambiguity diagnostics or spawn new Tentative tracks for unmatched observations.
-    const utils::Velocity2d initial_vel =
-        estimate_initial_track_velocity(surviving_tracks, this->config);
-
-    for (size_t j = 0; j < observations.size(); ++j) {
-        if (classification.col_matched_row[j].has_value()) {
-            continue;
-        }
-        if (const std::optional<size_t> comp_row = classification.col_ambiguous_row[j]) {
-            const ConeTrack& comp_track = predicted_tracks[*comp_row];
-            ObservationAssociation& assoc = obs_associations[j];
-            assoc.status = AssociationStatus::AmbiguousRejected;
-            assoc.track_id = comp_track.id;
-            assoc.track_state = comp_track.state;
-            assoc.track_color = comp_track.color;
-            assoc.mahalanobis_distance = classification.col_mahalanobis[j];
-            assoc.predicted_track_position = comp_track.predicted_position;
-            ++diag.ambiguous_count;
-            continue;
-        }
-
-        const utils::TrackId new_id{this->next_track_id++};
-        ConeTrack new_track = create_tentative_track(
-            new_id,
-            observations[j],
-            initial_vel,
-            current_frame,
-            this->config
-        );
-        obs_associations[j].track_id = new_id;
-        obs_associations[j].track_state = new_track.state;
-        obs_associations[j].track_color = new_track.color;
-        obs_associations[j].status = AssociationStatus::NewTrack;
-        surviving_tracks.push_back(std::move(new_track));
-        ++diag.new_tracks_count;
-    }
+    std::vector<ConeTrack> surviving_tracks = update_and_prune_tracks(
+        predicted_tracks,
+        observations,
+        assoc_stage,
+        this->calibration,
+        this->config,
+        obs_associations,
+        diag
+    );
+    spawn_unmatched_tracks(
+        predicted_tracks,
+        observations,
+        assoc_stage.classification,
+        this->config,
+        this->next_track_id,
+        surviving_tracks,
+        obs_associations,
+        diag
+    );
 
     this->active_tracks = std::move(surviving_tracks);
-
-    for (const ConeTrack& track : this->active_tracks) {
-        if (track.state == TrackState::Confirmed) {
-            ++diag.confirmed_tracks;
-        } else if (track.state == TrackState::Tentative) {
-            ++diag.tentative_tracks;
-        } else {
-            ++diag.lost_tracks;
-        }
-    }
+    tally_track_states(this->active_tracks, diag);
 
     return TrackingResult{
         .tracks = this->active_tracks,
