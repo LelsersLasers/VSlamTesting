@@ -74,15 +74,7 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         loaded.yolo_detector.confidence_threshold,
         def.yolo_detector.confidence_threshold,
         1e-6,
-        "yolo.confidence_threshold"
-    );
-    expect_true(
-        loaded.classic_detector.hsv_blue.h_min == def.classic_detector.hsv_blue.h_min &&
-            loaded.classic_detector.min_stripe_vertical_overlap_px ==
-                def.classic_detector.min_stripe_vertical_overlap_px &&
-            loaded.classic_detector.morph_close_kernel_height_px ==
-                def.classic_detector.morph_close_kernel_height_px,
-        "classic HSV, stripe overlap, and morph kernel defaults"
+        "perception.confidence_threshold"
     );
     expect_near(
         utils::degValue(loaded.local_mapper.dynamic_pitch_sigma),
@@ -291,6 +283,9 @@ shared:
     repeated_observation_information_gain: 0.50
   fallback_relative_pose:
     trans_sigma_m: 0.40
+perception:
+  knobs:
+    confidence_threshold: 0.42
 slam_backend:
   knobs:
     backbone_mode: "AlwaysRaw"
@@ -328,6 +323,7 @@ ui:
     expect_near(utils::siValue(cfg.odometry.coasting_trans_sigma_per_frame), 0.40, 1e-12, "fallback trans -> odometry");
     expect_near(utils::siValue(cfg.slam_backend.backbone.fallback_rel_trans_sigma), 0.40, 1e-12, "fallback trans -> slam_backend");
 
+    expect_near(cfg.yolo_detector.confidence_threshold, 0.42, 1e-6, "perception.knobs.confidence_threshold override");
     expect_true(cfg.slam_backend.backbone.mode == estimator::BackboneMode::AlwaysRaw, "unified backbone_mode override");
     expect_true(cfg.slam_backend.cadence.optimize_every_n_frames == 5, "knobs optimize_every_n_frames override");
     expect_true(cfg.slam_backend.optimizer.method == slam::SolverMethod::GaussNewton, "solver method override");
@@ -344,6 +340,22 @@ void test_validation_and_error_handling() {
             (void)config::load_system_config(bad, config::ConfigLoadMode::AllowDefaults);
         },
         "unknown top-level key rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad = YAML::Load("perception:\n  classic:\n    knobs:\n      min_width_px: 5\n");
+            (void)config::load_system_config(bad, config::ConfigLoadMode::AllowDefaults);
+        },
+        "legacy perception.classic section rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad = YAML::Load("perception:\n  yolo:\n    knobs:\n      input_size_px: 640\n");
+            (void)config::load_system_config(bad, config::ConfigLoadMode::AllowDefaults);
+        },
+        "legacy perception.yolo nesting rejected"
     );
 
     expect_throws(

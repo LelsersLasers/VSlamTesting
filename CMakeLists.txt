@@ -61,9 +61,8 @@ target_link_libraries(vslam_camera PUBLIC
     vslam_geometry
 )
 
-# 3. 2D perception: ROI masking and classic / YOLO ONNX cone detectors (ONNX Runtime hidden via Pimpl).
+# 3. 2D perception: ROI masking and YOLO ONNX cone detector (ONNX Runtime hidden via Pimpl).
 add_library(vslam_perception STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/classic_cone_detector.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/cone_detector.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/roi_mask.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/perception/yolo_cone_detector.cpp"

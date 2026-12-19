@@ -1,12 +1,9 @@
 #pragma once
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <string>
-#include <vector>
 
 #include <opencv2/core.hpp>
 
@@ -23,11 +20,10 @@ namespace ui {
 // Threading model:
 //   - Call `run()` on the process main thread (GLFW requires window/event ownership on the main thread).
 //   - Background pipeline worker thread publishes immutable snapshots via `publish_frame_snapshots(...)`
-//     and polls `is_running()`, `is_paused()`, and `active_detector_index()`.
+//     and polls `is_running()` and `is_paused()`.
 class Viewer {
 public:
     explicit Viewer(
-        std::vector<std::string> detector_names,
         const camera::CameraCalibration& calibration,
         const UiConfig& ui_config = {},
         const cv::Mat& roi_binary_mask = {}
@@ -55,7 +51,6 @@ public:
     // Signals the main-thread UI loop to exit cleanly.
     void request_stop() noexcept;
 
-    [[nodiscard]] size_t active_detector_index() const noexcept;
     [[nodiscard]] bool is_paused() const noexcept;
     [[nodiscard]] bool is_running() const noexcept;
 
@@ -69,14 +64,12 @@ private:
         uint64_t& active_slam_seq
     );
 
-    std::vector<std::string> detector_names;
     camera::CameraCalibration calibration;
     UiConfig ui_config{};
     cv::Mat roi_binary_mask_{};
     std::atomic<bool> running{true};
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
-    std::atomic<size_t> detector_index{0};
 
     std::mutex snapshot_mutex;
     uint64_t latest_vision_sequence{0};

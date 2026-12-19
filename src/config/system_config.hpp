@@ -11,12 +11,11 @@
 #include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/classic_cone_detector.hpp"
-#include "perception/cone_detector.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "ui/ui_config.hpp"
+#include "utils/cone_types.hpp"
 
 namespace config {
 
@@ -39,9 +38,8 @@ enum class ConfigLoadMode : uint8_t {
 // loop-closure, factor-graph SLAM, track-planning, and UI visualization parameters.
 struct SystemConfig {
     RuntimeConfig runtime{};
-    perception::ConeGeometryConfig cone_geometry{};
+    utils::ConeGeometryConfig cone_geometry{};
     perception::YoloConeDetectorConfig yolo_detector{};
-    perception::ClassicConeDetectorConfig classic_detector{};
     camera::UncertaintyConfig local_mapper{};
     tracking::ConeTrackerConfig cone_tracker{};
     odometry::OdometryConfig odometry{};

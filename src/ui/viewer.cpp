@@ -1,11 +1,8 @@
 #include "ui/viewer.hpp"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
-#include <string>
 #include <utility>
-#include <vector>
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -54,11 +51,9 @@ void draw_workspace(
     const FrameTexture& bev_tex,
     const VisionFrameData& vision_snapshot,
     const SlamFrameData& slam_snapshot,
-    const std::vector<std::string>& detector_names,
     const camera::CameraCalibration& calibration,
     const UiConfig& ui_config,
     std::atomic<bool>& paused,
-    std::atomic<size_t>& detector_index,
     CameraOverlayOptions& camera_overlay_options,
     LocalMapDisplayOptions& local_map_options,
     GlobalMapDisplayOptions& global_map_options,
@@ -85,15 +80,6 @@ void draw_workspace(
             paused.store(is_paused, std::memory_order_relaxed);
         }
         ImGui::SameLine(0.0f, 16.0f);
-
-        ImGui::TextUnformatted("Cone Detector:");
-        const size_t active_idx = detector_index.load(std::memory_order_relaxed);
-        for (size_t i = 0; i < detector_names.size(); ++i) {
-            ImGui::SameLine();
-            if (ImGui::RadioButton(detector_names[i].c_str(), active_idx == i)) {
-                detector_index.store(i, std::memory_order_relaxed);
-            }
-        }
 
         ImGui::Text(
             "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Vision: %.2f ms | Odo/Map/SLAM: %.2f ms | Total: %.2f ms",
@@ -193,13 +179,11 @@ void shutdown_ui(
 } // namespace
 
 Viewer::Viewer(
-    std::vector<std::string> detector_names,
     const camera::CameraCalibration& calibration,
     const UiConfig& ui_config,
     const cv::Mat& roi_binary_mask
 )
-    : detector_names(std::move(detector_names)),
-      calibration(calibration),
+    : calibration(calibration),
       ui_config(ui_config),
       roi_binary_mask_(roi_binary_mask.empty() ? cv::Mat{} : roi_binary_mask.clone()) {}
 
@@ -222,10 +206,6 @@ void Viewer::publish_frame_snapshots(
 void Viewer::request_stop() noexcept {
     this->stop_requested.store(true, std::memory_order_relaxed);
     this->running.store(false, std::memory_order_relaxed);
-}
-
-size_t Viewer::active_detector_index() const noexcept {
-    return this->detector_index.load(std::memory_order_relaxed);
 }
 
 bool Viewer::is_paused() const noexcept {
@@ -327,11 +307,9 @@ bool Viewer::run() {
             bev_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
-            this->detector_names,
             this->calibration,
             this->ui_config,
             this->paused,
-            this->detector_index,
             camera_overlay_options,
             local_map_options,
             global_map_options,

@@ -1,7 +1,5 @@
 #include <algorithm>
-#include <array>
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -20,7 +18,6 @@
 #include "camera/camera_calibration.hpp"
 #include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
-#include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "pipeline/snapshot_builder.hpp"
@@ -162,15 +159,12 @@ int main(int argc, char** argv) {
     YAML::Node config_root;
     perception::RoiConfig roi_config;
     camera::CameraCalibration camera_cal;
-    std::array<std::unique_ptr<perception::IConeDetector>, 2> detectors;
+    std::unique_ptr<perception::YoloConeDetector> detector;
     try {
         config_root = YAML::LoadFile(config_path);
         roi_config = config::load_roi_config(config_root);
         camera_cal = config::load_camera_calibration(config_root);
-        detectors = {
-            std::make_unique<perception::YoloConeDetector>(sys_cfg.yolo_detector),
-            std::make_unique<perception::ClassicConeDetector>(roi_config, sys_cfg.classic_detector)
-        };
+        detector = std::make_unique<perception::YoloConeDetector>(sys_cfg.yolo_detector);
     } catch (const std::exception& ex) {
         std::println(stderr, "Startup initialization failed ({}): {}", config_path, ex.what());
         return 1;
@@ -213,17 +207,10 @@ int main(int argc, char** argv) {
     );
 
     if (opts.headless) {
-        return run_headless(cap, frame_dt, vslam_pipeline, *detectors[0], opts.max_frames);
-    }
-
-    std::vector<std::string> detector_names;
-    detector_names.reserve(detectors.size());
-    for (const auto& det : detectors) {
-        detector_names.emplace_back(det->name());
+        return run_headless(cap, frame_dt, vslam_pipeline, *detector, opts.max_frames);
     }
 
     ui::Viewer viewer(
-        std::move(detector_names),
         camera_cal,
         sys_cfg.ui,
         vslam_pipeline.roi_mask().mask()
@@ -233,78 +220,53 @@ int main(int argc, char** argv) {
     std::jthread pipeline_thread([&](std::stop_token stop_token) {
         uint64_t frame_counter = 0;
         pipeline::UiSnapshotBuilder snapshot_builder;
-        auto reset_pipeline = [&]() {
-            frame_counter = 0;
-            vslam_pipeline.reset();
-            snapshot_builder.reset();
-        };
-
-        cv::Mat frame;
-        size_t last_det_idx = detectors.size();
         bool video_eof = false;
         auto next_frame_time = std::chrono::steady_clock::now();
 
         while (!stop_token.stop_requested() && viewer.is_running()) {
             const bool paused = viewer.is_paused();
-            const size_t det_idx = std::min(
-                viewer.active_detector_index(),
-                detectors.size() - 1
-            );
-
-            const auto frame_start = std::chrono::steady_clock::now();
-            bool should_process = false;
             const bool reached_limit =
                 opts.max_frames.has_value() && frame_counter >= *opts.max_frames;
-            if (!video_eof && !reached_limit && (!paused || frame.empty())) {
-                cv::Mat next_frame;
-                if (cap.read(next_frame)) {
-                    frame = std::move(next_frame);
-                    if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
-                        reset_pipeline();
-                    }
-                    should_process = true;
+
+            if (!video_eof && !reached_limit && (!paused || frame_counter == 0)) {
+                const auto frame_start = std::chrono::steady_clock::now();
+                cv::Mat frame;
+                if (cap.read(frame)) {
+                    const utils::FrameIndex current_frame_index{++frame_counter};
+                    pipeline::PipelineStepResult step_res = vslam_pipeline.step(
+                        frame,
+                        current_frame_index,
+                        frame_dt,
+                        *detector
+                    );
+
+                    cv::Mat detections_frame = pipeline::draw_tracking_overlay(
+                        step_res.masked_frame,
+                        step_res.detections,
+                        step_res.tracking,
+                        vslam_pipeline.ground_projector(),
+                        sys_cfg.ui.max_coasting_frames
+                    );
+                    const auto frame_end = std::chrono::steady_clock::now();
+                    const double total_ms =
+                        std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
+
+                    auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
+                        frame,
+                        std::move(detections_frame),
+                        total_ms,
+                        step_res,
+                        vslam_pipeline,
+                        sys_cfg.ui.max_coasting_frames
+                    );
+                    viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
                 } else {
                     video_eof = true;
-                    if (frame.empty()) {
+                    if (frame_counter == 0) {
                         viewer.request_stop();
                         break;
                     }
                 }
-            } else if (!frame.empty() && det_idx != last_det_idx) {
-                reset_pipeline();
-                should_process = true;
-            }
-
-            if (should_process) {
-                const utils::FrameIndex current_frame_index{++frame_counter};
-                pipeline::PipelineStepResult step_res = vslam_pipeline.step(
-                    frame,
-                    current_frame_index,
-                    frame_dt,
-                    *detectors[det_idx]
-                );
-
-                cv::Mat detections_frame = pipeline::draw_tracking_overlay(
-                    step_res.masked_frame,
-                    step_res.detections,
-                    step_res.tracking,
-                    vslam_pipeline.ground_projector(),
-                    sys_cfg.ui.max_coasting_frames
-                );
-                const auto frame_end = std::chrono::steady_clock::now();
-                const double total_ms =
-                    std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
-
-                auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
-                    frame,
-                    std::move(detections_frame),
-                    total_ms,
-                    step_res,
-                    vslam_pipeline,
-                    sys_cfg.ui.max_coasting_frames
-                );
-                viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
-                last_det_idx = det_idx;
             }
 
             const auto frame_duration =

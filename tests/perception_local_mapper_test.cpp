@@ -6,14 +6,12 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <opencv2/core.hpp>
-#include <opencv2/imgproc.hpp>
 
 #include <array>
 
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "perception/detection_projector.hpp"
-#include "perception/classic_cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "utils/quantities.hpp"
 
@@ -81,43 +79,6 @@ bool test_roi_mask_invariants() {
     ok &= check(
         !mask.is_pixel_unmasked(std::numeric_limits<double>::quiet_NaN(), 50.0, 0),
         "NaN pixel coordinate is rejected"
-    );
-
-    return ok;
-}
-
-bool test_classic_detector_resolution_scaling() {
-    bool ok = true;
-
-    // Draw a synthetic upright yellow cone at 1080p, then scale the exact same scene to 720p.
-    // ClassicConeDetector(RoiConfig) must preserve 1080p reference height scaling so the cone is detected at both resolutions.
-    cv::Mat frame_1080p(1080, 1920, CV_8UC3, cv::Scalar(40, 40, 40));
-    const std::vector<cv::Point> tri = {
-        cv::Point(960, 560),
-        cv::Point(938, 620),
-        cv::Point(982, 620)
-    };
-    cv::fillConvexPoly(frame_1080p, tri, cv::Scalar(0, 235, 255)); // BGR yellow
-
-    cv::Mat frame_720p;
-    cv::resize(frame_1080p, frame_720p, cv::Size(1280, 720), 0.0, 0.0, cv::INTER_AREA);
-
-    perception::RoiConfig roi_1080;
-    roi_1080.width = 1920;
-    roi_1080.height = 1080;
-    roi_1080.horizon_y = 360;
-
-    perception::RoiConfig roi_720;
-    roi_720.width = 1280;
-    roi_720.height = 720;
-    roi_720.horizon_y = 240;
-
-    perception::ClassicConeDetector det_1080(roi_1080);
-    perception::ClassicConeDetector det_720(roi_720);
-    ok &= check(!det_1080.detect(frame_1080p).empty(), "ClassicConeDetector detects synthetic 1080p cone");
-    ok &= check(
-        !det_720.detect(frame_720p).empty(),
-        "ClassicConeDetector(RoiConfig) must preserve resolution scaling for 720p frames"
     );
 
     return ok;
@@ -228,7 +189,6 @@ bool test_local_mapper_covariance_jacobians() {
 int main() {
     bool all_ok = true;
     all_ok &= test_roi_mask_invariants();
-    all_ok &= test_classic_detector_resolution_scaling();
     all_ok &= test_local_mapper_covariance_jacobians();
     if (!all_ok) {
         return 1;
