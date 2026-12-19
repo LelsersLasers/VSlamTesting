@@ -40,7 +40,7 @@
 #include "slam/state.hpp"
 #include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
-#include "ui/slam_snapshot.hpp"
+#include "pipeline/snapshot_builder.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -1932,7 +1932,7 @@ void test_slam_snapshot_retroactive_publication() {
     active_track.position = utils::pos2d(5.0, 2.0);
     active_track.state_covariance = 0.05 * Eigen::Matrix4d::Identity();
 
-    const ui::SlamSnapshot snap = ui::build_slam_snapshot(
+    const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         2,
         3.5,
         odom_res,
@@ -1956,15 +1956,11 @@ void test_slam_snapshot_retroactive_publication() {
         2.6,
         1.0e-12
     );
-    EXPECT_NEAR(utils::siValue(snap.odometry.current_pose.x()), 2.0, 1.0e-12);
-    EXPECT_NEAR(snap.odometry.current_pose_covariance(0, 0), 0.02, 1.0e-12);
-    EXPECT_TRUE(snap.odometry.smoothed_speed.has_value());
-    if (snap.odometry.smoothed_speed.has_value()) {
-        EXPECT_NEAR(utils::siValue(*snap.odometry.smoothed_speed), 4.2, 1.0e-12);
-    }
-    EXPECT_TRUE(snap.odometry.latest_node.has_value());
-    if (snap.odometry.latest_node.has_value()) {
-        EXPECT_NEAR(utils::siValue(snap.odometry.latest_node->smoothed_speed), 4.2, 1.0e-12);
+    EXPECT_NEAR(utils::siValue(snap.current_pose.x()), 2.0, 1.0e-12);
+    EXPECT_NEAR(snap.current_pose_covariance(0, 0), 0.02, 1.0e-12);
+    EXPECT_TRUE(snap.telemetry.smoothed_speed.has_value());
+    if (snap.telemetry.smoothed_speed.has_value()) {
+        EXPECT_NEAR(utils::siValue(*snap.telemetry.smoothed_speed), 4.2, 1.0e-12);
     }
 
     EXPECT_TRUE(snap.landmarks.size() == 1);
@@ -1983,17 +1979,28 @@ void test_slam_snapshot_retroactive_publication() {
     EXPECT_TRUE(snap.landmarks[0].is_observed_in_frame(snap.frame_index));
     EXPECT_TRUE(!snap.landmarks[0].is_observed_in_frame(snap.frame_index + 1));
     ui::UiLandmark rejected_lm = snap.landmarks[0];
-    rejected_lm.status = mapping::LandmarkStatus::Rejected;
+    rejected_lm.status = ui::UiLandmarkStatus::Rejected;
     EXPECT_TRUE(!rejected_lm.is_observed_in_frame(snap.frame_index));
-    EXPECT_TRUE(snap.slam_diagnostics.optimized_this_frame);
-    EXPECT_TRUE(snap.slam_diagnostics.iterations == 4);
+    // Redundant current_world_cones projection is skipped when global landmarks already exist.
+    EXPECT_TRUE(snap.current_world_cones.empty());
 
-    // Active local track must be projected into world coordinates from the optimized current pose, not drifted raw pose.
+    // Cold-start fallback (no global landmarks yet): active local track must project from the optimized pose.
+    const ui::SlamFrameData cold_snap = pipeline::build_slam_frame_data(
+        2,
+        3.5,
+        odom_res,
+        {active_track},
+        {},
+        map_res,
+        {},
+        slam_res,
+        raw_traj
+    );
     const utils::Position2d expected_world_cone =
         opt_n1.world_from_vehicle.transform_point(active_track.position);
-    EXPECT_TRUE(snap.current_world_cones.size() == 1);
+    EXPECT_TRUE(cold_snap.current_world_cones.size() == 1);
     EXPECT_NEAR(
-        utils::siValue(utils::distance(snap.current_world_cones[0].world_position, expected_world_cone)),
+        utils::siValue(utils::distance(cold_snap.current_world_cones[0].world_position, expected_world_cone)),
         0.0,
         1.0e-12
     );

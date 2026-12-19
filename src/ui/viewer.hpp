@@ -11,25 +11,22 @@
 #include <vector>
 
 #include "camera/camera_calibration.hpp"
+#include "ui/frame_snapshot.hpp"
 #include "ui/gl_helpers.hpp"
-#include "ui/slam_snapshot.hpp"
 #include "ui/ui_config.hpp"
-#include "ui/vision_snapshot.hpp"
 
 namespace ui {
 
-// Dedicated background render-thread UI displaying video frames, temporal tracks, local cone map,
-// and the global monocular trajectory + pose telemetry panel.
+// Dashboard UI displaying video frames, temporal tracks, local cone map,
+// global factor-graph SLAM map, and 3D follow-camera track view.
 class Viewer {
 public:
-    // Launches the background GLFW/OpenGL3/ImGui render thread with detector names, camera calibration, and UI config.
     explicit Viewer(
         std::vector<std::string> detector_names,
         const camera::CameraCalibration& calibration,
         const UiConfig& ui_config = {}
     );
 
-    // Stops and joins the background render thread on destruction.
     ~Viewer();
 
     Viewer(const Viewer&) = delete;
@@ -37,31 +34,29 @@ public:
     Viewer(Viewer&&) = delete;
     Viewer& operator=(Viewer&&) = delete;
 
-    // Atomically publishes paired immutable VisionSnapshot and SlamSnapshot for the same frame.
-    void publish_frame_snapshots(VisionSnapshot vision_snapshot, SlamSnapshot slam_snapshot);
+    // Atomically publishes pre-allocated immutable VisionFrameData and SlamFrameData snapshots
+    // (mutex is held only for sequence assignment and pointer swap — zero heap allocation under lock).
+    void publish_frame_snapshots(
+        std::shared_ptr<const VisionFrameData> vision_snapshot,
+        std::shared_ptr<const SlamFrameData> slam_snapshot
+    );
 
-    // Returns the index of the currently selected cone detector from the UI radio buttons.
     [[nodiscard]] size_t active_detector_index() const noexcept;
-
-    // Returns true when video playback is paused from the UI.
     [[nodiscard]] bool is_paused() const noexcept;
-
-    // Returns true while the UI window remains open and active.
     [[nodiscard]] bool is_running() const noexcept;
 
-    // Requests render-thread termination and waits for it to join.
     void stop();
 
 private:
-    // Main loop executed on the dedicated UI render thread.
     void render_loop(std::stop_token stop_token);
 
-    // Uploads newly published BGR frames and updates the render-thread VisionSnapshot and SlamSnapshot pointers.
     void sync_snapshots(
         FrameTexture& original_tex,
         FrameTexture& detections_tex,
-        std::shared_ptr<const VisionSnapshot>& active_vision_snapshot,
-        std::shared_ptr<const SlamSnapshot>& active_slam_snapshot
+        std::shared_ptr<const VisionFrameData>& active_vision_snapshot,
+        std::shared_ptr<const SlamFrameData>& active_slam_snapshot,
+        uint64_t& active_vision_seq,
+        uint64_t& active_slam_seq
     );
 
     std::vector<std::string> detector_names;
@@ -72,13 +67,13 @@ private:
     std::atomic<size_t> detector_index{0};
 
     std::mutex snapshot_mutex;
-    uint64_t next_vision_sequence{1};
-    uint64_t next_slam_sequence{1};
-    std::shared_ptr<const VisionSnapshot> latest_vision_snapshot{
-        std::make_shared<const VisionSnapshot>()
+    uint64_t latest_vision_sequence{0};
+    uint64_t latest_slam_sequence{0};
+    std::shared_ptr<const VisionFrameData> latest_vision_snapshot{
+        std::make_shared<const VisionFrameData>()
     };
-    std::shared_ptr<const SlamSnapshot> latest_slam_snapshot{
-        std::make_shared<const SlamSnapshot>()
+    std::shared_ptr<const SlamFrameData> latest_slam_snapshot{
+        std::make_shared<const SlamFrameData>()
     };
 
     std::jthread render_thread;

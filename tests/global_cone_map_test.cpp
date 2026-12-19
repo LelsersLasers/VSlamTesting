@@ -30,7 +30,7 @@
 #include "perception/yolo_cone_detector.hpp"
 #include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
-#include "ui/slam_snapshot.hpp"
+#include "pipeline/snapshot_builder.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -346,7 +346,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     EXPECT_TRUE(lm.observation_history.back().detection_id == utils::DetectionId{99});
     EXPECT_TRUE(lm.observation_history.back().local_observation.sigma_u_px > 0.0);
 
-    const ui::SlamSnapshot snap = ui::build_slam_snapshot(
+    const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         7,
         0.8,
         odom_f7,
@@ -358,7 +358,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     EXPECT_TRUE(snap.landmarks[0].id == utils::LandmarkId{1});
     EXPECT_TRUE(snap.landmarks[0].is_active());
     EXPECT_TRUE(snap.landmarks[0].observation_count == 4);
-    EXPECT_TRUE(snap.map_diagnostics.confirmed_landmarks == 1);
+    EXPECT_TRUE(snap.telemetry.confirmed_landmarks == 1);
 }
 
 void test_probabilistic_fusion_and_covariance_distinction() {

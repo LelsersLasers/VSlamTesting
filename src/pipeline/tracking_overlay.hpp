@@ -8,7 +8,7 @@
 #include "perception/cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
 
-namespace ui {
+namespace pipeline {
 
 // Renders 2D cone detections annotated with temporal TrackIds, lifecycle states,
 // predicted-to-measured pixel innovation vectors, and ambiguity warnings.
@@ -20,4 +20,4 @@ namespace ui {
     uint32_t max_coasting_frames = 2
 );
 
-} // namespace ui
+} // namespace pipeline

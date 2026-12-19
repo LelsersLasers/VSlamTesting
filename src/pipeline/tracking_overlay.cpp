@@ -1,4 +1,4 @@
-#include "ui/tracking_overlay.hpp"
+#include "pipeline/tracking_overlay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +9,7 @@
 
 #include <opencv2/imgproc.hpp>
 
-namespace ui {
+namespace pipeline {
 
 namespace {
 
@@ -232,4 +232,4 @@ cv::Mat draw_tracking_overlay(
     return annotated;
 }
 
-} // namespace ui
+} // namespace pipeline

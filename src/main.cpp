@@ -20,11 +20,10 @@
 #include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "pipeline/snapshot_builder.hpp"
+#include "pipeline/tracking_overlay.hpp"
 #include "pipeline/vslam_pipeline.hpp"
-#include "ui/slam_snapshot.hpp"
-#include "ui/tracking_overlay.hpp"
 #include "ui/viewer.hpp"
-#include "ui/vision_snapshot.hpp"
 #include "utils/quantities.hpp"
 
 // Entrypoint running perception, local mapping, temporal tracking, monocular odometry, and factor-graph SLAM.
@@ -143,9 +142,11 @@ int main(int argc, char** argv) {
     ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
 
     uint64_t frame_counter = 0;
+    pipeline::UiSnapshotBuilder snapshot_builder;
     auto reset_pipeline = [&]() {
         frame_counter = 0;
         vslam_pipeline.reset();
+        snapshot_builder.reset();
     };
 
     cv::Mat frame;
@@ -192,50 +193,28 @@ int main(int argc, char** argv) {
                 *detectors[det_idx]
             );
 
-            // Use MonocularOdometry's authoritative frame index so mid-run detector switches stay synchronized
-            // with GlobalConeMap::last_observed_frame and SlamBackend::closure_frame_index.
-            const uint64_t pipeline_frame_index = step_res.frame_index.value;
-            ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
-                pipeline_frame_index,
-                step_res.slam_ms,
-                step_res.predicted_odometry,
-                step_res.tracking.tracks,
-                vslam_pipeline.landmarks(),
-                step_res.map,
-                step_res.loop_closure,
-                step_res.slam,
-                vslam_pipeline.raw_trajectory(),
-                std::move(step_res.track_reconstruction),
-                sys_cfg.ui.max_coasting_frames
-            );
-
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
-            cv::Mat detections_frame = ui::draw_tracking_overlay(
+            cv::Mat detections_frame = pipeline::draw_tracking_overlay(
                 step_res.masked_frame,
                 step_res.detections,
                 step_res.tracking,
                 vslam_pipeline.ground_projector(),
                 sys_cfg.ui.max_coasting_frames
             );
-            cv::Mat original_bgr = frame.clone();
             const auto frame_end = std::chrono::steady_clock::now();
             const double total_ms =
                 std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
 
-            // Atomically publish paired immutable VisionSnapshot and SlamSnapshot to the UI thread.
-            viewer.publish_frame_snapshots(
-                ui::VisionSnapshot{
-                    .frame_index = pipeline_frame_index,
-                    .compute_ms = step_res.vision_ms,
-                    .total_ms = total_ms,
-                    .original_bgr = std::move(original_bgr),
-                    .detections_bgr = std::move(detections_frame),
-                    .tracks = std::move(step_res.tracking.tracks),
-                    .associations = std::move(step_res.tracking.observation_associations),
-                    .diagnostics = step_res.tracking.diagnostics
-                },
-                std::move(slam_snapshot)
+            // Build immutable UI-only DTO snapshots before locking the viewer mutex.
+            auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
+                frame,
+                std::move(detections_frame),
+                total_ms,
+                step_res,
+                vslam_pipeline,
+                sys_cfg.ui.max_coasting_frames
             );
+            viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
             last_det_idx = det_idx;
         }
 

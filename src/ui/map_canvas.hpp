@@ -8,7 +8,7 @@
 #include <imgui.h>
 
 #include "geometry/frames.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -27,7 +27,7 @@ struct MapViewport {
 
 // Converts a ConeColor enum value to a packed ImGui RGBA color using the shared RGB palette.
 [[nodiscard]] ImU32 cone_color_to_imgui(
-    perception::ConeColor color,
+    utils::ConeColor color,
     uint8_t alpha = 255
 ) noexcept;
 

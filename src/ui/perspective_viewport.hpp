@@ -2,17 +2,16 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
-#include <vector>
 
 #include <Eigen/Core>
 #include <imgui.h>
 
 #include "camera/camera_calibration.hpp"
 #include "geometry/frames.hpp"
-#include "perception/cone_detector.hpp"
-#include "planning/track_reconstructor.hpp"
 #include "ui/ui_config.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -90,17 +89,14 @@ public:
     // Returns true if screen point pt lies within margin_px of the viewport rectangle.
     [[nodiscard]] bool is_near_canvas(ImVec2 pt, float margin_px = 0.0f) const noexcept;
 
-    // Returns the vertical screen Y pixel of the flat-ground horizon line.
     [[nodiscard]] float horizon_screen_y() const noexcept {
         return this->horizon_y_px;
     }
 
-    // Returns the near clipping distance in meters.
     [[nodiscard]] double near_z_m() const noexcept {
         return this->near_clip_m;
     }
 
-    // Returns the far clipping distance in meters.
     [[nodiscard]] double far_z_m() const noexcept {
         return this->far_clip_m;
     }
@@ -142,7 +138,7 @@ private:
 
 // Styling parameters for depth-faded 3D ground segments (with optional dark outline for video readability).
 struct GroundSegmentStyle {
-    perception::RgbColor rgb{255, 255, 255};
+    utils::RgbColor rgb{255, 255, 255};
     uint8_t base_alpha{235};
     float width_px{2.0f};
     double far_fade_strength{0.65};
@@ -154,17 +150,17 @@ struct GroundSegmentStyle {
 
 // Scales an RGB triplet by a brightness multiplier $b \in [0, 1.5]$ and packs into ImU32.
 [[nodiscard]] ImU32 scale_rgb(
-    perception::RgbColor rgb,
+    utils::RgbColor rgb,
     double brightness,
     uint8_t alpha = 255
 ) noexcept;
 
 // Clips a closed 3D polygon in camera coordinates against $Z_c \ge z_{\text{near}}$ (Sutherland-Hodgman),
-// projects vertices to screen space, and renders both its translucent fill and outline.
+// projects vertices to screen space using stack buffers for small polygons, and renders fill + outline.
 void draw_clipped_camera_polygon(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const std::vector<Eigen::Vector3d>& poly_cam,
+    std::span<const Eigen::Vector3d> poly_cam,
     ImU32 fill_col,
     ImU32 stroke_col,
     float stroke_width
@@ -178,29 +174,6 @@ void draw_world_ground_segment(
     const utils::Position2d& w1,
     utils::Length z_offset,
     const GroundSegmentStyle& style
-);
-
-// Renders ordered Left (Blue) and Right (Yellow) reconstructed track boundaries on the 3D ground plane,
-// using smooth $C^2$ corridor splines when available (with optional raw point-to-point chord overlay).
-void draw_track_boundaries_3d(
-    ImDrawList* draw_list,
-    const PerspectiveViewport& viewport,
-    const planning::TrackReconstructionResult& recon,
-    utils::Length z_offset = utils::length(0.015),
-    float width_px = 2.4f,
-    bool draw_dark_outline = false,
-    bool use_spline_boundaries = true,
-    bool show_raw_cone_chords = false,
-    utils::Length max_rail_segment_length = utils::length(11.0)
-);
-
-// Renders the fitted smooth centerline cubic spline and 3D directional heading chevrons on the ground plane.
-void draw_track_spline_3d(
-    ImDrawList* draw_list,
-    const PerspectiveViewport& viewport,
-    const planning::TrackReconstructionResult& recon,
-    utils::Length z_offset = utils::length(0.022),
-    bool draw_dark_outline = false
 );
 
 } // namespace ui

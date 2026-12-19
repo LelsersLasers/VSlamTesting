@@ -24,7 +24,7 @@
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
-#include "ui/slam_snapshot.hpp"
+#include "pipeline/snapshot_builder.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -496,8 +496,8 @@ void test_degeneracy_and_observability_policies() {
                 );
             }
             EXPECT_TRUE(ores.latest_node.has_value());
-            const ui::SlamSnapshot snap =
-                ui::build_slam_snapshot(ores.frame_index.value, 0.5, ores, tr.tracks);
+            const ui::SlamFrameData snap =
+                pipeline::build_slam_frame_data(ores.frame_index.value, 0.5, ores, tr.tracks);
             EXPECT_TRUE(snap.current_world_cones.size() == 4);
         }
     }

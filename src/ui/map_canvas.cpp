@@ -20,10 +20,10 @@ ImVec2 MapViewport::to_screen(const utils::Position2d& pos) const noexcept {
 }
 
 ImU32 cone_color_to_imgui(
-    perception::ConeColor color,
+    utils::ConeColor color,
     uint8_t alpha
 ) noexcept {
-    const perception::RgbColor rgb = perception::cone_color_to_rgb(color);
+    const utils::RgbColor rgb = utils::cone_color_to_rgb(color);
     return IM_COL32(rgb.r, rgb.g, rgb.b, alpha);
 }
 

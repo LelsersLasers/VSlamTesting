@@ -6,20 +6,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
 
 #include "ui/map_canvas.hpp"
+#include "ui/perspective_viewport.hpp"
+#include "ui/solid_3d_renderer.hpp"
+#include "ui/track_render_shared.hpp"
+#include "utils/cone_types.hpp"
 
 namespace ui {
 
 namespace {
 
-// Draws the dark sky band, atmospheric horizon gradient, and ground plane background.
 void draw_sky_and_ground_background(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
@@ -28,14 +29,12 @@ void draw_sky_and_ground_background(
 ) {
     const float horizon_y = viewport.horizon_screen_y();
 
-    // Sky upper background.
     draw_list->AddRectFilled(
         canvas_min,
         ImVec2(canvas_max.x, horizon_y),
         IM_COL32(7, 9, 14, 255)
     );
 
-    // Subtle atmospheric horizon glow bands matching the reference 3D view.
     const float glow_top = std::max(canvas_min.y, horizon_y - 26.0f);
     const float glow_bottom = std::min(canvas_max.y, horizon_y + 34.0f);
     draw_list->AddRectFilledMultiColor(
@@ -55,7 +54,6 @@ void draw_sky_and_ground_background(
         IM_COL32(10, 13, 20, 255)
     );
 
-    // Ground plane below the horizon glow.
     if (glow_bottom < canvas_max.y) {
         draw_list->AddRectFilled(
             ImVec2(canvas_min.x, glow_bottom),
@@ -65,8 +63,6 @@ void draw_sky_and_ground_background(
     }
 }
 
-// Draws a world-fixed metric grid on $Z_w = 0$ around the vehicle's current world position,
-// with distance-based alpha attenuation toward the horizon.
 void draw_world_ground_grid(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
@@ -100,11 +96,7 @@ void draw_world_ground_grid(
             std::max(0.0, utils::siValue(utils::z(c0))) +
             std::max(0.0, utils::siValue(utils::z(c1)))
         );
-        const double fade = std::clamp(
-            1.0 - (mean_z / viewport.far_z_m()),
-            0.12,
-            1.0
-        );
+        const double fade = std::clamp(1.0 - (mean_z / viewport.far_z_m()), 0.12, 1.0);
         const auto alpha = static_cast<uint8_t>(
             std::lround((is_origin_axis ? 155.0 : 95.0) * fade)
         );
@@ -114,15 +106,13 @@ void draw_world_ground_grid(
         draw_list->AddLine(seg->first, seg->second, col, is_origin_axis ? 1.4f : 1.0f);
     };
 
-    // Subdivide grid lines into 4m chunks so depth fading is smooth from foreground to horizon.
     constexpr double chunk_m = 4.0;
     for (double x_m = min_x_m; x_m <= max_x_m + 1.0e-3; x_m += step_m) {
         const bool is_origin = (std::abs(x_m) < 1.0e-3);
         for (double y_m = min_y_m; y_m < max_y_m - 1.0e-3; y_m += chunk_m) {
-            const double y_next = std::min(max_y_m, y_m + chunk_m);
             draw_faded_grid_segment(
                 utils::pos2d(x_m, y_m),
-                utils::pos2d(x_m, y_next),
+                utils::pos2d(x_m, std::min(max_y_m, y_m + chunk_m)),
                 is_origin
             );
         }
@@ -131,17 +121,15 @@ void draw_world_ground_grid(
     for (double y_m = min_y_m; y_m <= max_y_m + 1.0e-3; y_m += step_m) {
         const bool is_origin = (std::abs(y_m) < 1.0e-3);
         for (double x_m = min_x_m; x_m < max_x_m - 1.0e-3; x_m += chunk_m) {
-            const double x_next = std::min(max_x_m, x_m + chunk_m);
             draw_faded_grid_segment(
                 utils::pos2d(x_m, y_m),
-                utils::pos2d(x_next, y_m),
+                utils::pos2d(std::min(max_x_m, x_m + chunk_m), y_m),
                 is_origin
             );
         }
     }
 }
 
-// Draws a $k_\sigma$ 2D covariance ellipse defined in the world frame $\mathcal{F}_w$ onto the ground plane $Z_w = 0$.
 void draw_world_ground_ellipse(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
@@ -152,31 +140,18 @@ void draw_world_ground_ellipse(
     ImU32 stroke_col,
     float stroke_width
 ) {
-    const auto pts_world = sample_covariance_ellipse_points(
-        center_world,
-        cov_world_m2,
-        sigma_scale
-    );
+    const auto pts_world = sample_covariance_ellipse_points(center_world, cov_world_m2, sigma_scale);
     if (!pts_world.has_value()) {
         return;
     }
 
-    std::vector<Eigen::Vector3d> poly_cam;
-    poly_cam.reserve(pts_world->size());
-    for (const utils::Position2d& pt_w : *pts_world) {
-        poly_cam.push_back(utils::siValue(viewport.world_to_camera(pt_w)));
+    std::array<Eigen::Vector3d, DEFAULT_ELLIPSE_SEGMENTS> poly_cam{};
+    for (size_t i = 0; i < pts_world->size(); ++i) {
+        poly_cam[i] = utils::siValue(viewport.world_to_camera((*pts_world)[i]));
     }
-    draw_clipped_camera_polygon(
-        draw_list,
-        viewport,
-        poly_cam,
-        fill_col,
-        stroke_col,
-        stroke_width
-    );
+    draw_clipped_camera_polygon(draw_list, viewport, poly_cam, fill_col, stroke_col, stroke_width);
 }
 
-// Draws a $k_\sigma$ 2D covariance ellipse defined in the vehicle frame $\mathcal{F}_v$ onto the ground plane $Z_v = 0$.
 void draw_vehicle_ground_ellipse(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
@@ -187,41 +162,29 @@ void draw_vehicle_ground_ellipse(
     ImU32 stroke_col,
     float stroke_width
 ) {
-    const auto pts_veh = sample_covariance_ellipse_points(
-        center_veh,
-        cov_veh_m2,
-        sigma_scale
-    );
+    const auto pts_veh = sample_covariance_ellipse_points(center_veh, cov_veh_m2, sigma_scale);
     if (!pts_veh.has_value()) {
         return;
     }
 
-    std::vector<Eigen::Vector3d> poly_cam;
-    poly_cam.reserve(pts_veh->size());
-    for (const utils::Position2d& pt_v : *pts_veh) {
+    std::array<Eigen::Vector3d, DEFAULT_ELLIPSE_SEGMENTS> poly_cam{};
+    for (size_t i = 0; i < pts_veh->size(); ++i) {
+        const utils::Position2d& pt_v = (*pts_veh)[i];
         const utils::Position3d pt3_v = utils::pos3d(
             utils::siValue(utils::x(pt_v)),
             utils::siValue(utils::y(pt_v)),
             0.0
         );
-        poly_cam.push_back(utils::siValue(viewport.vehicle_to_camera(pt3_v)));
+        poly_cam[i] = utils::siValue(viewport.vehicle_to_camera(pt3_v));
     }
-    draw_clipped_camera_polygon(
-        draw_list,
-        viewport,
-        poly_cam,
-        fill_col,
-        stroke_col,
-        stroke_width
-    );
+    draw_clipped_camera_polygon(draw_list, viewport, poly_cam, fill_col, stroke_col, stroke_width);
 }
 
-// Draws ground-plane $2\sigma$ uncertainty ellipses for the ego vehicle pose, global landmarks, and local tracks.
 void draw_all_uncertainty_ellipses(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot,
+    const std::vector<UiTrack>& local_tracks,
+    const SlamFrameData& slam_snapshot,
     const Track3dDisplayOptions& options,
     const UiConfig& ui_config
 ) {
@@ -229,26 +192,24 @@ void draw_all_uncertainty_ellipses(
         return;
     }
 
-    // 1. Ego vehicle translational pose covariance ellipse on $Z_w = 0$.
     draw_world_ground_ellipse(
         draw_list,
         viewport,
-        slam_snapshot.odometry.current_pose.translation,
-        slam_snapshot.odometry.current_pose_covariance.matrix.topLeftCorner<2, 2>(),
+        slam_snapshot.current_pose.translation,
+        slam_snapshot.current_pose_covariance.matrix.topLeftCorner<2, 2>(),
         ui_config.ellipse_sigma,
         IM_COL32(30, 225, 95, 38),
         IM_COL32(95, 255, 145, 195),
         1.5f
     );
 
-    // 2. Global landmarks' marginal covariance ellipses (and latest observation covariance when observed now).
     if (options.show_global_cones) {
         for (const UiLandmark& lm : slam_snapshot.landmarks) {
             if (!lm.is_active()) {
                 continue;
             }
             const bool observed_now = lm.is_observed_in_frame(slam_snapshot.frame_index);
-            const bool is_confirmed = (lm.status == mapping::LandmarkStatus::Confirmed);
+            const bool is_confirmed = (lm.status == UiLandmarkStatus::Confirmed);
 
             if (observed_now && is_confirmed) {
                 draw_world_ground_ellipse(
@@ -282,66 +243,54 @@ void draw_all_uncertainty_ellipses(
         }
     }
 
-    // 3. Current-frame local cone observation covariance ellipses on $Z_v = 0$.
     if (options.show_local_cones) {
-        for (const tracking::ConeTrack& track : local_tracks) {
+        for (const UiTrack& track : local_tracks) {
             if (track.missed_frames > 0) {
                 continue;
             }
-            const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
-            const uint8_t fill_a = is_confirmed ? 38 : 22;
-            const uint8_t stroke_a = is_confirmed ? 210 : 145;
+            const bool is_confirmed = (track.state == UiTrackState::Confirmed);
             draw_vehicle_ground_ellipse(
                 draw_list,
                 viewport,
-                track.current_observation_or_state_position(),
-                utils::siValue(track.current_observation_or_state_covariance()),
+                track.current_display_position,
+                utils::siValue(track.current_display_covariance),
                 ui_config.ellipse_sigma,
-                cone_color_to_imgui(track.color, fill_a),
-                IM_COL32(95, 235, 255, stroke_a),
+                cone_color_to_imgui(track.color, is_confirmed ? 38 : 22),
+                IM_COL32(95, 235, 255, is_confirmed ? 210 : 145),
                 is_confirmed ? 1.5f : 1.0f
             );
         }
     }
 }
 
-// Draws the raw odometry reference path and the SLAM-optimized trajectory on the ground plane $Z_w = 0$.
 void draw_3d_trajectories(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const SlamSnapshot& slam_snapshot,
+    const SlamFrameData& slam_snapshot,
     const UiConfig& ui_config
 ) {
-    // 1. Faint raw dead-reckoned odometry path on $Z_w = 0$.
     if (slam_snapshot.raw_odometry_positions.size() >= 2) {
         const ImU32 raw_col = IM_COL32(140, 155, 180, 90);
         for (size_t i = 1; i < slam_snapshot.raw_odometry_positions.size(); ++i) {
-            const utils::Position3d c0 = viewport.world_to_camera(
-                slam_snapshot.raw_odometry_positions[i - 1]
+            const auto seg = viewport.clip_and_project_camera_segment(
+                viewport.world_to_camera(slam_snapshot.raw_odometry_positions[i - 1]),
+                viewport.world_to_camera(slam_snapshot.raw_odometry_positions[i])
             );
-            const utils::Position3d c1 = viewport.world_to_camera(
-                slam_snapshot.raw_odometry_positions[i]
-            );
-            const auto seg = viewport.clip_and_project_camera_segment(c0, c1);
             if (seg.has_value()) {
                 draw_list->AddLine(seg->first, seg->second, raw_col, 1.3f);
             }
         }
     }
 
-    // 2. SLAM-optimized trajectory path: render both the speed-colored trace and a primary red track ribbon
-    // (offset laterally by -0.08m in vehicle/path coordinates, matching the reference 3D view).
     const std::vector<UiTrajectoryNode>& traj = slam_snapshot.optimized_trajectory;
     if (traj.size() >= 2) {
         for (size_t i = 1; i < traj.size(); ++i) {
             const UiTrajectoryNode& prev = traj[i - 1];
             const UiTrajectoryNode& curr = traj[i];
 
-            const utils::Position2d p0_w = prev.world_from_vehicle.translation;
-            const utils::Position2d p1_w = curr.world_from_vehicle.translation;
             const auto seg_speed = viewport.clip_and_project_camera_segment(
-                viewport.world_to_camera(p0_w, utils::length(0.01)),
-                viewport.world_to_camera(p1_w, utils::length(0.01))
+                viewport.world_to_camera(prev.world_from_vehicle.translation, utils::length(0.01)),
+                viewport.world_to_camera(curr.world_from_vehicle.translation, utils::length(0.01))
             );
             if (seg_speed.has_value()) {
                 const ImU32 speed_col = curr.pose_observable
@@ -355,7 +304,6 @@ void draw_3d_trajectories(
                 );
             }
 
-            // Primary bright red trajectory ribbon alongside the speed-colored trace.
             const utils::Position2d r0_w =
                 prev.world_from_vehicle.transform_point(utils::pos2d(0.0, -0.09));
             const utils::Position2d r1_w =
@@ -365,20 +313,13 @@ void draw_3d_trajectories(
                 viewport.world_to_camera(r1_w, utils::length(0.015))
             );
             if (seg_red.has_value()) {
-                draw_list->AddLine(
-                    seg_red->first,
-                    seg_red->second,
-                    IM_COL32(245, 25, 25, 245),
-                    3.2f
-                );
+                draw_list->AddLine(seg_red->first, seg_red->second, IM_COL32(245, 25, 25, 245), 3.2f);
             }
         }
     }
 
-    // 3. Active loop-closure correspondence rays on $Z_w = 0$.
-    const utils::Position2d veh_w = slam_snapshot.odometry.current_pose.translation;
-    for (const loop_closure::VerifiedLandmarkCorrespondence& corr :
-         slam_snapshot.loop_closure.active_correspondences) {
+    const utils::Position2d veh_w = slam_snapshot.current_pose.translation;
+    for (const UiClosureCorrespondence& corr : slam_snapshot.active_correspondences) {
         const auto ray = viewport.clip_and_project_camera_segment(
             viewport.world_to_camera(veh_w, utils::length(0.02)),
             viewport.world_to_camera(corr.world_landmark_position, utils::length(0.02))
@@ -389,44 +330,38 @@ void draw_3d_trajectories(
     }
 }
 
-// Draws the reconstructed track cross-track gates, Left (Blue) and Right (Yellow) boundaries,
-// discrete centerline, and fitted cubic spline on the 3D ground plane beneath the 3D cone meshes.
 void draw_3d_reconstructed_track(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const SlamSnapshot& slam_snapshot,
+    const SlamFrameData& slam_snapshot,
     const Track3dDisplayOptions& options,
     const UiConfig& ui_config
 ) {
-    const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
+    const UiTrackRenderData& track = slam_snapshot.track;
     if (!options.show_track) {
         return;
     }
 
-    // 1. Subtle cross-track gate rungs on $Z_w = 0.005\text{ m}$.
     const GroundSegmentStyle gate_style{
-        .rgb = perception::RgbColor{125, 160, 200},
+        .rgb = utils::RgbColor{125, 160, 200},
         .base_alpha = 85,
         .width_px = 1.1f
     };
-    for (const planning::CenterlineWaypoint& wp : recon.selected_waypoints) {
-        if (wp.left_cone_position.has_value() && wp.right_cone_position.has_value()) {
-            draw_world_ground_segment(
-                draw_list,
-                viewport,
-                *wp.left_cone_position,
-                *wp.right_cone_position,
-                utils::length(0.005),
-                gate_style
-            );
-        }
+    for (const UiTrackGate& g : track.gates) {
+        draw_world_ground_segment(
+            draw_list,
+            viewport,
+            g.left_position,
+            g.right_position,
+            utils::length(0.005),
+            gate_style
+        );
     }
 
-    // 2. Ordered Left (Blue) and Right (Yellow) 3D ground boundary splines (or raw cone chords).
     draw_track_boundaries_3d(
         draw_list,
         viewport,
-        recon,
+        track,
         utils::length(0.015),
         2.4f,
         false,
@@ -435,371 +370,46 @@ void draw_3d_reconstructed_track(
         ui_config.max_rail_segment_length
     );
 
-    // 3. Discrete centerline polyline on $Z_w = 0.018\text{ m}$.
-    if (recon.centerline_points.size() >= 2) {
+    if (track.centerline_points.size() >= 2) {
         const GroundSegmentStyle center_style{
-            .rgb = perception::RgbColor{185, 220, 245},
+            .rgb = utils::RgbColor{185, 220, 245},
             .base_alpha = 115,
             .width_px = 1.3f
         };
-        for (size_t i = 1; i < recon.centerline_points.size(); ++i) {
+        for (size_t i = 1; i < track.centerline_points.size(); ++i) {
             draw_world_ground_segment(
                 draw_list,
                 viewport,
-                recon.centerline_points[i - 1],
-                recon.centerline_points[i],
+                track.centerline_points[i - 1],
+                track.centerline_points[i],
                 utils::length(0.018),
                 center_style
             );
         }
-        if (recon.is_closed_loop && recon.centerline_points.size() >= 3) {
+        if (track.is_closed_loop && track.centerline_points.size() >= 3) {
             draw_world_ground_segment(
                 draw_list,
                 viewport,
-                recon.centerline_points.back(),
-                recon.centerline_points.front(),
+                track.centerline_points.back(),
+                track.centerline_points.front(),
                 utils::length(0.018),
                 center_style
             );
         }
     }
 
-    // 4. Smooth fitted cubic spline and directional heading chevrons.
-    draw_track_spline_3d(draw_list, viewport, recon);
+    draw_track_spline_3d(draw_list, viewport, track, utils::length(0.022), false);
 }
 
-// 8-vertex 3D tapered hexahedron (box/frustum/wedge) in the vehicle frame $\mathcal{F}_v$.
-// Bottom vertices 0..3: $(+x, -y), (+x, +y), (-x, +y), (-x, -y)$ at $z_{\text{bottom}}$.
-// Top vertices    4..7: $(+x, -y), (+x, +y), (-x, +y), (-x, -y)$ at $z_{\text{top}}$.
-struct SolidMesh3d {
-    std::array<utils::Position3d, 8> vertices_veh{};
-    perception::RgbColor base_rgb{200, 200, 200};
-    uint8_t face_alpha{255};
-    ImU32 edge_color{IM_COL32(255, 255, 255, 200)};
-    float edge_width{1.2f};
-    bool has_base_highlight_ring{false};
-    ImU32 base_ring_color{IM_COL32(120, 245, 255, 220)};
-    std::string label{};
-    ImU32 label_color{IM_COL32(235, 242, 252, 235)};
-    double camera_depth_m{0.0};
-};
-
-// Projects and draws a single SolidMesh3d with painter-sorted quad faces and directional shading.
-void draw_solid_mesh_3d(
-    ImDrawList* draw_list,
-    const PerspectiveViewport& viewport,
-    const SolidMesh3d& mesh,
-    bool show_labels,
-    double label_max_depth_m
-) {
-    std::array<Eigen::Vector3d, 8> cam_pts{};
-    std::array<ImVec2, 8> screen_pts{};
-    for (size_t i = 0; i < 8; ++i) {
-        const utils::Position3d pt_c = viewport.vehicle_to_camera(mesh.vertices_veh[i]);
-        cam_pts[i] = utils::siValue(pt_c);
-        if (cam_pts[i].z() < viewport.near_z_m() || cam_pts[i].z() > viewport.far_z_m()) {
-            return;
-        }
-        const auto proj = viewport.project_camera_point(pt_c);
-        if (!proj.has_value()) {
-            return;
-        }
-        screen_pts[i] = *proj;
-    }
-
-    // Optional ground highlight ring around the base quad (for actively observed landmarks or local tracks).
-    if (mesh.has_base_highlight_ring) {
-        const std::array<ImVec2, 4> base_quad = {
-            screen_pts[0], screen_pts[1], screen_pts[2], screen_pts[3]
-        };
-        draw_list->AddPolyline(
-            base_quad.data(),
-            4,
-            mesh.base_ring_color,
-            ImDrawFlags_Closed,
-            2.0f
-        );
-    }
-
-    // 5 visible faces of an upright ground-resting hexahedron (front, back, right, left, top)
-    // with directional brightness multipliers so 3D form is immediately legible.
-    struct QuadFace {
-        std::array<size_t, 4> idx;
-        double brightness;
-        double centroid_dist_sq;
-    };
-
-    std::array<QuadFace, 5> faces = {{
-        {{0, 1, 5, 4}, 0.82, 0.0}, // Front (+X)
-        {{2, 3, 7, 6}, 0.90, 0.0}, // Rear  (-X, facing chase camera)
-        {{3, 0, 4, 7}, 0.74, 0.0}, // Right (-Y)
-        {{1, 2, 6, 5}, 0.78, 0.0}, // Left  (+Y)
-        {{4, 5, 6, 7}, 1.08, 0.0}  // Top   (+Z)
-    }};
-
-    for (QuadFace& face : faces) {
-        const Eigen::Vector3d centroid = 0.25 * (
-            cam_pts[face.idx[0]] +
-            cam_pts[face.idx[1]] +
-            cam_pts[face.idx[2]] +
-            cam_pts[face.idx[3]]
-        );
-        face.centroid_dist_sq = centroid.squaredNorm();
-    }
-
-    // Sort faces back-to-front by distance from camera optical center.
-    std::ranges::sort(faces, [](const QuadFace& a, const QuadFace& b) {
-        return a.centroid_dist_sq > b.centroid_dist_sq;
-    });
-
-    for (const QuadFace& face : faces) {
-        const ImVec2& p0 = screen_pts[face.idx[0]];
-        const ImVec2& p1 = screen_pts[face.idx[1]];
-        const ImVec2& p2 = screen_pts[face.idx[2]];
-        const ImVec2& p3 = screen_pts[face.idx[3]];
-
-        if (mesh.face_alpha > 0) {
-            const ImU32 fill_col = scale_rgb(
-                mesh.base_rgb,
-                face.brightness,
-                mesh.face_alpha
-            );
-            draw_list->AddQuadFilled(p0, p1, p2, p3, fill_col);
-        }
-
-        if ((mesh.edge_color >> IM_COL32_A_SHIFT) > 0 && mesh.edge_width > 0.0f) {
-            const std::array<ImVec2, 4> quad_pts = {p0, p1, p2, p3};
-            draw_list->AddPolyline(
-                quad_pts.data(),
-                4,
-                mesh.edge_color,
-                ImDrawFlags_Closed,
-                mesh.edge_width
-            );
-        }
-    }
-
-    if (show_labels && !mesh.label.empty() && mesh.camera_depth_m <= label_max_depth_m) {
-        const ImVec2 top_center(
-            0.25f * (screen_pts[4].x + screen_pts[5].x + screen_pts[6].x + screen_pts[7].x),
-            0.25f * (screen_pts[4].y + screen_pts[5].y + screen_pts[6].y + screen_pts[7].y)
-        );
-        draw_list->AddText(
-            ImVec2(top_center.x + 5.0f, top_center.y - 14.0f),
-            mesh.label_color,
-            mesh.label.c_str()
-        );
-    }
-}
-
-// Constructs the 3D ego car block/wedge in $\mathcal{F}_v$ centered at $(0, 0, 0)$.
-[[nodiscard]] SolidMesh3d build_ego_car_mesh(const PerspectiveViewport& viewport) noexcept {
-    constexpr double x_front =  1.20;
-    constexpr double x_rear  = -0.60;
-    constexpr double y_half  =  0.46;
-    constexpr double z_base  =  0.02;
-    constexpr double z_front =  0.40;
-    constexpr double z_rear  =  0.52;
-
-    const utils::Position3d center_cam =
-        viewport.vehicle_to_camera(utils::pos3d(0.30, 0.0, 0.25));
-
-    return SolidMesh3d{
-        .vertices_veh = {
-            utils::pos3d(x_front, -y_half, z_base),
-            utils::pos3d(x_front,  y_half, z_base),
-            utils::pos3d(x_rear,   y_half, z_base),
-            utils::pos3d(x_rear,  -y_half, z_base),
-            utils::pos3d(x_front, -y_half * 0.88, z_front),
-            utils::pos3d(x_front,  y_half * 0.88, z_front),
-            utils::pos3d(x_rear,   y_half, z_rear),
-            utils::pos3d(x_rear,  -y_half, z_rear)
-        },
-        .base_rgb = perception::RgbColor{25, 225, 45},
-        .face_alpha = 245,
-        .edge_color = IM_COL32(135, 255, 150, 230),
-        .edge_width = 1.4f,
-        .has_base_highlight_ring = false,
-        .base_ring_color = 0,
-        .label = {},
-        .label_color = 0,
-        .camera_depth_m = utils::siValue(utils::z(center_cam))
-    };
-}
-
-// Constructs a 3D cone frustum/block in $\mathcal{F}_v$ around a vehicle-frame ground position $(X_v, Y_v)$.
-[[nodiscard]] SolidMesh3d build_cone_mesh(
-    const PerspectiveViewport& viewport,
-    const utils::Position2d& pos_veh,
-    perception::ConeColor color,
-    uint8_t face_alpha,
-    ImU32 edge_color,
-    float edge_width,
-    bool has_base_ring,
-    ImU32 base_ring_color,
-    std::string label,
-    ImU32 label_color,
-    const UiConfig& ui_config
-) noexcept {
-    const double cx = utils::siValue(utils::x(pos_veh));
-    const double cy = utils::siValue(utils::y(pos_veh));
-    const double visual_scale = ui_config.track_3d.cone_visual_scale;
-    const double base_half =
-        visual_scale * utils::siValue(ui_config.cone_geometry.base_radius_for(color));
-    const double top_half = 0.72 * base_half;
-    const double height =
-        visual_scale * utils::siValue(ui_config.cone_geometry.height_for(color));
-
-    const utils::Position3d center_cam =
-        viewport.vehicle_to_camera(utils::pos3d(cx, cy, 0.5 * height));
-
-    return SolidMesh3d{
-        .vertices_veh = {
-            utils::pos3d(cx + base_half, cy - base_half, 0.0),
-            utils::pos3d(cx + base_half, cy + base_half, 0.0),
-            utils::pos3d(cx - base_half, cy + base_half, 0.0),
-            utils::pos3d(cx - base_half, cy - base_half, 0.0),
-            utils::pos3d(cx + top_half,  cy - top_half,  height),
-            utils::pos3d(cx + top_half,  cy + top_half,  height),
-            utils::pos3d(cx - top_half,  cy + top_half,  height),
-            utils::pos3d(cx - top_half,  cy - top_half,  height)
-        },
-        .base_rgb = perception::cone_color_to_rgb(color),
-        .face_alpha = face_alpha,
-        .edge_color = edge_color,
-        .edge_width = edge_width,
-        .has_base_highlight_ring = has_base_ring,
-        .base_ring_color = base_ring_color,
-        .label = std::move(label),
-        .label_color = label_color,
-        .camera_depth_m = utils::siValue(utils::z(center_cam))
-    };
-}
-
-// Collects all visible 3D global landmarks, local cone tracks, and the ego car,
-// sorts them back-to-front by camera depth $Z_c$, and renders them.
-void draw_3d_cones_and_car(
-    ImDrawList* draw_list,
-    const PerspectiveViewport& viewport,
-    const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot,
-    const Track3dDisplayOptions& options,
-    const UiConfig& ui_config
-) {
-    std::vector<SolidMesh3d> meshes;
-    meshes.reserve(slam_snapshot.landmarks.size() + local_tracks.size() + 1);
-
-    // 1. Ego vehicle 3D block/wedge.
-    meshes.push_back(build_ego_car_mesh(viewport));
-
-    // 2. Global persistent landmarks transformed from $\mathcal{F}_w$ into $\mathcal{F}_v$.
-    if (options.show_global_cones) {
-        for (const UiLandmark& lm : slam_snapshot.landmarks) {
-            if (!lm.is_active()) {
-                continue;
-            }
-            const utils::Position2d pos_veh =
-                slam_snapshot.odometry.current_pose.inverse_transform_point(lm.position);
-            const bool observed_now = lm.is_observed_in_frame(slam_snapshot.frame_index);
-            const bool is_confirmed = (lm.status == mapping::LandmarkStatus::Confirmed);
-
-            const uint8_t face_alpha = is_confirmed
-                ? (observed_now ? 255 : 225)
-                : (observed_now ? 165 : 115);
-            const ImU32 edge_col = is_confirmed
-                ? IM_COL32(245, 250, 255, observed_now ? 225 : 140)
-                : cone_color_to_imgui(lm.color, observed_now ? 240 : 170);
-            const float edge_w = observed_now ? 1.4f : 1.0f;
-
-            std::string label;
-            if (options.show_labels) {
-                label = is_confirmed
-                    ? std::format("L#{}", lm.id)
-                    : std::format("L#{}?", lm.id);
-            }
-
-            meshes.push_back(build_cone_mesh(
-                viewport,
-                pos_veh,
-                lm.color,
-                face_alpha,
-                edge_col,
-                edge_w,
-                observed_now,
-                IM_COL32(120, 245, 255, 230),
-                std::move(label),
-                is_confirmed
-                    ? IM_COL32(235, 242, 252, 240)
-                    : IM_COL32(235, 215, 155, 225),
-                ui_config
-            ));
-        }
-    }
-
-    // 3. Current-frame detected local cones in $\mathcal{F}_v$.
-    if (options.show_local_cones) {
-        const bool global_empty =
-            !options.show_global_cones || slam_snapshot.landmarks.empty();
-        for (const tracking::ConeTrack& track : local_tracks) {
-            if (track.missed_frames > 0) {
-                continue;
-            }
-            const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
-
-            // When global landmarks are also shown, render current-frame local detections with a
-            // translucent fill and bright cyan wireframe/base ring so local vs. global alignment is clearly visible.
-            const uint8_t face_alpha = global_empty
-                ? (is_confirmed ? 235 : 165)
-                : (is_confirmed ? 95  : 65);
-            const ImU32 edge_col = IM_COL32(95, 245, 255, 225);
-
-            std::string label;
-            if (options.show_labels) {
-                label = is_confirmed
-                    ? std::format("T#{}", track.id)
-                    : std::format("T#{}?", track.id);
-            }
-
-            meshes.push_back(build_cone_mesh(
-                viewport,
-                track.current_observation_or_state_position(),
-                track.color,
-                face_alpha,
-                edge_col,
-                1.3f,
-                true,
-                IM_COL32(95, 245, 255, 230),
-                std::move(label),
-                IM_COL32(175, 245, 255, 235),
-                ui_config
-            ));
-        }
-    }
-
-    // Painter's algorithm: sort all 3D solids from farthest camera depth $Z_c$ to nearest.
-    std::ranges::sort(meshes, [](const SolidMesh3d& a, const SolidMesh3d& b) {
-        return a.camera_depth_m > b.camera_depth_m;
-    });
-
-    const double label_max_depth_m = utils::siValue(ui_config.track_3d.label_max_depth);
-    for (const SolidMesh3d& mesh : meshes) {
-        if (mesh.camera_depth_m >= viewport.near_z_m() &&
-            mesh.camera_depth_m <= viewport.far_z_m()) {
-            draw_solid_mesh_3d(draw_list, viewport, mesh, options.show_labels, label_max_depth_m);
-        }
-    }
-}
-
-// Draws a compact legend in the top-right corner of the 3D track canvas.
 void draw_3d_legend_overlay(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
-    const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot
+    const std::vector<UiTrack>& local_tracks,
+    const SlamFrameData& slam_snapshot
 ) {
     size_t active_local_count = 0;
-    for (const tracking::ConeTrack& t : local_tracks) {
+    for (const UiTrack& t : local_tracks) {
         if (t.missed_frames == 0) {
             ++active_local_count;
         }
@@ -826,7 +436,6 @@ void draw_3d_legend_overlay(
     const float marker_x = x0 + 14.0f;
     const float text_x = x0 + 28.0f;
 
-    // Row 1: Ego Vehicle (Rigid Follow Cam)
     const float y1 = y0 + 14.0f;
     draw_list->AddRectFilled(
         ImVec2(marker_x - 5.0f, y1 - 4.0f),
@@ -834,13 +443,8 @@ void draw_3d_legend_overlay(
         IM_COL32(25, 225, 45, 245),
         1.5f
     );
-    draw_list->AddText(
-        ImVec2(text_x, y1 - 7.0f),
-        IM_COL32(225, 240, 230, 235),
-        "Ego Car (Follow Cam)"
-    );
+    draw_list->AddText(ImVec2(text_x, y1 - 7.0f), IM_COL32(225, 240, 230, 235), "Ego Car (Follow Cam)");
 
-    // Row 2: Global Landmarks (Confirmed + Tentative)
     const float y2 = y0 + 33.0f;
     draw_list->AddRectFilled(
         ImVec2(marker_x - 4.5f, y2 - 4.5f),
@@ -850,16 +454,11 @@ void draw_3d_legend_overlay(
     );
     const std::string global_str = std::format(
         "Global Cones ({}C/{}T)",
-        slam_snapshot.map_diagnostics.confirmed_landmarks,
-        slam_snapshot.map_diagnostics.tentative_landmarks
+        slam_snapshot.telemetry.confirmed_landmarks,
+        slam_snapshot.telemetry.tentative_landmarks
     );
-    draw_list->AddText(
-        ImVec2(text_x, y2 - 7.0f),
-        IM_COL32(235, 242, 252, 235),
-        global_str.c_str()
-    );
+    draw_list->AddText(ImVec2(text_x, y2 - 7.0f), IM_COL32(235, 242, 252, 235), global_str.c_str());
 
-    // Row 3: Local Cone Tracks
     const float y3 = y0 + 52.0f;
     draw_list->AddRect(
         ImVec2(marker_x - 4.5f, y3 - 4.5f),
@@ -870,51 +469,26 @@ void draw_3d_legend_overlay(
         1.5f
     );
     const std::string local_str = std::format("Local Cones ({})", active_local_count);
-    draw_list->AddText(
-        ImVec2(text_x, y3 - 7.0f),
-        IM_COL32(185, 245, 255, 235),
-        local_str.c_str()
-    );
+    draw_list->AddText(ImVec2(text_x, y3 - 7.0f), IM_COL32(185, 245, 255, 235), local_str.c_str());
 
-    // Row 4: 2-Sigma Ground Uncertainty Ellipses
     const float y4 = y0 + 71.0f;
-    draw_list->AddCircle(
-        ImVec2(marker_x, y4),
-        4.8f,
-        IM_COL32(65, 165, 255, 220),
-        14,
-        1.4f
-    );
-    draw_list->AddText(
-        ImVec2(text_x, y4 - 7.0f),
-        IM_COL32(195, 210, 230, 225),
-        "2-Sigma Ellipses"
-    );
+    draw_list->AddCircle(ImVec2(marker_x, y4), 4.8f, IM_COL32(65, 165, 255, 220), 14, 1.4f);
+    draw_list->AddText(ImVec2(text_x, y4 - 7.0f), IM_COL32(195, 210, 230, 225), "2-Sigma Ellipses");
 
-    // Row 5: Reconstructed Track Boundaries & Cubic Spline
-    const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
+    const UiTrackRenderData& track = slam_snapshot.track;
     const float y5 = y0 + 90.0f;
-    const ImU32 sp_col = recon.is_closed_loop
+    const ImU32 sp_col = track.is_closed_loop
         ? IM_COL32(85, 255, 190, 245)
-        : (recon.has_valid_spline()
+        : (track.has_valid_spline()
             ? IM_COL32(145, 235, 255, 235)
             : IM_COL32(135, 145, 165, 185));
-    draw_list->AddLine(
-        ImVec2(marker_x - 6.0f, y5),
-        ImVec2(marker_x + 6.0f, y5),
-        sp_col,
-        2.2f
-    );
-    const std::string sp_str = recon.is_closed_loop
-        ? std::format("Closed Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
-        : (recon.has_valid_spline()
-            ? std::format("Partial Spline ({:.0f}m)", utils::siValue(recon.spline.total_arc_length))
+    draw_list->AddLine(ImVec2(marker_x - 6.0f, y5), ImVec2(marker_x + 6.0f, y5), sp_col, 2.2f);
+    const std::string sp_str = track.is_closed_loop
+        ? std::format("Closed Spline ({:.0f}m)", utils::siValue(track.total_arc_length))
+        : (track.has_valid_spline()
+            ? std::format("Partial Spline ({:.0f}m)", utils::siValue(track.total_arc_length))
             : std::string("Spline (Waiting)"));
-    draw_list->AddText(
-        ImVec2(text_x, y5 - 7.0f),
-        sp_col,
-        sp_str.c_str()
-    );
+    draw_list->AddText(ImVec2(text_x, y5 - 7.0f), sp_col, sp_str.c_str());
 }
 
 } // namespace
@@ -922,8 +496,8 @@ void draw_3d_legend_overlay(
 void draw_track_3d_panel(
     const char* panel_id,
     const char* title,
-    const std::vector<tracking::ConeTrack>& local_tracks,
-    const SlamSnapshot& slam_snapshot,
+    const VisionFrameData& vision_snapshot,
+    const SlamFrameData& slam_snapshot,
     ImVec2 panel_size,
     Track3dDisplayOptions& options,
     const UiConfig& ui_config
@@ -941,15 +515,12 @@ void draw_track_3d_panel(
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         if (avail.x > 10.0f && avail.y > 10.0f) {
             const ImVec2 canvas_min = ImGui::GetCursorScreenPos();
-            const ImVec2 canvas_max(
-                canvas_min.x + avail.x,
-                canvas_min.y + avail.y
-            );
+            const ImVec2 canvas_max(canvas_min.x + avail.x, canvas_min.y + avail.y);
 
             const PerspectiveViewport viewport = PerspectiveViewport::from_chase_camera(
                 canvas_min,
                 canvas_max,
-                slam_snapshot.odometry.current_pose,
+                slam_snapshot.current_pose,
                 ui_config.track_3d.chase_camera
             );
 
@@ -960,38 +531,34 @@ void draw_track_3d_panel(
             draw_world_ground_grid(
                 draw_list,
                 viewport,
-                slam_snapshot.odometry.current_pose,
+                slam_snapshot.current_pose,
                 ui_config.track_3d
             );
             draw_all_uncertainty_ellipses(
                 draw_list,
                 viewport,
-                local_tracks,
+                vision_snapshot.tracks,
                 slam_snapshot,
                 options,
                 ui_config
             );
-            draw_3d_reconstructed_track(
-                draw_list,
-                viewport,
-                slam_snapshot,
-                options,
-                ui_config
-            );
+            draw_3d_reconstructed_track(draw_list, viewport, slam_snapshot, options, ui_config);
             draw_3d_trajectories(draw_list, viewport, slam_snapshot, ui_config);
             draw_3d_cones_and_car(
                 draw_list,
                 viewport,
-                local_tracks,
+                vision_snapshot.tracks,
                 slam_snapshot,
-                options,
+                options.show_global_cones,
+                options.show_local_cones,
+                options.show_labels,
                 ui_config
             );
             draw_3d_legend_overlay(
                 draw_list,
                 canvas_min,
                 canvas_max,
-                local_tracks,
+                vision_snapshot.tracks,
                 slam_snapshot
             );
 

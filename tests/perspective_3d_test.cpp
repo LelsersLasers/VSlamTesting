@@ -15,7 +15,7 @@
 #include "camera/ground_projector.hpp"
 #include "perception/detection_projector.hpp"
 #include "perception/cone_detector.hpp"
-#include "ui/perspective_3d.hpp"
+#include "ui/perspective_viewport.hpp"
 #include "utils/quantities.hpp"
 
 namespace {

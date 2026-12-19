@@ -200,9 +200,11 @@ target_link_libraries(vslam_planning PUBLIC
     vslam_geometry
 )
 
-# 12. End-to-end online VSLAM pipeline coordinator and upstream-to-planning adapter.
+# 12. End-to-end online VSLAM pipeline coordinator, planning adapter, and UI snapshot builder.
 add_library(vslam_pipeline STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/planning_adapter.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/snapshot_builder.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/tracking_overlay.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/vslam_pipeline.cpp"
 )
 target_include_directories(vslam_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -243,22 +245,25 @@ target_link_libraries(vslam_gl PUBLIC
     OpenGL::GL
 )
 
+# 14. Pure DTO-driven ImGui dashboard panels (strictly independent of perception, tracking,
+#     odometry, mapping, loop_closure, SLAM, and planning).
 add_library(vslam_ui STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/camera_overlay_panel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_overlays.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/map_canvas.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/perspective_3d.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/perspective_viewport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/solid_3d_renderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/track_3d_panel.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/tracking_overlay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/track_render_shared.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/viewer.cpp"
 )
 target_include_directories(vslam_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_ui PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_ui PUBLIC
-    vslam_estimator
+    vslam_camera
     vslam_gl
-    vslam_planning
     imgui::imgui
     glfw
 )
@@ -321,22 +326,22 @@ vslam_add_test(cone_tracker_test tests/cone_tracker_test.cpp
     vslam_camera_config vslam_tracking opencv_videoio
 )
 vslam_add_test(monocular_odometry_test tests/monocular_odometry_test.cpp
-    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(global_cone_map_test tests/global_cone_map_test.cpp
-    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(factor_graph_slam_test tests/factor_graph_slam_test.cpp
-    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(loop_closure_test tests/loop_closure_test.cpp
-    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(track_reconstruction_test tests/track_reconstruction_test.cpp
     vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(perspective_3d_test tests/perspective_3d_test.cpp
-    vslam_ui
+    vslam_ui vslam_perception
 )
 vslam_add_test(landmark_existence_test tests/landmark_existence_test.cpp
     vslam_camera_config vslam_estimator

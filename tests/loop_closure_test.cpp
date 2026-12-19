@@ -29,7 +29,7 @@
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
-#include "ui/slam_snapshot.hpp"
+#include "pipeline/snapshot_builder.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -564,7 +564,7 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         );
     }
 
-    const ui::SlamSnapshot snap = ui::build_slam_snapshot(
+    const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         112,
         2.5,
         backend.predict_odometry(make_test_odom(112, final_slam_res.current_pose)),
@@ -575,8 +575,8 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
         final_slam_res,
         raw_traj
     );
-    EXPECT_TRUE(snap.loop_closure.is_verified());
-    EXPECT_TRUE(snap.loop_closure.diagnostics.lap_completed);
+    EXPECT_TRUE(snap.telemetry.total_closures_verified >= 1);
+    EXPECT_TRUE(snap.telemetry.lap_completed);
     EXPECT_TRUE(snap.closure_correction->has_correction);
 }
 

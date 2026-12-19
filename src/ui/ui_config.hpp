@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -62,7 +62,7 @@ struct UiConfig {
     double ellipse_sigma{2.0};
     utils::Speed max_color_speed{utils::speed(15.0)};
     utils::Length max_rail_segment_length{utils::length(11.0)};
-    perception::ConeGeometryConfig cone_geometry{};
+    utils::ConeGeometryConfig cone_geometry{};
 
     LocalMapUiConfig local_map{};
     GlobalMapUiConfig global_map{};

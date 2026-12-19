@@ -10,8 +10,10 @@
 
 namespace ui {
 
+namespace {
+
 // Draws metric grid lines, distance labels, calibrated camera FOV frustum, and the ego vehicle marker.
-static void draw_map_background(
+void draw_map_background(
     ImDrawList* draw_list,
     ImVec2 canvas_min,
     ImVec2 canvas_max,
@@ -19,7 +21,6 @@ static void draw_map_background(
     const camera::CameraCalibration& calibration,
     const LocalMapUiConfig& cfg
 ) {
-    // Fill dark background for the 2D map viewport.
     draw_list->AddRectFilled(
         canvas_min,
         canvas_max,
@@ -33,7 +34,6 @@ static void draw_map_background(
 
     const utils::Length safe_grid_step = std::max(utils::length(0.25), cfg.grid_step);
 
-    // Draw horizontal grid lines at longitudinal increments along $+X_v$.
     for (utils::Length x_line = utils::length(0.0);
          x_line <= cfg.max_x;
          x_line += safe_grid_step) {
@@ -52,7 +52,6 @@ static void draw_map_background(
         }
     }
 
-    // Draw vertical grid lines at lateral increments along $+Y_v$ (left) and $-Y_v$ (right).
     for (utils::Length y_line = -cfg.half_y;
          y_line <= cfg.half_y;
          y_line += safe_grid_step) {
@@ -62,8 +61,6 @@ static void draw_map_background(
         draw_list->AddLine(bottom_pt, top_pt, col, 1.0f);
     }
 
-    // Draw calibrated camera horizontal FOV boundary rays from $(X_{\text{cam}}, Y_{\text{cam}})$:
-    // $$ \psi_{\pm} = \psi_{\text{cam}} \pm \frac{\text{HFOV}}{2}, \quad Y_{\pm}(X_{\max}) = Y_{\text{cam}} + (X_{\max} - X_{\text{cam}})\tan(\psi_{\pm}) $$
     const utils::Length cam_x = utils::x(calibration.position);
     const utils::Length cam_y = utils::y(calibration.position);
     const utils::Length dx_fov = cfg.max_x - cam_x;
@@ -83,11 +80,11 @@ static void draw_map_background(
     draw_vehicle_marker(draw_list, tf);
 }
 
-// Renders a single ConeTrack's $k\sigma$ covariance ellipse, displacement vector, and TrackId badge.
-static void draw_tracked_cone(
+// Renders a single UiTrack's $k\sigma$ covariance ellipse, displacement vector, and TrackId badge.
+void draw_tracked_cone(
     ImDrawList* draw_list,
     const MapViewport& tf,
-    const tracking::ConeTrack& track,
+    const UiTrack& track,
     const UiConfig& ui_config
 ) {
     const bool is_coasting = (track.missed_frames > 0);
@@ -95,7 +92,7 @@ static void draw_tracked_cone(
         return;
     }
 
-    const bool is_confirmed = (track.state == tracking::TrackState::Confirmed);
+    const bool is_confirmed = (track.state == UiTrackState::Confirmed);
     const uint8_t fill_alpha = is_coasting ? 18 : (is_confirmed ? 50 : 28);
     const uint8_t stroke_alpha = is_coasting ? 110 : (is_confirmed ? 225 : 150);
     const ImU32 fill_col = cone_color_to_imgui(track.color, fill_alpha);
@@ -106,7 +103,7 @@ static void draw_tracked_cone(
         draw_list,
         tf,
         track.position,
-        utils::siValue(track.position_covariance()),
+        utils::siValue(track.position_covariance),
         ui_config.ellipse_sigma,
         fill_col,
         stroke_col,
@@ -114,8 +111,6 @@ static void draw_tracked_cone(
     );
 
     const ImVec2 center_px = tf.to_screen(track.position);
-
-    // Draw inter-frame displacement trail for matched tracks.
     if (!is_coasting && track.prev_matched_position.has_value()) {
         const ImVec2 prev_px = tf.to_screen(*track.prev_matched_position);
         draw_list->AddLine(prev_px, center_px, IM_COL32(200, 220, 240, 140), 1.3f);
@@ -129,9 +124,7 @@ static void draw_tracked_cone(
 
     const std::string id_label = is_coasting
         ? std::format("#{}~", track.id)
-        : (is_confirmed
-            ? std::format("#{}", track.id)
-            : std::format("#{}?", track.id));
+        : (is_confirmed ? std::format("#{}", track.id) : std::format("#{}?", track.id));
     draw_list->AddText(
         ImVec2(center_px.x + 6.0f, center_px.y - 7.0f),
         is_coasting ? IM_COL32(180, 195, 210, 185) : IM_COL32(235, 240, 250, 235),
@@ -140,32 +133,25 @@ static void draw_tracked_cone(
 }
 
 // Highlights observations flagged as AmbiguousRejected with a bright magenta warning ring.
-static void draw_ambiguous_observations(
+void draw_ambiguous_observations(
     ImDrawList* draw_list,
     const MapViewport& tf,
-    const std::vector<tracking::ObservationAssociation>& associations
+    const std::vector<UiAmbiguousObservation>& ambiguous
 ) {
     const ImU32 amb_col = IM_COL32(255, 50, 220, 240);
-    for (const tracking::ObservationAssociation& assoc : associations) {
-        if (assoc.status != tracking::AssociationStatus::AmbiguousRejected) {
-            continue;
-        }
-        const ImVec2 pt_px = tf.to_screen(assoc.observation.position);
+    for (const UiAmbiguousObservation& obs : ambiguous) {
+        const ImVec2 pt_px = tf.to_screen(obs.position);
         draw_list->AddCircle(pt_px, 7.5f, amb_col, 16, 2.0f);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 8.0f, pt_px.y - 7.0f),
-            amb_col,
-            "AMB!"
-        );
+        draw_list->AddText(ImVec2(pt_px.x + 8.0f, pt_px.y - 7.0f), amb_col, "AMB!");
     }
 }
+
+} // namespace
 
 void draw_local_map_panel(
     const char* panel_id,
     const char* title,
-    const std::vector<tracking::ConeTrack>& tracks,
-    const std::vector<tracking::ObservationAssociation>& associations,
-    const tracking::TrackingDiagnostics& diagnostics,
+    const VisionFrameData& vision_snapshot,
     const camera::CameraCalibration& calibration,
     ImVec2 panel_size,
     const UiConfig& ui_config
@@ -174,21 +160,16 @@ void draw_local_map_panel(
         ImGui::Text(
             "%s (%zu confirmed, %zu tentative)",
             title,
-            diagnostics.confirmed_tracks,
-            diagnostics.tentative_tracks
+            vision_snapshot.confirmed_tracks,
+            vision_snapshot.tentative_tracks
         );
         ImGui::Separator();
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         if (avail.x > 10.0f && avail.y > 10.0f) {
             const ImVec2 canvas_min = ImGui::GetCursorScreenPos();
-            const ImVec2 canvas_max(
-                canvas_min.x + avail.x,
-                canvas_min.y + avail.y
-            );
+            const ImVec2 canvas_max(canvas_min.x + avail.x, canvas_min.y + avail.y);
 
-            // Compute uniform pixels-per-meter scale preserving aspect ratio:
-            // $$ s = \min\left(\frac{W_{\text{usable}}}{2 Y_{\text{half}}},\; \frac{H_{\text{usable}}}{X_{\max} - X_{\min}}\right) $$
             const LocalMapUiConfig& lm_cfg = ui_config.local_map;
             const double span_x_m = utils::siValue(lm_cfg.max_x - lm_cfg.min_x);
             const double span_y_m = utils::siValue(2.0 * lm_cfg.half_y);
@@ -200,10 +181,7 @@ void draw_local_map_panel(
                 usable_h / static_cast<float>(span_x_m)
             );
 
-            // Place vehicle $(0, 0)$ horizontally centered and offset from the bottom by $-X_{\min}$.
-            const float bottom_margin_m = static_cast<float>(
-                utils::siValue(-lm_cfg.min_x)
-            );
+            const float bottom_margin_m = static_cast<float>(utils::siValue(-lm_cfg.min_x));
             const MapViewport tf{
                 .origin_px = ImVec2(
                     canvas_min.x + avail.x * 0.5f,
@@ -216,10 +194,10 @@ void draw_local_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_map_background(draw_list, canvas_min, canvas_max, tf, calibration, lm_cfg);
-            for (const tracking::ConeTrack& track : tracks) {
+            for (const UiTrack& track : vision_snapshot.tracks) {
                 draw_tracked_cone(draw_list, tf, track, ui_config);
             }
-            draw_ambiguous_observations(draw_list, tf, associations);
+            draw_ambiguous_observations(draw_list, tf, vision_snapshot.ambiguous_observations);
 
             draw_list->PopClipRect();
             ImGui::Dummy(avail);

@@ -29,7 +29,6 @@
 #include "planning/delaunay.hpp"
 #include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
-#include "ui/slam_snapshot.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
