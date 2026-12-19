@@ -15,6 +15,7 @@
 #include "camera/ground_projector.hpp"
 #include "perception/detection_projector.hpp"
 #include "perception/cone_detector.hpp"
+#include "ui/ground_bev_projector.hpp"
 #include "ui/perspective_viewport.hpp"
 #include "utils/quantities.hpp"
 
@@ -223,6 +224,99 @@ bool test_near_and_far_segment_clipping() {
     return true;
 }
 
+bool test_ground_bev_projector_alignment_and_masking() {
+    const camera::CameraCalibration cal = make_test_calibration();
+    const camera::GroundProjector ground_proj(cal);
+    const ui::LocalMapUiConfig lm_cfg{
+        .min_x = utils::length(-2.0),
+        .max_x = utils::length(30.0),
+        .half_y = utils::length(16.0),
+        .grid_step = utils::length(5.0)
+    };
+
+    // Build a 1920x1080 binary ROI mask: skybox (v < 445) and near-ego strip (v >= 800) masked out.
+    cv::Mat roi_mask(1080, 1920, CV_8UC1, cv::Scalar(255));
+    roi_mask.rowRange(0, 445).setTo(cv::Scalar(0));
+    roi_mask.rowRange(800, 1080).setTo(cv::Scalar(0));
+
+    ui::GroundBevProjector bev_proj(cal, lm_cfg, roi_mask, 256);
+    if (bev_proj.output_size() != cv::Size(256, 256)) {
+        std::println(
+            stderr,
+            "Unexpected BEV output size: {}x{}",
+            bev_proj.output_size().width,
+            bev_proj.output_size().height
+        );
+        return false;
+    }
+
+    // Verify 1:1 consistency between GroundBevProjector and GroundProjector for zero-radius ground points.
+    const utils::Position2d test_ground = utils::pos2d(10.0, 1.5);
+    const auto bev_px = bev_proj.ground_to_camera_pixel(test_ground);
+    const auto gp_px = ground_proj.project_ground_to_pixel(test_ground, utils::length(0.0));
+    if (!bev_px.has_value() || !gp_px.has_value()) {
+        std::println(stderr, "Expected ground point (10, 1.5) to project into camera");
+        return false;
+    }
+    if (!approx_eq(bev_px->x, gp_px->x, 1.0e-3) || !approx_eq(bev_px->y, gp_px->y, 1.0e-3)) {
+        std::println(
+            stderr,
+            "BEV projection mismatch vs GroundProjector: ({:.3f}, {:.3f}) vs ({:.3f}, {:.3f})",
+            bev_px->x,
+            bev_px->y,
+            gp_px->x,
+            gp_px->y
+        );
+        return false;
+    }
+
+    const cv::Vec3b src_color(40, 120, 210);
+    cv::Mat frame_bgr(1080, 1920, CV_8UC3, cv::Scalar(src_color[0], src_color[1], src_color[2]));
+    const cv::Mat& bev_bgra = bev_proj.project_to_bgra(frame_bgr);
+    if (bev_bgra.empty() || bev_bgra.type() != CV_8UC4 || bev_bgra.size() != cv::Size(256, 256)) {
+        std::println(stderr, "Unexpected BEV BGRA output matrix format or size");
+        return false;
+    }
+
+    // Check a mid-range unmasked ground pixel (~10m forward, Y=0) has full alpha and preserves BGR color.
+    const int32_t bx_mid = 128;
+    const int32_t by_10m = static_cast<int32_t>(std::lround(((30.0 - 10.0) / 32.0) * 256.0));
+    const cv::Vec4b mid_px = bev_bgra.at<cv::Vec4b>(by_10m, bx_mid);
+    if (mid_px[3] != 255 ||
+        mid_px[0] != src_color[0] ||
+        mid_px[1] != src_color[1] ||
+        mid_px[2] != src_color[2]) {
+        std::println(
+            stderr,
+            "Expected unmasked 10m ground pixel to have BGRA=({}, {}, {}, 255), got ({}, {}, {}, {})",
+            src_color[0], src_color[1], src_color[2],
+            mid_px[0], mid_px[1], mid_px[2], mid_px[3]
+        );
+        return false;
+    }
+
+    // Check a pixel behind the camera (X_v = -1.5m) is transparent (alpha == 0).
+    const int32_t by_behind = 252;
+    if (bev_bgra.at<cv::Vec4b>(by_behind, bx_mid)[3] != 0) {
+        std::println(stderr, "Expected ground pixel behind camera to have alpha == 0");
+        return false;
+    }
+
+    // Check that a very close pixel projecting into the masked ego strip (v >= 800) is transparent.
+    const int32_t by_ego = static_cast<int32_t>(std::lround(((30.0 - 2.0) / 32.0) * 256.0));
+    const auto ego_px = bev_proj.ground_to_camera_pixel(bev_proj.pixel_to_ground(bx_mid, by_ego));
+    if (!ego_px.has_value() || ego_px->y < 800.0f) {
+        std::println(stderr, "Expected 2m ground pixel to project inside masked ego strip (v >= 800)");
+        return false;
+    }
+    if (bev_bgra.at<cv::Vec4b>(by_ego, bx_mid)[3] != 0) {
+        std::println(stderr, "Expected ground pixel in masked ego region to have alpha == 0");
+        return false;
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -233,6 +327,9 @@ int main() {
         return EXIT_FAILURE;
     }
     if (!test_near_and_far_segment_clipping()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_ground_bev_projector_alignment_and_masking()) {
         return EXIT_FAILURE;
     }
 
