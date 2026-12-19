@@ -14,7 +14,7 @@ struct LocalMapDisplayOptions {
     bool show_camera_projection{true};
     bool show_local_cones{true};
     bool show_global_cones{true};
-    bool show_ellipses{true};
+    bool show_ellipses{false};
     bool show_track_edges{true};
     bool spline_boundaries{true};
     bool show_spline{true};

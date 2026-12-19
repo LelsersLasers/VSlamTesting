@@ -11,7 +11,7 @@ namespace ui {
 
 // Interactive toggle state for the 1st-person calibrated 3D AR camera overlay panel.
 struct CameraOverlayOptions {
-    bool show_local_cones{false};
+    bool show_local_cones{true};
     bool show_global_cones{true};
     bool show_track_edges{true};
     bool spline_boundaries{true};
