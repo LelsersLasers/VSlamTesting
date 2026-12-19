@@ -11,8 +11,8 @@
 
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
-#include "perception/detection_projector.hpp"
 #include "perception/roi_mask.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/quantities.hpp"
 
 namespace {
@@ -98,15 +98,15 @@ bool test_local_mapper_covariance_jacobians() {
 
     const camera::GroundProjector mapper(cal, unc);
 
-    perception::ConeDetection det;
+    camera::ConeDetection2d det;
     det.id = utils::DetectionId{1};
-    det.bbox = cv::Rect(700, 420, 24, 36);
-    det.base_uv = cv::Point2f(712.5f, 456.0f);
-    det.color = perception::ConeColor::Blue;
+    det.bbox = camera::ImageRect{.x = 700, .y = 420, .width = 24, .height = 36};
+    det.base_uv = camera::PixelPoint{.x = 712.5f, .y = 456.0f};
+    det.color = utils::ConeColor::Blue;
     det.confidence = 1.0f;
 
     const std::vector<camera::LocalConeObservation> obs =
-        perception::project_detections_to_ground(mapper, std::array{det});
+        mapper.project(std::array{det});
     ok &= check(obs.size() == 1, "Valid cone detection must project");
     if (obs.size() != 1) {
         return false;
@@ -120,7 +120,7 @@ bool test_local_mapper_covariance_jacobians() {
         ).toRotationMatrix();
         const geometry::CameraToVehicleTransform base_tf = cal.camera_to_vehicle_transform();
         const Eigen::Vector3d cam_pos = r_pert * utils::siValue(base_tf.mount_position());
-        const cv::Point2f base_pt = det.base_center();
+        const camera::PixelPoint base_pt = det.base_center();
         const Eigen::Vector3d ray_cam(
             (static_cast<double>(base_pt.x) + du - cal.cx_px) / cal.fx_px,
             (static_cast<double>(base_pt.y) + dv - cal.cy_px) / cal.fy_px,
@@ -157,23 +157,23 @@ bool test_local_mapper_covariance_jacobians() {
     );
 
     // Above-horizon pixel must be rejected.
-    perception::ConeDetection sky_det = det;
-    sky_det.base_uv = cv::Point2f(640.0f, 10.0f);
+    camera::ConeDetection2d sky_det = det;
+    sky_det.base_uv = camera::PixelPoint{.x = 640.0f, .y = 10.0f};
     ok &= check(
-        perception::project_detections_to_ground(mapper, std::array{sky_det}).empty(),
+        mapper.project(std::array{sky_det}).empty(),
         "Above-horizon detection must be rejected"
     );
 
     // BigOrange cone must project further along ray by (BIG_CONE_BASE_RADIUS - SMALL_CONE_BASE_RADIUS).
-    perception::ConeDetection big_det = det;
-    big_det.color = perception::ConeColor::BigOrange;
-    const auto big_obs = perception::project_detections_to_ground(mapper, std::array{big_det});
+    camera::ConeDetection2d big_det = det;
+    big_det.color = utils::ConeColor::BigOrange;
+    const auto big_obs = mapper.project(std::array{big_det});
     ok &= check(big_obs.size() == 1, "BigOrange detection must project");
     if (big_obs.size() == 1) {
         const double dr = utils::siValue(utils::distance(big_obs[0].position, obs[0].position));
         const double expected_dr = utils::siValue(
-            unc.cone_geometry.base_radius_for(perception::ConeColor::BigOrange) -
-            unc.cone_geometry.base_radius_for(perception::ConeColor::Blue)
+            unc.cone_geometry.base_radius_for(utils::ConeColor::BigOrange) -
+            unc.cone_geometry.base_radius_for(utils::ConeColor::Blue)
         );
         ok &= check(
             std::abs(dr - expected_dr) < 1.0e-9,

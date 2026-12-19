@@ -20,8 +20,7 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/cone_detector.hpp"
-#include "perception/detection_projector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -55,7 +54,7 @@ camera::LocalConeObservation make_obs(
     uint64_t det_id,
     double x_m,
     double y_m,
-    perception::ConeColor color,
+    utils::ConeColor color,
     double sigma_x_m = 0.15,
     double sigma_y_m = 0.10,
     float confidence = 0.90f
@@ -159,25 +158,25 @@ void test_ground_to_pixel_roundtrip() {
     const camera::CameraCalibration cal = make_test_calibration();
     const camera::GroundProjector mapper(cal);
 
-    std::vector<perception::ConeDetection> dets = {
-        perception::ConeDetection{
+    std::vector<camera::ConeDetection2d> dets = {
+        camera::ConeDetection2d{
             .id = utils::DetectionId{1},
-            .bbox = cv::Rect(600, 520, 40, 70),
-            .base_uv = cv::Point2f(620.0f, 590.0f),
-            .color = perception::ConeColor::Blue,
+            .bbox = camera::ImageRect{.x = 600, .y = 520, .width = 40, .height = 70},
+            .base_uv = camera::PixelPoint{.x = 620.0f, .y = 590.0f},
+            .color = utils::ConeColor::Blue,
             .confidence = 0.92f
         },
-        perception::ConeDetection{
+        camera::ConeDetection2d{
             .id = utils::DetectionId{2},
-            .bbox = cv::Rect(600, 500, 48, 90),
-            .base_uv = cv::Point2f(620.0f, 590.0f),
-            .color = perception::ConeColor::BigOrange,
+            .bbox = camera::ImageRect{.x = 600, .y = 500, .width = 48, .height = 90},
+            .base_uv = camera::PixelPoint{.x = 620.0f, .y = 590.0f},
+            .color = utils::ConeColor::BigOrange,
             .confidence = 0.92f
         }
     };
 
     const std::vector<camera::LocalConeObservation> obs =
-        perception::project_detections_to_ground(mapper, dets);
+        mapper.project(dets);
     EXPECT_TRUE(obs.size() == 2);
     if (obs.size() == 2) {
         EXPECT_TRUE(obs[0].detection_id == utils::DetectionId{1});
@@ -207,13 +206,13 @@ void test_ground_to_pixel_roundtrip() {
         const Eigen::Vector2d unit_xy = (blue_xy_m - cam_xy_m).normalized();
         const Eigen::Vector2d diff_big_blue = big_xy_m - blue_xy_m;
         const double expected_radius_diff_m =
-            utils::siValue(perception::BIG_ORANGE_CONE_BASE_RADIUS) -
-            utils::siValue(perception::SMALL_CONE_BASE_RADIUS);
+            utils::siValue(utils::BIG_ORANGE_CONE_BASE_RADIUS) -
+            utils::siValue(utils::SMALL_CONE_BASE_RADIUS);
         EXPECT_TRUE((diff_big_blue - expected_radius_diff_m * unit_xy).norm() < 1.0e-12);
 
         // Removing the small cone radius offset must project back to the exact front-edge pixel (620, 590) with zero radius.
         const utils::Position2d front_edge_pos = utils::pos2d(
-            blue_xy_m - utils::siValue(perception::SMALL_CONE_BASE_RADIUS) * unit_xy
+            blue_xy_m - utils::siValue(utils::SMALL_CONE_BASE_RADIUS) * unit_xy
         );
         const std::optional<camera::PixelPoint> raw_front_uv =
             mapper.project_ground_to_pixel(front_edge_pos, utils::length(0.0));
@@ -229,7 +228,7 @@ void test_ground_to_pixel_roundtrip() {
         unc_cfg.covariance_regularization = utils::area(0.0);
         const camera::GroundProjector clean_mapper(cal, unc_cfg);
         const camera::LocalConeObservation big_obs =
-            perception::project_detections_to_ground(clean_mapper, std::array{dets[1]}).front();
+            clean_mapper.project(std::array{dets[1]}).front();
 
         auto eval_ground = [&](double du_px, double dv_px, double dpitch_rad, double droll_rad) {
             camera::CameraCalibration pert_cal = cal;
@@ -250,7 +249,7 @@ void test_ground_to_pixel_roundtrip() {
             cam_pos_m += omega.cross(cam_pos_m);
             const Eigen::Vector2d front_m =
                 cam_pos_m.head<2>() - (cam_pos_m.z() / ray_veh.z()) * ray_veh.head<2>();
-            const double r_m = utils::siValue(perception::BIG_ORANGE_CONE_BASE_RADIUS);
+            const double r_m = utils::siValue(utils::BIG_ORANGE_CONE_BASE_RADIUS);
             return (front_m + r_m * ray_veh.head<2>().normalized()).eval();
         };
 
@@ -291,8 +290,8 @@ void test_track_confirmation_and_identity_retention() {
         const double x_m = 12.0 - 6.0 * (static_cast<double>(frame) / 24.0);
         const double prev_x_m = 12.0 - 6.0 * (static_cast<double>(frame - 1) / 24.0);
         const std::vector<camera::LocalConeObservation> obs = {
-            make_obs(1, x_m,  1.8, perception::ConeColor::Blue),
-            make_obs(2, x_m, -1.8, perception::ConeColor::Yellow)
+            make_obs(1, x_m,  1.8, utils::ConeColor::Blue),
+            make_obs(2, x_m, -1.8, utils::ConeColor::Yellow)
         };
 
         const tracking::TrackingResult res =
@@ -344,7 +343,7 @@ void test_color_and_covariance_gating() {
     for (int32_t f = 0; f < 3; ++f) {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
         const tracking::TrackingResult res = tracker.update(
-            {make_obs(1, x_m, 1.5, perception::ConeColor::Blue)},
+            {make_obs(1, x_m, 1.5, utils::ConeColor::Blue)},
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
@@ -355,8 +354,8 @@ void test_color_and_covariance_gating() {
     // plus an out-of-gate Blue cone 8 meters away.
     const tracking::TrackingResult res = tracker.update(
         {
-            make_obs(1, 9.4, 1.5, perception::ConeColor::Yellow, 0.12, 0.10, 0.95f),
-            make_obs(2, 17.5, -2.5, perception::ConeColor::Blue, 0.12, 0.10, 0.95f)
+            make_obs(1, 9.4, 1.5, utils::ConeColor::Yellow, 0.12, 0.10, 0.95f),
+            make_obs(2, 17.5, -2.5, utils::ConeColor::Blue, 0.12, 0.10, 0.95f)
         },
         utils::FrameIndex{4},
         dt
@@ -378,7 +377,7 @@ void test_ambiguous_match_rejection() {
     for (int32_t f = 0; f < 3; ++f) {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
         (void)tracker.update(
-            {make_obs(1, x_m, 1.5, perception::ConeColor::Blue)},
+            {make_obs(1, x_m, 1.5, utils::ConeColor::Blue)},
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
@@ -388,8 +387,8 @@ void test_ambiguous_match_rejection() {
     // position (9.4, 1.5) at y = 1.5 +/- 0.16 m with identical covariances.
     const tracking::TrackingResult res = tracker.update(
         {
-            make_obs(1, 9.4, 1.66, perception::ConeColor::Blue, 0.20, 0.20),
-            make_obs(2, 9.4, 1.34, perception::ConeColor::Blue, 0.20, 0.20)
+            make_obs(1, 9.4, 1.66, utils::ConeColor::Blue, 0.20, 0.20),
+            make_obs(2, 9.4, 1.34, utils::ConeColor::Blue, 0.20, 0.20)
         },
         utils::FrameIndex{4},
         dt
@@ -412,8 +411,8 @@ void test_ambiguous_match_rejection() {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
         (void)two_track_tracker.update(
             {
-                make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
-                make_obs(2, x_m, 2.30, perception::ConeColor::Blue, 0.15, 0.15)
+                make_obs(1, x_m, 1.50, utils::ConeColor::Blue, 0.15, 0.15),
+                make_obs(2, x_m, 2.30, utils::ConeColor::Blue, 0.15, 0.15)
             },
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
@@ -423,9 +422,9 @@ void test_ambiguous_match_rejection() {
     // Frame 4: Obs 1 matches Track 1 cleanly at y=1.50; Obs 2 and Obs 3 straddle Track 2 at y=2.30 +/- 0.16.
     const tracking::TrackingResult mixed_res = two_track_tracker.update(
         {
-            make_obs(1, 9.4, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
-            make_obs(2, 9.4, 2.14, perception::ConeColor::Blue, 0.20, 0.20),
-            make_obs(3, 9.4, 2.46, perception::ConeColor::Blue, 0.20, 0.20)
+            make_obs(1, 9.4, 1.50, utils::ConeColor::Blue, 0.15, 0.15),
+            make_obs(2, 9.4, 2.14, utils::ConeColor::Blue, 0.20, 0.20),
+            make_obs(3, 9.4, 2.46, utils::ConeColor::Blue, 0.20, 0.20)
         },
         utils::FrameIndex{4},
         dt
@@ -442,8 +441,8 @@ void test_ambiguous_match_rejection() {
         const double x_m = 10.0 - 0.20 * static_cast<double>(f);
         (void)neighbor_tracker.update(
             {
-                make_obs(1, x_m, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
-                make_obs(2, x_m, 1.90, perception::ConeColor::Blue, 0.15, 0.15)
+                make_obs(1, x_m, 1.50, utils::ConeColor::Blue, 0.15, 0.15),
+                make_obs(2, x_m, 1.90, utils::ConeColor::Blue, 0.15, 0.15)
             },
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
@@ -451,8 +450,8 @@ void test_ambiguous_match_rejection() {
     }
     const tracking::TrackingResult neighbor_res = neighbor_tracker.update(
         {
-            make_obs(1, 9.4, 1.50, perception::ConeColor::Blue, 0.15, 0.15),
-            make_obs(2, 9.4, 2.25, perception::ConeColor::Blue, 0.15, 0.15)
+            make_obs(1, 9.4, 1.50, utils::ConeColor::Blue, 0.15, 0.15),
+            make_obs(2, 9.4, 2.25, utils::ConeColor::Blue, 0.15, 0.15)
         },
         utils::FrameIndex{4},
         dt
@@ -472,7 +471,7 @@ void test_occlusion_recovery_and_fov_exit() {
     for (int32_t f = 0; f < 3; ++f) {
         const double x_m = 8.0 - 0.20 * static_cast<double>(f);
         const tracking::TrackingResult res = tracker.update(
-            {make_obs(1, x_m, 1.2, perception::ConeColor::Blue)},
+            {make_obs(1, x_m, 1.2, utils::ConeColor::Blue)},
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
         );
@@ -500,7 +499,7 @@ void test_occlusion_recovery_and_fov_exit() {
     // Re-detect the cone on frame 6 near its predicted position -> recovers original TrackId and Confirmed state!
     const double pred_x = utils::siValue(utils::x(miss2.tracks[0].position)) - 0.18;
     const tracking::TrackingResult recovered = tracker.update(
-        {make_obs(1, pred_x, 1.2, perception::ConeColor::Blue, 0.25, 0.20)},
+        {make_obs(1, pred_x, 1.2, utils::ConeColor::Blue, 0.25, 0.20)},
         utils::FrameIndex{6},
         dt
     );
@@ -511,7 +510,7 @@ void test_occlusion_recovery_and_fov_exit() {
 
     // Spawn a tentative track right in front of the camera that immediately passes behind X_cam.
     (void)tracker.update(
-        {make_obs(2, 0.72, 0.2, perception::ConeColor::Yellow)},
+        {make_obs(2, 0.72, 0.2, utils::ConeColor::Yellow)},
         utils::FrameIndex{7},
         dt
     );
@@ -555,9 +554,9 @@ void test_video_sequence_tracking() {
 
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs =
-            perception::project_detections_to_ground(local_mapper, dets);
+            local_mapper.project(dets);
         const tracking::TrackingResult res =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -608,9 +607,9 @@ void test_video_sequence_tracking() {
 
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
         const std::vector<camera::LocalConeObservation> obs =
-            perception::project_detections_to_ground(local_mapper, dets);
+            local_mapper.project(dets);
         const tracking::TrackingResult res =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -674,7 +673,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
         obs.detection_id = utils::DetectionId{1};
         obs.position = utils::pos2d(8.0, 0.0);
         obs.covariance = utils::cov2d(1.0e-8 * Eigen::Matrix2d::Identity());
-        obs.color = perception::ConeColor::Blue;
+        obs.color = utils::ConeColor::Blue;
         obs.confidence = 0.9f;
         (void)tracker.update({obs}, utils::FrameIndex{1}, step_dt);
         tracking::TrackingResult pred{};
@@ -705,11 +704,11 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     //    at 30 Hz and confirm static world cones retain unbroken TrackIds throughout the maneuver.
     {
         tracking::ConeTracker corner_tracker(cal);
-        const std::vector<std::pair<Eigen::Vector2d, perception::ConeColor>> world_cones = {
-            {Eigen::Vector2d(16.0,  1.8), perception::ConeColor::Blue},
-            {Eigen::Vector2d(16.0, -1.8), perception::ConeColor::Yellow},
-            {Eigen::Vector2d(19.5,  2.1), perception::ConeColor::Blue},
-            {Eigen::Vector2d(19.5, -1.5), perception::ConeColor::Yellow}
+        const std::vector<std::pair<Eigen::Vector2d, utils::ConeColor>> world_cones = {
+            {Eigen::Vector2d(16.0,  1.8), utils::ConeColor::Blue},
+            {Eigen::Vector2d(16.0, -1.8), utils::ConeColor::Yellow},
+            {Eigen::Vector2d(19.5,  2.1), utils::ConeColor::Blue},
+            {Eigen::Vector2d(19.5, -1.5), utils::ConeColor::Yellow}
         };
         Eigen::Vector2d veh_pos(0.0, 0.0);
         double veh_yaw = 0.0;
@@ -771,7 +770,7 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
     good_obs.detection_id = utils::DetectionId{1};
     good_obs.position = utils::pos2d(8.0, 0.0);
     good_obs.covariance = utils::cov2d(0.04 * Eigen::Matrix2d::Identity());
-    good_obs.color = perception::ConeColor::Blue;
+    good_obs.color = utils::ConeColor::Blue;
     good_obs.confidence = 0.9f;
     (void)nan_tracker.update({good_obs}, utils::FrameIndex{1}, utils::duration(0.04));
 
@@ -801,14 +800,14 @@ void test_cwna_semigroup_fps_invariance_cornering_and_nan_gating() {
             .detection_id = utils::DetectionId{100},
             .position = utils::pos2d(p0),
             .covariance = utils::cov2d(ray_cov),
-            .color = perception::ConeColor::Yellow,
+            .color = utils::ConeColor::Yellow,
             .confidence = 0.92f
         };
         const camera::LocalConeObservation obs1{
             .detection_id = utils::DetectionId{101},
             .position = utils::pos2d(p1),
             .covariance = utils::cov2d(ray_cov),
-            .color = perception::ConeColor::Yellow,
+            .color = utils::ConeColor::Yellow,
             .confidence = 0.92f
         };
         (void)acc_tracker.update({obs0}, utils::FrameIndex{1}, utils::duration(dt_acc_s));

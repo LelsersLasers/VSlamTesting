@@ -7,7 +7,7 @@
 
 #include <opencv2/core.hpp>
 
-#include "perception/cone_detector.hpp"
+#include "camera/camera_calibration.hpp"
 
 namespace perception {
 
@@ -29,19 +29,18 @@ struct YoloConeDetectorConfig {
 
 // Deep-learning cone detector running an Ultralytics YOLO ONNX model via ONNX Runtime.
 // ONNX Runtime types are hidden behind Pimpl so callers have zero transitive dependency on onnxruntime headers.
-class YoloConeDetector final : public IConeDetector {
+class YoloConeDetector {
 public:
     explicit YoloConeDetector(const YoloConeDetectorConfig& config = {});
-    ~YoloConeDetector() override;
+    ~YoloConeDetector();
 
     YoloConeDetector(const YoloConeDetector&) = delete;
     YoloConeDetector& operator=(const YoloConeDetector&) = delete;
     YoloConeDetector(YoloConeDetector&&) noexcept;
     YoloConeDetector& operator=(YoloConeDetector&&) noexcept;
 
-    [[nodiscard]] std::vector<ConeDetection> detect(const cv::Mat& frame_bgr) override;
-
-    [[nodiscard]] const char* name() const noexcept override;
+    // Runs cone detection on a BGR frame and returns detected 2D bounding boxes and sub-pixel base points.
+    [[nodiscard]] std::vector<camera::ConeDetection2d> detect(const cv::Mat& frame_bgr);
 
 private:
     struct Impl;

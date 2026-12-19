@@ -13,11 +13,10 @@
 
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
-#include "perception/detection_projector.hpp"
-#include "perception/cone_detector.hpp"
 #include "ui/ground_bev_projector.hpp"
 #include "ui/map_canvas.hpp"
 #include "ui/perspective_viewport.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/quantities.hpp"
 
 namespace {
@@ -46,16 +45,16 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
     const camera::GroundProjector mapper(cal);
 
     // Detect a small blue cone at a known base pixel in a 1920x1080 image.
-    const cv::Point2f detected_base_uv(1140.0f, 675.0f);
-    perception::ConeDetection det;
+    const camera::PixelPoint detected_base_uv{.x = 1140.0f, .y = 675.0f};
+    camera::ConeDetection2d det;
     det.id = utils::DetectionId{1};
-    det.bbox = cv::Rect(1110, 595, 60, 80);
+    det.bbox = camera::ImageRect{.x = 1110, .y = 595, .width = 60, .height = 80};
     det.base_uv = detected_base_uv;
-    det.color = perception::ConeColor::Blue;
+    det.color = utils::ConeColor::Blue;
     det.confidence = 0.92f;
 
     const std::vector<camera::LocalConeObservation> obs =
-        perception::project_detections_to_ground(mapper, std::array{det});
+        mapper.project(std::array{det});
     if (obs.size() != 1) {
         std::println(stderr, "Expected 1 projected local observation, got {}", obs.size());
         return false;
@@ -78,7 +77,7 @@ bool test_calibrated_round_trip_with_local_cone_mapper() {
     const Eigen::Vector2d ground_m = utils::siValue(obs[0].position);
     const Eigen::Vector3d mount_m = utils::siValue(cal.position);
     const Eigen::Vector2d delta_xy = ground_m - mount_m.head<2>();
-    const perception::ConeGeometryConfig cone_geom{};
+    const utils::ConeGeometryConfig cone_geom{};
     const double radius_m = utils::siValue(cone_geom.base_radius_for(det.color));
     const Eigen::Vector2d front_xy = ground_m - (radius_m / delta_xy.norm()) * delta_xy;
 

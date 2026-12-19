@@ -20,7 +20,7 @@
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "slam/variable_ids.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -66,7 +66,7 @@ tracking::ConeTrack make_track(
     uint64_t track_id,
     uint64_t frame_index,
     const utils::Position2d& local_pos,
-    perception::ConeColor color,
+    utils::ConeColor color,
     double var_m2 = 0.015,
     uint32_t hits = 4
 ) {
@@ -192,11 +192,11 @@ void test_cross_lap_stray_confirmed_cone_pruning_under_verified_localization() {
     mapping::GlobalConeMap gmap(cal);
     loop_closure::LoopCloser lc;
 
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> real_gate = {
-        {utils::pos2d(5.2,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(5.4, -1.8), perception::ConeColor::Yellow},
-        {utils::pos2d(8.4,  1.9), perception::ConeColor::Blue},
-        {utils::pos2d(8.6, -1.7), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> real_gate = {
+        {utils::pos2d(5.2,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(5.4, -1.8), utils::ConeColor::Yellow},
+        {utils::pos2d(8.4,  1.9), utils::ConeColor::Blue},
+        {utils::pos2d(8.6, -1.7), utils::ConeColor::Yellow}
     };
     const utils::Position2d stray_cone = utils::pos2d(6.4, -1.5);
 
@@ -207,7 +207,7 @@ void test_cross_lap_stray_confirmed_cone_pruning_under_verified_localization() {
         for (size_t i = 0; i < real_gate.size(); ++i) {
             tracks.push_back(make_track(i + 1, f, real_gate[i].first, real_gate[i].second));
         }
-        tracks.push_back(make_track(5, f, stray_cone, perception::ConeColor::Yellow));
+        tracks.push_back(make_track(5, f, stray_cone, utils::ConeColor::Yellow));
         (void)loop_closure::step_map_with_loop_closure(
             gmap,
             lc,
@@ -264,11 +264,11 @@ void test_open_loop_drift_and_camera_blackout_immunity() {
     {
         mapping::GlobalConeMap gmap(cal);
         loop_closure::LoopCloser lc;
-        const std::vector<std::pair<utils::Position2d, perception::ConeColor>> cones = {
-            {utils::pos2d(5.5,  1.8), perception::ConeColor::Blue},
-            {utils::pos2d(5.7, -1.8), perception::ConeColor::Yellow},
-            {utils::pos2d(8.2,  1.9), perception::ConeColor::Blue},
-            {utils::pos2d(8.4, -1.7), perception::ConeColor::Yellow}
+        const std::vector<std::pair<utils::Position2d, utils::ConeColor>> cones = {
+            {utils::pos2d(5.5,  1.8), utils::ConeColor::Blue},
+            {utils::pos2d(5.7, -1.8), utils::ConeColor::Yellow},
+            {utils::pos2d(8.2,  1.9), utils::ConeColor::Blue},
+            {utils::pos2d(8.4, -1.7), utils::ConeColor::Yellow}
         };
         for (uint64_t f = 1; f <= 6; ++f) {
             std::vector<tracking::ConeTrack> tracks;
@@ -309,7 +309,7 @@ void test_open_loop_drift_and_camera_blackout_immunity() {
         mapping::GlobalConeMap gmap(cal);
         for (uint64_t f = 1; f <= 3; ++f) {
             (void)gmap.update(
-                {make_track(1, f, utils::pos2d(6.0, 1.5), perception::ConeColor::Blue)},
+                {make_track(1, f, utils::pos2d(6.0, 1.5), utils::ConeColor::Blue)},
                 make_odom(f, geometry::Pose2d::identity())
             );
         }
@@ -326,7 +326,7 @@ void test_open_loop_drift_and_camera_blackout_immunity() {
         // 20 frames of Degraded (coasting) odometry even with another cone detected.
         for (uint64_t f = 24; f <= 43; ++f) {
             (void)gmap.update(
-                {make_track(2, f, utils::pos2d(7.0, -1.6), perception::ConeColor::Yellow)},
+                {make_track(2, f, utils::pos2d(7.0, -1.6), utils::ConeColor::Yellow)},
                 make_odom(f, geometry::Pose2d::identity(), odometry::EstimatorState::Degraded)
             );
         }
@@ -342,11 +342,11 @@ void test_adjacent_opposite_lane_heading_immunity_on_cross_lap() {
     mapping::GlobalConeMap gmap(cal);
     loop_closure::LoopCloser lc;
 
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> lane_a = {
-        {utils::pos2d(5.2,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(5.4, -1.8), perception::ConeColor::Yellow},
-        {utils::pos2d(8.4,  1.9), perception::ConeColor::Blue},
-        {utils::pos2d(8.6, -1.7), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> lane_a = {
+        {utils::pos2d(5.2,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(5.4, -1.8), utils::ConeColor::Yellow},
+        {utils::pos2d(8.4,  1.9), utils::ConeColor::Blue},
+        {utils::pos2d(8.6, -1.7), utils::ConeColor::Yellow}
     };
 
     // Frames 1..6: Map Lane A driving East (yaw = 0 deg) at (0, 0).
@@ -378,7 +378,7 @@ void test_adjacent_opposite_lane_heading_immunity_on_cross_lap() {
                 10,
                 f,
                 west_pose.inverse_transform_point(lane_b_world),
-                perception::ConeColor::Blue
+                utils::ConeColor::Blue
             )},
             make_odom(f, west_pose)
         );
@@ -417,11 +417,11 @@ void test_adjacent_opposite_lane_heading_immunity_on_cross_lap() {
 void test_3d_cone_occlusion_and_perspective_vertical_separation_invariants() {
     const camera::CameraCalibration cal = make_test_calibration();
 
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate = {
-        {utils::pos2d(5.2,  2.0), perception::ConeColor::Blue},
-        {utils::pos2d(5.4, -2.0), perception::ConeColor::Yellow},
-        {utils::pos2d(8.2,  2.1), perception::ConeColor::Blue},
-        {utils::pos2d(8.4, -2.1), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gate = {
+        {utils::pos2d(5.2,  2.0), utils::ConeColor::Blue},
+        {utils::pos2d(5.4, -2.0), utils::ConeColor::Yellow},
+        {utils::pos2d(8.2,  2.1), utils::ConeColor::Blue},
+        {utils::pos2d(8.4, -2.1), utils::ConeColor::Yellow}
     };
     const utils::Position2d occluder_near = utils::pos2d(5.0, 0.0);
     const utils::Position2d occluded_behind = utils::pos2d(6.0, 0.0);
@@ -441,10 +441,10 @@ void test_3d_cone_occlusion_and_perspective_vertical_separation_invariants() {
         for (size_t i = 0; i < gate.size(); ++i) {
             tracks.push_back(make_track(i + 1, f, gate[i].first, gate[i].second));
         }
-        tracks.push_back(make_track(5, f, occluder_near, perception::ConeColor::Orange));
-        tracks.push_back(make_track(6, f, occluded_behind, perception::ConeColor::Orange));
-        tracks.push_back(make_track(7, f, very_close_low, perception::ConeColor::Blue));
-        tracks.push_back(make_track(8, f, same_bearing_far, perception::ConeColor::Yellow));
+        tracks.push_back(make_track(5, f, occluder_near, utils::ConeColor::Orange));
+        tracks.push_back(make_track(6, f, occluded_behind, utils::ConeColor::Orange));
+        tracks.push_back(make_track(7, f, very_close_low, utils::ConeColor::Blue));
+        tracks.push_back(make_track(8, f, same_bearing_far, utils::ConeColor::Yellow));
         (void)loop_closure::step_map_with_loop_closure(
             gmap,
             lc,
@@ -462,8 +462,8 @@ void test_3d_cone_occlusion_and_perspective_vertical_separation_invariants() {
         for (size_t i = 0; i < gate.size(); ++i) {
             tracks.push_back(make_track(20 + i, f, gate[i].first, gate[i].second));
         }
-        tracks.push_back(make_track(25, f, occluder_near, perception::ConeColor::Orange));
-        tracks.push_back(make_track(27, f, very_close_low, perception::ConeColor::Blue));
+        tracks.push_back(make_track(25, f, occluder_near, utils::ConeColor::Orange));
+        tracks.push_back(make_track(27, f, very_close_low, utils::ConeColor::Blue));
         const loop_closure::MapLoopClosureStepResult res =
             loop_closure::step_map_with_loop_closure(
                 gmap,
@@ -494,9 +494,9 @@ void test_roi_mask_ego_polygon_and_horizon_immunity() {
     const utils::Position2d masked_cone_pos = utils::pos2d(5.8, -1.2);
     const utils::Position2d unmasked_cone_pos = utils::pos2d(5.8, 1.2);
     const auto masked_px =
-        mapper.project_ground_to_pixel(masked_cone_pos, perception::ConeColor::Yellow);
+        mapper.project_ground_to_pixel(masked_cone_pos, utils::ConeColor::Yellow);
     const auto unmasked_px =
-        mapper.project_ground_to_pixel(unmasked_cone_pos, perception::ConeColor::Blue);
+        mapper.project_ground_to_pixel(unmasked_cone_pos, utils::ConeColor::Blue);
     EXPECT_TRUE(masked_px.has_value() && unmasked_px.has_value());
 
     // Build an RoiMask covering a localized roll-hoop/wing patch around masked_cone_pos's pixel.
@@ -522,7 +522,7 @@ void test_roi_mask_ego_polygon_and_horizon_immunity() {
     const utils::Position2d masked_lateral_cone = utils::pos2d(5.8, -1.45);
     const utils::Position2d unmasked_lateral_cone = utils::pos2d(5.8, 1.45);
     const auto masked_lat_px =
-        mapper.project_ground_to_pixel(masked_lateral_cone, perception::ConeColor::Yellow);
+        mapper.project_ground_to_pixel(masked_lateral_cone, utils::ConeColor::Yellow);
     EXPECT_TRUE(masked_lat_px.has_value());
     const auto lx = static_cast<int32_t>(std::lround(masked_lat_px->x));
     const auto ly = static_cast<int32_t>(std::lround(masked_lat_px->y));
@@ -534,11 +534,11 @@ void test_roi_mask_ego_polygon_and_horizon_immunity() {
     };
     const perception::RoiMask lateral_roi_mask(roi_cfg);
 
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate = {
-        {utils::pos2d(5.0,  2.2), perception::ConeColor::Blue},
-        {utils::pos2d(5.1, -2.3), perception::ConeColor::Yellow},
-        {utils::pos2d(8.3,  2.2), perception::ConeColor::Blue},
-        {utils::pos2d(8.4, -2.3), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gate = {
+        {utils::pos2d(5.0,  2.2), utils::ConeColor::Blue},
+        {utils::pos2d(5.1, -2.3), utils::ConeColor::Yellow},
+        {utils::pos2d(8.3,  2.2), utils::ConeColor::Blue},
+        {utils::pos2d(8.4, -2.3), utils::ConeColor::Yellow}
     };
 
     mapping::GlobalConeMap gmap(cal, {}, lateral_roi_mask);
@@ -548,8 +548,8 @@ void test_roi_mask_ego_polygon_and_horizon_immunity() {
         for (size_t i = 0; i < gate.size(); ++i) {
             tracks.push_back(make_track(i + 1, f, gate[i].first, gate[i].second));
         }
-        tracks.push_back(make_track(5, f, masked_lateral_cone, perception::ConeColor::Yellow));
-        tracks.push_back(make_track(6, f, unmasked_lateral_cone, perception::ConeColor::Blue));
+        tracks.push_back(make_track(5, f, masked_lateral_cone, utils::ConeColor::Yellow));
+        tracks.push_back(make_track(6, f, unmasked_lateral_cone, utils::ConeColor::Blue));
         (void)loop_closure::step_map_with_loop_closure(
             gmap,
             lc,
@@ -592,11 +592,11 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
     backend_cfg.cadence.optimize_every_n_frames = 4;
     estimator::SlamBackend backend(backend_cfg);
 
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate = {
-        {utils::pos2d(4.8,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(5.0, -1.8), perception::ConeColor::Yellow},
-        {utils::pos2d(8.2,  1.9), perception::ConeColor::Blue},
-        {utils::pos2d(8.5, -1.7), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gate = {
+        {utils::pos2d(4.8,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(5.0, -1.8), utils::ConeColor::Yellow},
+        {utils::pos2d(8.2,  1.9), utils::ConeColor::Blue},
+        {utils::pos2d(8.5, -1.7), utils::ConeColor::Yellow}
     };
     const utils::Position2d stray_cone = utils::pos2d(6.3, -1.5);
 
@@ -622,7 +622,7 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
         for (size_t i = 0; i < gate.size(); ++i) {
             tracks.push_back(make_track(i + 1, f, pose.inverse_transform_point(gate[i].first), gate[i].second));
         }
-        tracks.push_back(make_track(5, f, pose.inverse_transform_point(stray_cone), perception::ConeColor::Yellow));
+        tracks.push_back(make_track(5, f, pose.inverse_transform_point(stray_cone), utils::ConeColor::Yellow));
         const loop_closure::MapLoopClosureStepResult mres =
             loop_closure::step_map_with_loop_closure(gmap, lc, tracks, pred);
         const estimator::SlamBackendResult sres =
@@ -707,12 +707,12 @@ void test_slam_backend_retires_cross_lap_pruned_anchored_landmarks_cleanly() {
 //    (d) post-lap tracking holds only a single 1-cone lock (yaw unobservable -> no new duplicate landmarks).
 void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
     const camera::CameraCalibration cal = make_test_calibration();
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> cones = {
-        {utils::pos2d(5.0,  1.9), perception::ConeColor::Blue},
-        {utils::pos2d(5.2, -1.9), perception::ConeColor::Yellow},
-        {utils::pos2d(8.2,  2.0), perception::ConeColor::Blue},
-        {utils::pos2d(8.4, -1.8), perception::ConeColor::Yellow},
-        {utils::pos2d(6.6,  1.8), perception::ConeColor::Blue}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> cones = {
+        {utils::pos2d(5.0,  1.9), utils::ConeColor::Blue},
+        {utils::pos2d(5.2, -1.9), utils::ConeColor::Yellow},
+        {utils::pos2d(8.2,  2.0), utils::ConeColor::Blue},
+        {utils::pos2d(8.4, -1.8), utils::ConeColor::Yellow},
+        {utils::pos2d(6.6,  1.8), utils::ConeColor::Blue}
     };
 
     // Part A: Degraded 2-cone Phase-2 lock after closure must NOT erode unseen Confirmed cones.
@@ -783,7 +783,7 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
         lms[0].id = utils::LandmarkId{1};
         lms[0].status = mapping::LandmarkStatus::Confirmed;
         lms[0].position = utils::pos2d(6.2, 1.8);
-        lms[0].color = perception::ConeColor::Blue;
+        lms[0].color = utils::ConeColor::Blue;
         lms[0].created_frame = 1;
         lms[0].last_observed_frame = 10;
         lms[0].observation_count = 12;
@@ -822,7 +822,7 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
         // (i) Unexplained Blue detection 1.25 m away (simulating pose/yaw slip gating out association)
         //     must shield lms[0] from negative decay.
         camera::LocalConeObservation nearby_unmatched_blue =
-            make_track(99, 130, utils::pos2d(6.2, 0.55), perception::ConeColor::Blue).latest_observation;
+            make_track(99, 130, utils::pos2d(6.2, 0.55), utils::ConeColor::Blue).latest_observation;
         std::vector<camera::LocalConeObservation> all_dets = {nearby_unmatched_blue};
         std::vector<camera::LocalConeObservation> unmatched_dets = {nearby_unmatched_blue};
         std::vector<uint8_t> exempt = {0};
@@ -863,7 +863,7 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
         );
         EXPECT_TRUE(!slipped_se2_verified);
         camera::LocalConeObservation far_yellow =
-            make_track(98, 130, utils::pos2d(5.0, -2.0), perception::ConeColor::Yellow).latest_observation;
+            make_track(98, 130, utils::pos2d(5.0, -2.0), utils::ConeColor::Yellow).latest_observation;
         std::vector<camera::LocalConeObservation> yellow_only = {far_yellow};
         mapping::update_negative_landmark_existence(
             lms,
@@ -953,7 +953,7 @@ void test_degraded_cross_lap_se2_lock_and_unexplained_detection_immunity() {
                 lc,
                 {
                     make_track(60, 114, cones[0].first, cones[0].second),
-                    make_track(99, 114, utils::pos2d(14.5, -3.5), perception::ConeColor::Yellow)
+                    make_track(99, 114, utils::pos2d(14.5, -3.5), utils::ConeColor::Yellow)
                 },
                 make_odom(114, geometry::Pose2d::identity())
             );
@@ -989,8 +989,8 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
             };
             (void)gmap.update(
                 {
-                    make_track(1, f, pose.inverse_transform_point(ghost_world), perception::ConeColor::Yellow),
-                    make_track(2, f, pose.inverse_transform_point(real_rail_world), perception::ConeColor::Yellow)
+                    make_track(1, f, pose.inverse_transform_point(ghost_world), utils::ConeColor::Yellow),
+                    make_track(2, f, pose.inverse_transform_point(real_rail_world), utils::ConeColor::Yellow)
                 },
                 make_odom(f, pose)
             );
@@ -1007,7 +1007,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
                 .yaw = utils::angle(0.0)
             };
             (void)gmap.update(
-                {make_track(2, f, pose.inverse_transform_point(real_rail_world), perception::ConeColor::Yellow)},
+                {make_track(2, f, pose.inverse_transform_point(real_rail_world), utils::ConeColor::Yellow)},
                 make_odom(f, pose)
             );
         }
@@ -1028,7 +1028,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
                 .yaw = utils::angle(0.0)
             };
             (void)gmap.update(
-                {make_track(3, f, pose.inverse_transform_point(forward_cone_world), perception::ConeColor::Blue)},
+                {make_track(3, f, pose.inverse_transform_point(forward_cone_world), utils::ConeColor::Blue)},
                 make_odom(f, pose)
             );
         }
@@ -1053,7 +1053,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
         pass1_far_rec.track_id = utils::TrackId{1};
         pass1_far_rec.detection_id = utils::DetectionId{1};
         pass1_far_rec.local_observation =
-            make_track(1, 5, utils::pos2d(9.0, -2.0), perception::ConeColor::Yellow).latest_observation;
+            make_track(1, 5, utils::pos2d(9.0, -2.0), utils::ConeColor::Yellow).latest_observation;
         pass1_far_rec.world_position = pre_corner_world;
         pass1_far_rec.vehicle_yaw = utils::degAngle(0.0);
 
@@ -1061,7 +1061,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
         lms[0].id = utils::LandmarkId{1};
         lms[0].status = mapping::LandmarkStatus::Confirmed;
         lms[0].position = pre_corner_world;
-        lms[0].color = perception::ConeColor::Yellow;
+        lms[0].color = utils::ConeColor::Yellow;
         lms[0].created_frame = 1;
         lms[0].last_observed_frame = 5;
         lms[0].observation_count = 5;
@@ -1075,7 +1075,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
         lms[1] = lms[0];
         lms[1].id = utils::LandmarkId{2};
         lms[1].position = lap2_corner_pose.transform_point(utils::pos2d(5.6, 1.5));
-        lms[1].color = perception::ConeColor::Blue;
+        lms[1].color = utils::ConeColor::Blue;
         lms[1].observation_history = {opp_lane_rec};
 
         const odometry::OdometryResult odom = make_odom(140, lap2_corner_pose);
@@ -1115,7 +1115,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
         // (i) When a Yellow cone IS detected right at pre_corner_local_on_lap2 (even if matched elsewhere so
         //     unmatched_local_cones is empty), protective_detections (detected_local_cones) shields lms[0].
         const camera::LocalConeObservation present_yellow =
-            make_track(70, 140, pre_corner_local_on_lap2, perception::ConeColor::Yellow).latest_observation;
+            make_track(70, 140, pre_corner_local_on_lap2, utils::ConeColor::Yellow).latest_observation;
         const std::vector<camera::LocalConeObservation> dets_with_yellow = {present_yellow};
         mapping::update_negative_landmark_existence(
             lms,
@@ -1138,7 +1138,7 @@ void test_uncorroborated_same_pass_and_pre_corner_cross_lap_ghost_pruning() {
         // (ii) Across 5 localized corner frames with NO compatible detection near pre_corner_local_on_lap2,
         //      lms[0] decays to Rejected, while opposite-lane lms[1] loses zero log-odds.
         const camera::LocalConeObservation rail_yellow =
-            make_track(71, 140, utils::pos2d(5.2, -2.5), perception::ConeColor::Yellow).latest_observation;
+            make_track(71, 140, utils::pos2d(5.2, -2.5), utils::ConeColor::Yellow).latest_observation;
         const std::vector<camera::LocalConeObservation> dets_rail_only = {rail_yellow};
         for (uint64_t f = 141; f <= 145; ++f) {
             mapping::update_negative_landmark_existence(

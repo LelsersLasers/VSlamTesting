@@ -18,7 +18,6 @@
 #include "camera/camera_calibration.hpp"
 #include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
-#include "perception/cone_detector.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "pipeline/snapshot_builder.hpp"
 #include "pipeline/tracking_overlay.hpp"
@@ -80,7 +79,7 @@ int run_headless(
     cv::VideoCapture& cap,
     utils::Duration frame_dt,
     pipeline::VslamPipeline& vslam_pipeline,
-    perception::IConeDetector& detector,
+    perception::YoloConeDetector& detector,
     std::optional<uint64_t> max_frames
 ) {
     cv::Mat frame;

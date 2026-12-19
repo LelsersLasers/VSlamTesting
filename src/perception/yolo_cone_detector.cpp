@@ -14,34 +14,42 @@
 namespace perception {
 
 // Maps ONNX model class indices to ConeColor enum values using configured class IDs.
-static ConeColor map_model_class_id(
+static utils::ConeColor map_model_class_id(
     int32_t class_id,
     const YoloConeDetectorConfig& config
 ) noexcept {
     if (class_id == config.blue_class_id) {
-        return ConeColor::Blue;
+        return utils::ConeColor::Blue;
     }
     if (class_id == config.big_orange_class_id) {
-        return ConeColor::BigOrange;
+        return utils::ConeColor::BigOrange;
     }
     if (class_id == config.orange_class_id) {
-        return ConeColor::Orange;
+        return utils::ConeColor::Orange;
     }
     if (class_id == config.yellow_class_id) {
-        return ConeColor::Yellow;
+        return utils::ConeColor::Yellow;
     }
-    return ConeColor::Unknown;
+    return utils::ConeColor::Unknown;
 }
 
 // Computes the Intersection-over-Union ratio:
 // $$ \text{IoU}(A, B) = \frac{|A \cap B|}{|A| + |B| - |A \cap B|} $$
-static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
-    const int32_t inter_area = (a & b).area();
-    if (inter_area <= 0) {
+static float compute_iou(const camera::ImageRect& a, const camera::ImageRect& b) noexcept {
+    const int32_t x1 = std::max(a.x, b.x);
+    const int32_t y1 = std::max(a.y, b.y);
+    const int32_t x2 = std::min(a.x + a.width, b.x + b.width);
+    const int32_t y2 = std::min(a.y + a.height, b.y + b.height);
+    const int32_t inter_w = x2 - x1;
+    const int32_t inter_h = y2 - y1;
+    if (inter_w <= 0 || inter_h <= 0) {
         return 0.0f;
     }
 
-    const int32_t union_area = a.area() + b.area() - inter_area;
+    const int64_t inter_area = static_cast<int64_t>(inter_w) * static_cast<int64_t>(inter_h);
+    const int64_t area_a = static_cast<int64_t>(a.width) * static_cast<int64_t>(a.height);
+    const int64_t area_b = static_cast<int64_t>(b.width) * static_cast<int64_t>(b.height);
+    const int64_t union_area = area_a + area_b - inter_area;
     if (union_area <= 0) {
         return 0.0f;
     }
@@ -51,8 +59,8 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
 
 // Performs greedy Non-Maximum Suppression (NMS) sorted by descending confidence
 // and returns the surviving detections.
-[[nodiscard]] static std::vector<ConeDetection> suppress_non_maxima(
-    const std::vector<ConeDetection>& candidates,
+[[nodiscard]] static std::vector<camera::ConeDetection2d> suppress_non_maxima(
+    const std::vector<camera::ConeDetection2d>& candidates,
     float iou_threshold
 ) {
     // Sort candidate indices from highest to lowest confidence score.
@@ -62,7 +70,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
         return candidates[lhs].confidence > candidates[rhs].confidence;
     });
 
-    std::vector<ConeDetection> kept;
+    std::vector<camera::ConeDetection2d> kept;
     kept.reserve(candidates.size());
     std::vector<uint8_t> suppressed(candidates.size(), 0);
 
@@ -93,7 +101,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
 }
 
 // Decodes raw YOLO anchor predictions [1, 4 + num_classes, num_anchors] into frame-space candidates.
-[[nodiscard]] static std::vector<ConeDetection> decode_yolo_candidates(
+[[nodiscard]] static std::vector<camera::ConeDetection2d> decode_yolo_candidates(
     const float* out_data,
     size_t num_classes,
     size_t num_anchors,
@@ -103,7 +111,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
     cv::Size frame_size,
     const YoloConeDetectorConfig& config
 ) {
-    std::vector<ConeDetection> candidates;
+    std::vector<camera::ConeDetection2d> candidates;
     candidates.reserve(64);
 
     for (size_t i = 0; i < num_anchors; ++i) {
@@ -136,7 +144,7 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
 
         // Preserve unclamped sub-pixel bottom-center coordinates for ground projection:
         // $$ \mathbf{p}_b = \left(c_x,\; c_y + \frac{h}{2}\right) $$
-        const cv::Point2f base_uv(cx, cy + 0.5f * h);
+        const camera::PixelPoint base_uv{.x = cx, .y = cy + 0.5f * h};
 
         const int32_t x = static_cast<int32_t>(std::lround(cx - 0.5f * w));
         const int32_t y = static_cast<int32_t>(std::lround(cy - 0.5f * h));
@@ -151,8 +159,13 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
             continue;
         }
 
-        candidates.push_back(ConeDetection{
-            .bbox = clamped_box,
+        candidates.push_back(camera::ConeDetection2d{
+            .bbox = camera::ImageRect{
+                .x = clamped_box.x,
+                .y = clamped_box.y,
+                .width = clamped_box.width,
+                .height = clamped_box.height
+            },
             .base_uv = base_uv,
             .color = map_model_class_id(best_class, config),
             .confidence = best_score
@@ -160,6 +173,16 @@ static float compute_iou(const cv::Rect& a, const cv::Rect& b) noexcept {
     }
 
     return candidates;
+}
+
+// Assigns sequential 1-based DetectionIds to surviving detections.
+[[nodiscard]] static std::vector<camera::ConeDetection2d> with_assigned_detection_ids(
+    std::vector<camera::ConeDetection2d> detections
+) noexcept {
+    for (size_t i = 0; i < detections.size(); ++i) {
+        detections[i].id = utils::DetectionId{static_cast<uint64_t>(i + 1)};
+    }
+    return detections;
 }
 
 // Creates ONNX Runtime session options with thread count and full graph optimizations.
@@ -304,7 +327,7 @@ YoloConeDetector::Impl::LetterboxTransform YoloConeDetector::Impl::preprocess_le
     };
 }
 
-std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
+std::vector<camera::ConeDetection2d> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     if (frame_bgr.empty() || !this->impl_) {
         return {};
     }
@@ -362,7 +385,7 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
     const size_t num_anchors = static_cast<size_t>(out_shape[2]);
     const float* out_data = output_tensors[0].GetTensorData<float>();
 
-    const std::vector<ConeDetection> candidates = decode_yolo_candidates(
+    const std::vector<camera::ConeDetection2d> candidates = decode_yolo_candidates(
         out_data,
         num_classes,
         num_anchors,
@@ -373,16 +396,12 @@ std::vector<ConeDetection> YoloConeDetector::detect(const cv::Mat& frame_bgr) {
         d.config
     );
 
-    std::vector<ConeDetection> detections = suppress_non_maxima(
+    std::vector<camera::ConeDetection2d> detections = suppress_non_maxima(
         candidates,
         d.config.nms_iou_threshold
     );
 
     return with_assigned_detection_ids(std::move(detections));
-}
-
-const char* YoloConeDetector::name() const noexcept {
-    return "YOLOv9t (FSOCO ONNX Runtime)";
 }
 
 } // namespace perception

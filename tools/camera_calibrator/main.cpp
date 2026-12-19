@@ -13,8 +13,9 @@
 #include <Eigen/Dense>
 #include <opencv2/videoio.hpp>
 
-#include "perception/cone_detector.hpp"
+#include "camera/camera_calibration.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "tool_paths.hpp"
 #include "utils/quantities.hpp"
 
@@ -177,7 +178,7 @@ struct RegressionPassResult {
         .slope_dh_dv = latest_pass->slope_k,
         .horizon_y_px = -latest_pass->intercept_c / latest_pass->slope_k,
         .rmse_height_px = latest_pass->rmse_height_px,
-        .z_first_order = perception::SMALL_CONE_HEIGHT / latest_pass->slope_k,
+        .z_first_order = utils::SMALL_CONE_HEIGHT / latest_pass->slope_k,
         .num_inliers = latest_pass->num_inliers,
         .inlier_samples = std::move(inlier_samples)
     };
@@ -197,8 +198,8 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
 
     d.vfov = utils::angle(2.0 * std::atan(base.cy_px / d.fy_px));
 
-    const double h_cone_m = utils::siValue(perception::SMALL_CONE_HEIGHT);
-    const double r_cone_m = utils::siValue(perception::SMALL_CONE_BASE_RADIUS);
+    const double h_cone_m = utils::siValue(utils::SMALL_CONE_HEIGHT);
+    const double r_cone_m = utils::siValue(utils::SMALL_CONE_BASE_RADIUS);
 
     double pitch_rad = std::atan((base.cy_px - base.horizon_y_px) / d.fy_px);
     double z_cam_m = utils::siValue(base.z_first_order);
@@ -304,11 +305,11 @@ int main(int argc, char** argv) {
         }
         ++sampled_count;
 
-        const std::vector<perception::ConeDetection> detections = detector.detect(frame);
-        for (const perception::ConeDetection& det : detections) {
+        const std::vector<camera::ConeDetection2d> detections = detector.detect(frame);
+        for (const camera::ConeDetection2d& det : detections) {
             // Keep high-confidence small cones not clipped by the bottom image border.
-            if (det.color != perception::ConeColor::Blue &&
-                det.color != perception::ConeColor::Yellow) {
+            if (det.color != utils::ConeColor::Blue &&
+                det.color != utils::ConeColor::Yellow) {
                 continue;
             }
             if (det.confidence < 0.70f ||
@@ -317,7 +318,7 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            const cv::Point2f base_pt = det.base_center();
+            const camera::PixelPoint base_pt = det.base_center();
             samples.push_back(ConeSample{
                 .v_px = static_cast<double>(base_pt.y),
                 .height_px = static_cast<double>(det.bbox.height)

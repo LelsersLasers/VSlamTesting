@@ -23,9 +23,8 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "slam/variable_ids.hpp"
@@ -59,7 +58,7 @@ camera::LocalConeObservation make_local_obs(
     uint64_t det_id,
     const utils::Position2d& pos_veh,
     const Eigen::Matrix2d& cov_m2,
-    perception::ConeColor color = perception::ConeColor::Blue,
+    utils::ConeColor color = utils::ConeColor::Blue,
     float confidence = 0.92f
 ) {
     return camera::LocalConeObservation{
@@ -240,16 +239,16 @@ void test_point_transform_and_covariance_propagation_jacobians() {
         ).has_value()
     );
 
-    const perception::ColorEstimate merged_color = perception::merge_color_evidence(
+    const utils::ColorEstimate merged_color = utils::merge_color_evidence(
         {1.2, 0.2, 0.0, 0.0},
         {0.5, 2.4, 0.0, 0.0}
     );
-    EXPECT_TRUE(merged_color.dominant_color == perception::ConeColor::Yellow);
+    EXPECT_TRUE(merged_color.dominant_color == utils::ConeColor::Yellow);
     EXPECT_TRUE(
-        !perception::compute_color_match_penalty(
-            perception::ConeColor::Blue,
+        !utils::compute_color_match_penalty(
+            utils::ConeColor::Blue,
             true,
-            perception::ConeColor::Yellow,
+            utils::ConeColor::Yellow,
             0.9f
         ).has_value()
     );
@@ -290,7 +289,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
         };
         const utils::Position2d local_pos = pose.inverse_transform_point(true_world_cone);
         const camera::LocalConeObservation obs =
-            make_local_obs(f, local_pos, local_cov, perception::ConeColor::Blue);
+            make_local_obs(f, local_pos, local_cov, utils::ConeColor::Blue);
         const tracking::ConeTrack track = make_matched_track(1, obs);
         const odometry::OdometryResult odom = make_odom_result(f, pose);
 
@@ -327,7 +326,7 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
     const utils::Position2d reobserved_local =
         rotated_pose.inverse_transform_point(true_world_cone);
     const camera::LocalConeObservation reobs =
-        make_local_obs(99, reobserved_local, local_cov, perception::ConeColor::Blue);
+        make_local_obs(99, reobserved_local, local_cov, utils::ConeColor::Blue);
     const tracking::ConeTrack new_track = make_matched_track(42, reobs);
     const odometry::OdometryResult odom_f7 = make_odom_result(7, rotated_pose);
 
@@ -375,7 +374,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         1,
         utils::pos2d(16.90, -1.80),
         far_cov,
-        perception::ConeColor::Yellow
+        utils::ConeColor::Yellow
     );
     (void)global_map.update(
         {make_matched_track(1, far_obs)},
@@ -405,7 +404,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         obs_cov(1, 1) = std::max(0.002, sigma_y * sigma_y);
 
         const camera::LocalConeObservation obs =
-            make_local_obs(f, local_true, obs_cov, perception::ConeColor::Yellow);
+            make_local_obs(f, local_true, obs_cov, utils::ConeColor::Yellow);
         (void)global_map.update(
             {make_matched_track(1, obs)},
             make_odom_result(f, pose)
@@ -430,7 +429,7 @@ void test_probabilistic_fusion_and_covariance_distinction() {
         16,
         last_pose.inverse_transform_point(true_cone_world),
         noisy_obs_cov,
-        perception::ConeColor::Yellow
+        utils::ConeColor::Yellow
     );
     (void)global_map.update(
         {make_matched_track(1, noisy_obs)},
@@ -474,13 +473,13 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 1,
                 pose.inverse_transform_point(gate_cone_1),
                 elongated_cov,
-                perception::ConeColor::Orange
+                utils::ConeColor::Orange
             );
             const camera::LocalConeObservation obs2 = make_local_obs(
                 2,
                 pose.inverse_transform_point(gate_cone_2),
                 elongated_cov,
-                perception::ConeColor::Orange
+                utils::ConeColor::Orange
             );
             const mapping::GlobalMapResult res = gate_map.update(
                 {make_matched_track(1, obs1), make_matched_track(2, obs2)},
@@ -498,9 +497,9 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         mapping::GlobalConeMap fp_map(cal);
         const Eigen::Matrix2d cov = 0.03 * Eigen::Matrix2d::Identity();
         const camera::LocalConeObservation real_obs =
-            make_local_obs(1, utils::pos2d(9.0, 1.6), cov, perception::ConeColor::Blue);
+            make_local_obs(1, utils::pos2d(9.0, 1.6), cov, utils::ConeColor::Blue);
         const camera::LocalConeObservation spurious_obs =
-            make_local_obs(2, utils::pos2d(7.5, -1.0), cov, perception::ConeColor::Yellow);
+            make_local_obs(2, utils::pos2d(7.5, -1.0), cov, utils::ConeColor::Yellow);
 
         // Frame 1: Both real and spurious cones are observed.
         const mapping::GlobalMapResult f1 = fp_map.update(
@@ -537,7 +536,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         (void)dup_map.update(
             {make_matched_track(
                 1,
-                make_local_obs(1, utils::pos2d(10.55, 1.50), wide_cov, perception::ConeColor::Blue)
+                make_local_obs(1, utils::pos2d(10.55, 1.50), wide_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(1, geometry::Pose2d::identity())
         );
@@ -545,7 +544,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         (void)dup_map.update(
             {make_matched_track(
                 2,
-                make_local_obs(1, utils::pos2d(8.55, 1.50), wide_cov, perception::ConeColor::Blue)
+                make_local_obs(1, utils::pos2d(8.55, 1.50), wide_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(2, geometry::Pose2d::identity())
         );
@@ -555,7 +554,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         (void)dup_map.update(
             {make_matched_track(
                 1,
-                make_local_obs(1, utils::pos2d(9.80, 1.50), tight_cov, perception::ConeColor::Blue)
+                make_local_obs(1, utils::pos2d(9.80, 1.50), tight_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(3, geometry::Pose2d::identity())
         );
@@ -563,7 +562,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult merged_res = dup_map.update(
             {make_matched_track(
                 2,
-                make_local_obs(1, utils::pos2d(9.40, 1.50), tight_cov, perception::ConeColor::Blue)
+                make_local_obs(1, utils::pos2d(9.40, 1.50), tight_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(4, geometry::Pose2d::identity())
         );
@@ -578,7 +577,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         mapping::GlobalConeMap map_guard(cal);
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
         const camera::LocalConeObservation obs =
-            make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue);
+            make_local_obs(1, utils::pos2d(8.0, 1.5), cov, utils::ConeColor::Blue);
         const odometry::OdometryResult lost_odom = make_odom_result(
             5,
             geometry::Pose2d::identity(),
@@ -604,7 +603,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)reobs_map.update(
                 {make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, perception::ConeColor::Blue)
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -620,7 +619,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult far_res = reobs_map.update(
             {make_matched_track(
                 9,
-                make_local_obs(2, utils::pos2d(6.5, 1.5), far_reobs_cov, perception::ConeColor::Blue)
+                make_local_obs(2, utils::pos2d(6.5, 1.5), far_reobs_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(100, geometry::Pose2d::identity())
         );
@@ -636,7 +635,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult close_res = reobs_map.update(
             {make_matched_track(
                 9,
-                make_local_obs(3, utils::pos2d(6.1, 1.5), close_reobs_cov, perception::ConeColor::Blue)
+                make_local_obs(3, utils::pos2d(6.1, 1.5), close_reobs_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(101, geometry::Pose2d::identity())
         );
@@ -654,11 +653,11 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
                 {
                     make_matched_track(
                         1,
-                        make_local_obs(1, utils::pos2d(6.0, 1.0), cov, perception::ConeColor::Blue)
+                        make_local_obs(1, utils::pos2d(6.0, 1.0), cov, utils::ConeColor::Blue)
                     ),
                     make_matched_track(
                         2,
-                        make_local_obs(2, utils::pos2d(6.0, 2.2), cov, perception::ConeColor::Blue)
+                        make_local_obs(2, utils::pos2d(6.0, 2.2), cov, utils::ConeColor::Blue)
                     )
                 },
                 make_odom_result(f, geometry::Pose2d::identity())
@@ -673,7 +672,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         (void)sym_map.update(
             {make_matched_track(
                 1,
-                make_local_obs(3, utils::pos2d(6.0, 2.15), cov, perception::ConeColor::Blue)
+                make_local_obs(3, utils::pos2d(6.0, 2.15), cov, utils::ConeColor::Blue)
             )},
             make_odom_result(4, geometry::Pose2d::identity())
         );
@@ -691,7 +690,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)handoff_map.update(
                 {make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(8.0, 1.5), tight_cov, perception::ConeColor::Yellow)
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), tight_cov, utils::ConeColor::Yellow)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -706,7 +705,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)handoff_map.update(
                 {make_matched_track(
                     9,
-                    make_local_obs(2, utils::pos2d(9.2, 1.5), pass2_cov, perception::ConeColor::Yellow)
+                    make_local_obs(2, utils::pos2d(9.2, 1.5), pass2_cov, utils::ConeColor::Yellow)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -719,7 +718,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult handoff_res = handoff_map.update(
             {make_matched_track(
                 9,
-                make_local_obs(4, utils::pos2d(8.05, 1.5), pass2_cov, perception::ConeColor::Yellow)
+                make_local_obs(4, utils::pos2d(8.05, 1.5), pass2_cov, utils::ConeColor::Yellow)
             )},
             make_odom_result(103, geometry::Pose2d::identity())
         );
@@ -740,7 +739,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)jump_map.update(
                 {make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, perception::ConeColor::Blue)
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), tight_cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -750,7 +749,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)jump_map.update(
                 {make_matched_track(
                     9,
-                    make_local_obs(2, utils::pos2d(10.5, 1.5), tight_cov, perception::ConeColor::Blue)
+                    make_local_obs(2, utils::pos2d(10.5, 1.5), tight_cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -760,7 +759,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult jump_res = jump_map.update(
             {make_matched_track(
                 9,
-                make_local_obs(3, utils::pos2d(6.05, 1.5), tight_cov, perception::ConeColor::Blue)
+                make_local_obs(3, utils::pos2d(6.05, 1.5), tight_cov, utils::ConeColor::Blue)
             )},
             make_odom_result(104, geometry::Pose2d::identity())
         );
@@ -781,7 +780,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)frag_map.update(
                 {make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -791,11 +790,11 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             {
                 make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+                    make_local_obs(1, utils::pos2d(8.0, 1.5), cov, utils::ConeColor::Blue)
                 ),
                 make_matched_track(
                     2,
-                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, perception::ConeColor::Blue)
+                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, utils::ConeColor::Blue)
                 )
             },
             make_odom_result(4, geometry::Pose2d::identity())
@@ -804,7 +803,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)frag_map.update(
                 {make_matched_track(
                     2,
-                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, perception::ConeColor::Blue)
+                    make_local_obs(2, utils::pos2d(10.0, 1.5), cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -813,7 +812,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         (void)frag_map.update(
             {make_matched_track(
                 8,
-                make_local_obs(1, utils::pos2d(8.0, 1.5), cov, perception::ConeColor::Blue)
+                make_local_obs(1, utils::pos2d(8.0, 1.5), cov, utils::ConeColor::Blue)
             )},
             make_odom_result(100, geometry::Pose2d::identity())
         );
@@ -853,7 +852,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
             (void)heading_map.update(
                 {make_matched_track(
                     1,
-                    make_local_obs(1, utils::pos2d(6.0, 1.5), cov, perception::ConeColor::Blue)
+                    make_local_obs(1, utils::pos2d(6.0, 1.5), cov, utils::ConeColor::Blue)
                 )},
                 make_odom_result(f, geometry::Pose2d::identity())
             );
@@ -873,7 +872,7 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         const mapping::GlobalMapResult opp_res = heading_map.update(
             {make_matched_track(
                 9,
-                make_local_obs(2, local_from_opposite, cov, perception::ConeColor::Blue)
+                make_local_obs(2, local_from_opposite, cov, utils::ConeColor::Blue)
             )},
             make_odom_result(110, opposite_pose)
         );
@@ -890,11 +889,11 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         mapping::GlobalConeMap const_map(cal);
         loop_closure::LoopCloser const_lc;
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
-        const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gate_cones = {
-            {utils::pos2d(5.0,  1.8), perception::ConeColor::Blue},
-            {utils::pos2d(5.2, -1.8), perception::ConeColor::Yellow},
-            {utils::pos2d(9.0,  2.0), perception::ConeColor::Blue},
-            {utils::pos2d(9.3, -1.7), perception::ConeColor::Yellow}
+        const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gate_cones = {
+            {utils::pos2d(5.0,  1.8), utils::ConeColor::Blue},
+            {utils::pos2d(5.2, -1.8), utils::ConeColor::Yellow},
+            {utils::pos2d(9.0,  2.0), utils::ConeColor::Blue},
+            {utils::pos2d(9.3, -1.7), utils::ConeColor::Yellow}
         };
         for (uint64_t f = 1; f <= 3; ++f) {
             std::vector<tracking::ConeTrack> tracks;
@@ -942,11 +941,11 @@ void test_anti_merge_false_landmark_rejection_and_deduplication() {
         std::vector<tracking::ConeTrack> corner_tracks = {
             make_matched_track(
                 30,
-                make_local_obs(30, gate_cones[0].first, cov, perception::ConeColor::Blue)
+                make_local_obs(30, gate_cones[0].first, cov, utils::ConeColor::Blue)
             ),
             make_matched_track(
                 31,
-                make_local_obs(31, gate_cones[2].first, cov, perception::ConeColor::Blue)
+                make_local_obs(31, gate_cones[2].first, cov, utils::ConeColor::Blue)
             )
         };
         const loop_closure::MapLoopClosureStepResult corner_res =
@@ -1000,8 +999,8 @@ void test_video_sequence_global_map_stability() {
 
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
+        const std::vector<camera::LocalConeObservation> obs = local_mapper.project(dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(
@@ -1084,8 +1083,8 @@ void test_video_sequence_global_map_stability() {
 
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
+        const std::vector<camera::LocalConeObservation> obs = local_mapper.project(dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(
@@ -1153,12 +1152,12 @@ void test_low_obs_visibility_pruning_and_high_variance_demotion() {
     mapping::GlobalConeMap gmap(cal, cfg);
     const Eigen::Matrix2d small_cov = 0.04 * Eigen::Matrix2d::Identity();
     const auto real_obs =
-        make_local_obs(100, utils::pos2d(7.5, -1.8), small_cov, perception::ConeColor::Blue);
+        make_local_obs(100, utils::pos2d(7.5, -1.8), small_cov, utils::ConeColor::Blue);
     const auto real_trk = make_matched_track(10, real_obs, tracking::TrackState::Confirmed);
     for (uint64_t f = 1; f <= 3; ++f) {
         const auto odom = make_odom_result(f, geometry::Pose2d::identity());
         const auto phantom_obs =
-            make_local_obs(f, utils::pos2d(6.0, 1.5), small_cov, perception::ConeColor::Yellow);
+            make_local_obs(f, utils::pos2d(6.0, 1.5), small_cov, utils::ConeColor::Yellow);
         const auto phantom_trk = make_matched_track(1, phantom_obs, tracking::TrackState::Confirmed);
         (void)gmap.update({phantom_trk, real_trk}, odom);
     }
@@ -1177,7 +1176,7 @@ void test_low_obs_visibility_pruning_and_high_variance_demotion() {
     mapping::GlobalConeMap gmap2(cal, cfg);
     for (uint64_t f = 1; f <= 3; ++f) {
         const auto odom = make_odom_result(f, geometry::Pose2d::identity());
-        const auto obs = make_local_obs(f, utils::pos2d(8.0, -7.5), small_cov, perception::ConeColor::Yellow);
+        const auto obs = make_local_obs(f, utils::pos2d(8.0, -7.5), small_cov, utils::ConeColor::Yellow);
         const auto trk = make_matched_track(2, obs, tracking::TrackState::Confirmed);
         (void)gmap2.update({trk}, odom);
     }
@@ -1201,7 +1200,7 @@ void test_sync_optimized_landmarks_preserves_local_information_against_global_dr
 
     // Accumulate 10 consistent observations at world (6.0, 1.8) -> tight local_information.
     for (uint64_t f = 1; f <= 10; ++f) {
-        const auto obs = make_local_obs(f, utils::pos2d(6.0, 1.8), aniso_cov, perception::ConeColor::Blue);
+        const auto obs = make_local_obs(f, utils::pos2d(6.0, 1.8), aniso_cov, utils::ConeColor::Blue);
         const auto trk = make_matched_track(1, obs, tracking::TrackState::Confirmed);
         (void)gmap.update({trk}, make_odom_result(f, geometry::Pose2d::identity()));
     }
@@ -1241,7 +1240,7 @@ void test_sync_optimized_landmarks_preserves_local_information_against_global_dr
     // A single subsequent +0.60m noisy observation on frame 11 must be heavily damped by the 10-frame
     // accumulated local Fisher information (shifting < 0.12m), rather than yanking > 0.50m!
     const auto perturbed_obs =
-        make_local_obs(11, utils::pos2d(6.60, 1.8), aniso_cov, perception::ConeColor::Blue);
+        make_local_obs(11, utils::pos2d(6.60, 1.8), aniso_cov, utils::ConeColor::Blue);
     const auto perturbed_trk = make_matched_track(1, perturbed_obs, tracking::TrackState::Confirmed);
     (void)gmap.update({perturbed_trk}, make_odom_result(11, geometry::Pose2d::identity()));
 

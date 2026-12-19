@@ -25,9 +25,8 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "slam/factor.hpp"
@@ -1059,7 +1058,7 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
             .detection_id = utils::DetectionId{f * 10 + tid},
             .position = local_pos,
             .covariance = utils::cov2d(var_m2 * Eigen::Matrix2d::Identity()),
-            .color = perception::ConeColor::Blue,
+            .color = utils::ConeColor::Blue,
             .confidence = 0.92f
         };
         return tracking::ConeTrack{
@@ -1070,7 +1069,7 @@ void test_high_drift_landmark_confirmation_and_loop_reassociation() {
             .state_covariance = var_m2 * Eigen::Matrix4d::Identity(),
             .latest_observation = lobs,
             .prev_matched_observation = lobs,
-            .color = perception::ConeColor::Blue,
+            .color = utils::ConeColor::Blue,
             .matched_detection_id = lobs.detection_id,
             .total_hits = 3,
             .consecutive_hits = 3,
@@ -1187,7 +1186,7 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
                          uint64_t f,
                          const utils::Position2d& local_pos,
                          double var_m2,
-                         perception::ConeColor color) {
+                         utils::ConeColor color) {
         camera::LocalConeObservation lobs{
             .detection_id = utils::DetectionId{f * 10 + tid},
             .position = local_pos,
@@ -1265,8 +1264,8 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
         (void)global_map.update(
             {
-                make_track(1, f * 10 + 1, gt_pose.inverse_transform_point(gt_left_cone), 0.01, perception::ConeColor::Blue),
-                make_track(2, f * 10 + 2, gt_pose.inverse_transform_point(gt_right_cone), 0.01, perception::ConeColor::Yellow)
+                make_track(1, f * 10 + 1, gt_pose.inverse_transform_point(gt_left_cone), 0.01, utils::ConeColor::Blue),
+                make_track(2, f * 10 + 2, gt_pose.inverse_transform_point(gt_right_cone), 0.01, utils::ConeColor::Yellow)
             },
             pred_odom
         );
@@ -1306,8 +1305,8 @@ void test_loop_closure_snaps_late_pose_without_dragging_origin_landmarks() {
         const odometry::OdometryResult pred_odom = backend.predict_odometry(raw_odom);
         (void)global_map.update(
             {
-                make_track(11, f, final_gt_pose.inverse_transform_point(gt_left_cone), 0.08, perception::ConeColor::Blue),
-                make_track(12, f, final_gt_pose.inverse_transform_point(gt_right_cone), 0.08, perception::ConeColor::Yellow)
+                make_track(11, f, final_gt_pose.inverse_transform_point(gt_left_cone), 0.08, utils::ConeColor::Blue),
+                make_track(12, f, final_gt_pose.inverse_transform_point(gt_right_cone), 0.08, utils::ConeColor::Yellow)
             },
             pred_odom
         );
@@ -1393,7 +1392,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 100 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
+        const auto obs = local_mapper.project(dets);
         const auto tr =
             batch_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const auto ores = batch_odom.update(tr.tracks, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
@@ -1455,7 +1454,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
+        const auto obs = local_mapper.project(dets);
         const auto tr =
             online_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -1531,7 +1530,7 @@ void test_video_sequence_factor_graph_slam() {
     for (int32_t f = 0; f < 360 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
+        const auto obs = local_mapper.project(dets);
         const auto tr =
             ext_tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -1886,7 +1885,7 @@ void test_slam_snapshot_retroactive_publication() {
     mapping::GlobalLandmark raw_lm;
     raw_lm.id = utils::LandmarkId{7};
     raw_lm.status = mapping::LandmarkStatus::Confirmed;
-    raw_lm.color = perception::ConeColor::Blue;
+    raw_lm.color = utils::ConeColor::Blue;
     raw_lm.position = utils::pos2d(7.8, 1.9);
     raw_lm.marginal_covariance = utils::cov2d(0.25 * Eigen::Matrix2d::Identity());
     raw_lm.latest_observation_covariance = utils::cov2d(0.60 * Eigen::Matrix2d::Identity());
@@ -1928,7 +1927,7 @@ void test_slam_snapshot_retroactive_publication() {
     tracking::ConeTrack active_track;
     active_track.id = utils::TrackId{3};
     active_track.state = tracking::TrackState::Confirmed;
-    active_track.color = perception::ConeColor::Blue;
+    active_track.color = utils::ConeColor::Blue;
     active_track.position = utils::pos2d(5.0, 2.0);
     active_track.state_covariance = 0.05 * Eigen::Matrix4d::Identity();
 

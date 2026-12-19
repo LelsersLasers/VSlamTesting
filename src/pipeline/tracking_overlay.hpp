@@ -1,11 +1,12 @@
 #pragma once
 
-#include <vector>
+#include <cstdint>
+#include <span>
 
 #include <opencv2/core.hpp>
 
+#include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
-#include "perception/cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
 
 namespace pipeline {
@@ -14,7 +15,7 @@ namespace pipeline {
 // predicted-to-measured pixel innovation vectors, and ambiguity warnings.
 [[nodiscard]] cv::Mat draw_tracking_overlay(
     const cv::Mat& frame_bgr,
-    const std::vector<perception::ConeDetection>& raw_detections,
+    std::span<const camera::ConeDetection2d> raw_detections,
     const tracking::TrackingResult& tracking_result,
     const camera::GroundProjector& local_mapper,
     uint32_t max_coasting_frames = 2

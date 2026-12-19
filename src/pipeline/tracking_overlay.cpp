@@ -13,6 +13,12 @@ namespace pipeline {
 
 namespace {
 
+// Maps a ConeColor enum value to its corresponding OpenCV BGR scalar.
+[[nodiscard]] cv::Scalar cone_color_to_bgr(utils::ConeColor color) noexcept {
+    const utils::RgbColor rgb = utils::cone_color_to_rgb(color);
+    return cv::Scalar(rgb.b, rgb.g, rgb.r);
+}
+
 // Clamps a floating-point 2D pixel coordinate to valid integer image bounds.
 cv::Point clamp_to_image(camera::PixelPoint pt, int32_t cols, int32_t rows) noexcept {
     return cv::Point(
@@ -73,12 +79,12 @@ void draw_associated_observation(
     const bool is_confirmed =
         (assoc.track_state == tracking::TrackState::Confirmed);
     const camera::LocalConeObservation& obs = assoc.observation;
-    const perception::ConeColor display_color =
-        assoc.track_color != perception::ConeColor::Unknown ? assoc.track_color : obs.color;
+    const utils::ConeColor display_color =
+        assoc.track_color != utils::ConeColor::Unknown ? assoc.track_color : obs.color;
 
     const cv::Scalar box_color = is_ambiguous
         ? cv::Scalar(220, 40, 255)
-        : perception::cone_color_to_bgr(display_color);
+        : cone_color_to_bgr(display_color);
     const int32_t box_thickness = (is_ambiguous || is_confirmed) ? 2 : 1;
 
     if (obs.bbox.width > 0 && obs.bbox.height > 0) {
@@ -141,7 +147,7 @@ void draw_associated_observation(
     } else {
         label = std::format(
             "{} {:.2f}",
-            perception::cone_color_to_label(obs.color),
+            utils::cone_color_to_label(obs.color),
             obs.confidence
         );
     }
@@ -200,7 +206,7 @@ void draw_coasting_tracks(
 
 cv::Mat draw_tracking_overlay(
     const cv::Mat& frame_bgr,
-    const std::vector<perception::ConeDetection>& raw_detections,
+    std::span<const camera::ConeDetection2d> raw_detections,
     const tracking::TrackingResult& tracking_result,
     const camera::GroundProjector& local_mapper,
     uint32_t max_coasting_frames
@@ -220,12 +226,18 @@ cv::Mat draw_tracking_overlay(
     }
 
     // Draw any unprojected far-field / horizon detections in a muted style so they remain visible.
-    for (const perception::ConeDetection& det : raw_detections) {
+    for (const camera::ConeDetection2d& det : raw_detections) {
         if (projected_ids.contains(det.id)) {
             continue;
         }
         const cv::Scalar dim_color(110, 110, 110);
-        cv::rectangle(annotated, det.bbox, dim_color, 1, cv::LINE_AA);
+        cv::rectangle(
+            annotated,
+            cv::Rect(det.bbox.x, det.bbox.y, det.bbox.width, det.bbox.height),
+            dim_color,
+            1,
+            cv::LINE_AA
+        );
     }
 
     draw_coasting_tracks(annotated, tracking_result.tracks, local_mapper, max_coasting_frames);

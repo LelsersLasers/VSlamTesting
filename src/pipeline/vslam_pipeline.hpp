@@ -10,8 +10,8 @@
 #include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
+#include "perception/yolo_cone_detector.hpp"
 #include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
@@ -37,7 +37,7 @@ struct PipelineStepResult {
     double slam_ms{0.0};
 
     cv::Mat masked_frame{};
-    std::vector<perception::ConeDetection> detections{};
+    std::vector<camera::ConeDetection2d> detections{};
     std::vector<camera::LocalConeObservation> local_observations{};
     tracking::TrackingResult tracking{};
     odometry::OdometryResult raw_odometry{};
@@ -68,7 +68,7 @@ public:
         const cv::Mat& frame_bgr,
         utils::FrameIndex frame_index,
         utils::Duration dt,
-        perception::IConeDetector& detector,
+        perception::YoloConeDetector& detector,
         bool reconstruct_track = true
     );
 

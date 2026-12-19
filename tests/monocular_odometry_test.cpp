@@ -17,10 +17,9 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "odometry/se2_registration.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -53,7 +52,7 @@ camera::LocalConeObservation make_obs(
     uint64_t det_id,
     const utils::Position2d& pos,
     const Eigen::Matrix2d& cov_m2,
-    perception::ConeColor color = perception::ConeColor::Blue
+    utils::ConeColor color = utils::ConeColor::Blue
 ) {
     return camera::LocalConeObservation{
         .detection_id = utils::DetectionId{det_id},
@@ -421,10 +420,10 @@ void test_degeneracy_and_observability_policies() {
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
         const tracking::TrackingResult tr = tracker.update(
             {
-                make_obs(1, utils::pos2d(x0,  1.7), cov, perception::ConeColor::Blue),
-                make_obs(2, utils::pos2d(x0, -1.7), cov, perception::ConeColor::Yellow),
-                make_obs(3, utils::pos2d(x1,  1.7), cov, perception::ConeColor::Blue),
-                make_obs(4, utils::pos2d(x1, -1.7), cov, perception::ConeColor::Yellow)
+                make_obs(1, utils::pos2d(x0,  1.7), cov, utils::ConeColor::Blue),
+                make_obs(2, utils::pos2d(x0, -1.7), cov, utils::ConeColor::Yellow),
+                make_obs(3, utils::pos2d(x1,  1.7), cov, utils::ConeColor::Blue),
+                make_obs(4, utils::pos2d(x1, -1.7), cov, utils::ConeColor::Yellow)
             },
             utils::FrameIndex{static_cast<uint64_t>(f + 1)},
             dt
@@ -477,10 +476,10 @@ void test_degeneracy_and_observability_policies() {
         const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
         const tracking::TrackingResult tr = tracker.update(
             {
-                make_obs(1, utils::pos2d(x0,  1.7), cov, perception::ConeColor::Blue),
-                make_obs(2, utils::pos2d(x0, -1.7), cov, perception::ConeColor::Yellow),
-                make_obs(3, utils::pos2d(x1,  1.7), cov, perception::ConeColor::Blue),
-                make_obs(4, utils::pos2d(x1, -1.7), cov, perception::ConeColor::Yellow)
+                make_obs(1, utils::pos2d(x0,  1.7), cov, utils::ConeColor::Blue),
+                make_obs(2, utils::pos2d(x0, -1.7), cov, utils::ConeColor::Yellow),
+                make_obs(3, utils::pos2d(x1,  1.7), cov, utils::ConeColor::Blue),
+                make_obs(4, utils::pos2d(x1, -1.7), cov, utils::ConeColor::Yellow)
             },
             utils::FrameIndex{static_cast<uint64_t>(9 + f)},
             dt
@@ -596,7 +595,7 @@ void test_alpha_beta_speed_filter_ramp_tracking_and_spike_rejection() {
             tracking::ConeTrack trk;
             trk.id = utils::TrackId{i + 1};
             trk.state = tracking::TrackState::Confirmed;
-            trk.color = (i % 2 == 0) ? perception::ConeColor::Blue : perception::ConeColor::Yellow;
+            trk.color = (i % 2 == 0) ? utils::ConeColor::Blue : utils::ConeColor::Yellow;
             trk.consecutive_hits = static_cast<uint32_t>(f + 1);
             trk.missed_frames = 0;
             trk.position = utils::pos2d(curr_positions[i]);
@@ -660,8 +659,8 @@ void test_video_sequence_odometry() {
 
     for (int32_t f = 0; f < num_eval_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
+        const std::vector<camera::LocalConeObservation> obs = local_mapper.project(dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(
@@ -720,8 +719,8 @@ void test_video_sequence_odometry() {
     double max_abs_yaw_rate_rads = 0.0;
     for (int32_t f = 0; f < 80 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
-        const std::vector<perception::ConeDetection> dets = detector.detect(masked);
-        const std::vector<camera::LocalConeObservation> obs = perception::project_detections_to_ground(local_mapper, dets);
+        const std::vector<camera::ConeDetection2d> dets = detector.detect(masked);
+        const std::vector<camera::LocalConeObservation> obs = local_mapper.project(dets);
         const tracking::TrackingResult tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
         const odometry::OdometryResult ores = odometry_estimator.update(
@@ -782,10 +781,10 @@ void test_odometry_safety_and_filter_invariants() {
     const Eigen::Matrix2d cov = 0.02 * Eigen::Matrix2d::Identity();
     const auto tr0 = tracker.update(
         {
-            make_obs(1, utils::pos2d(6.0,  1.8), cov, perception::ConeColor::Blue),
-            make_obs(2, utils::pos2d(6.0, -1.8), cov, perception::ConeColor::Yellow),
-            make_obs(3, utils::pos2d(10.0, 1.8), cov, perception::ConeColor::Blue),
-            make_obs(4, utils::pos2d(10.0,-1.8), cov, perception::ConeColor::Yellow)
+            make_obs(1, utils::pos2d(6.0,  1.8), cov, utils::ConeColor::Blue),
+            make_obs(2, utils::pos2d(6.0, -1.8), cov, utils::ConeColor::Yellow),
+            make_obs(3, utils::pos2d(10.0, 1.8), cov, utils::ConeColor::Blue),
+            make_obs(4, utils::pos2d(10.0,-1.8), cov, utils::ConeColor::Yellow)
         },
         utils::FrameIndex{1},
         dt
@@ -793,10 +792,10 @@ void test_odometry_safety_and_filter_invariants() {
     (void)odom.update(tr0.tracks, utils::FrameIndex{1}, dt);
     const auto tr1 = tracker.update(
         {
-            make_obs(1, utils::pos2d(5.8,  1.8), cov, perception::ConeColor::Blue),
-            make_obs(2, utils::pos2d(5.8, -1.8), cov, perception::ConeColor::Yellow),
-            make_obs(3, utils::pos2d(9.8,  1.8), cov, perception::ConeColor::Blue),
-            make_obs(4, utils::pos2d(9.8, -1.8), cov, perception::ConeColor::Yellow)
+            make_obs(1, utils::pos2d(5.8,  1.8), cov, utils::ConeColor::Blue),
+            make_obs(2, utils::pos2d(5.8, -1.8), cov, utils::ConeColor::Yellow),
+            make_obs(3, utils::pos2d(9.8,  1.8), cov, utils::ConeColor::Blue),
+            make_obs(4, utils::pos2d(9.8, -1.8), cov, utils::ConeColor::Yellow)
         },
         utils::FrameIndex{2},
         dt

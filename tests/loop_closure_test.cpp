@@ -23,9 +23,8 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -59,7 +58,7 @@ tracking::ConeTrack make_test_track(
     uint64_t track_id,
     uint64_t frame_index,
     const utils::Position2d& local_pos,
-    perception::ConeColor color,
+    utils::ConeColor color,
     double var_m2 = 0.015,
     uint32_t hits = 4
 ) {
@@ -95,7 +94,7 @@ tracking::ConeTrack make_test_track(
 mapping::GlobalLandmark make_confirmed_landmark(
     uint64_t landmark_id,
     const utils::Position2d& world_pos,
-    perception::ConeColor color,
+    utils::ConeColor color,
     uint64_t created_frame = 1,
     uint64_t last_observed_frame = 5,
     double pass1_yaw_rad = 0.0
@@ -170,12 +169,12 @@ odometry::OdometryResult make_test_odom(
 void test_constellation_candidate_generation_and_geometric_verification() {
     // Non-periodic curved-entry cone constellation with distinct longitudinal spacings.
     const std::vector<mapping::GlobalLandmark> landmarks = {
-        make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 4, 0.0),
-        make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), perception::ConeColor::Yellow, 1, 4, 0.0),
-        make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), perception::ConeColor::Blue,   2, 5, 0.0),
-        make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), perception::ConeColor::Yellow, 2, 5, 0.0),
-        make_confirmed_landmark(5, utils::pos2d(12.2, 2.5), perception::ConeColor::Blue,   3, 6, 0.0),
-        make_confirmed_landmark(6, utils::pos2d(12.6,-1.1), perception::ConeColor::Yellow, 3, 6, 0.0)
+        make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   1, 4, 0.0),
+        make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), utils::ConeColor::Yellow, 1, 4, 0.0),
+        make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), utils::ConeColor::Blue,   2, 5, 0.0),
+        make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), utils::ConeColor::Yellow, 2, 5, 0.0),
+        make_confirmed_landmark(5, utils::pos2d(12.2, 2.5), utils::ConeColor::Blue,   3, 6, 0.0),
+        make_confirmed_landmark(6, utils::pos2d(12.6,-1.1), utils::ConeColor::Yellow, 3, 6, 0.0)
     };
 
     const geometry::Pose2d gt_return_pose{
@@ -237,10 +236,10 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
     // Case A: Single-color colinear arrangement (4 Blue cones in a single straight line at y = +2.0m).
     {
         const std::vector<mapping::GlobalLandmark> single_rail_landmarks = {
-            make_confirmed_landmark(1, utils::pos2d(4.0,  2.0), perception::ConeColor::Blue, 1, 4, 0.0),
-            make_confirmed_landmark(2, utils::pos2d(6.8,  2.0), perception::ConeColor::Blue, 1, 4, 0.0),
-            make_confirmed_landmark(3, utils::pos2d(10.3, 2.0), perception::ConeColor::Blue, 2, 5, 0.0),
-            make_confirmed_landmark(4, utils::pos2d(14.5, 2.0), perception::ConeColor::Blue, 2, 5, 0.0)
+            make_confirmed_landmark(1, utils::pos2d(4.0,  2.0), utils::ConeColor::Blue, 1, 4, 0.0),
+            make_confirmed_landmark(2, utils::pos2d(6.8,  2.0), utils::ConeColor::Blue, 1, 4, 0.0),
+            make_confirmed_landmark(3, utils::pos2d(10.3, 2.0), utils::ConeColor::Blue, 2, 5, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(14.5, 2.0), utils::ConeColor::Blue, 2, 5, 0.0)
         };
         const geometry::Pose2d gt_pose = geometry::Pose2d::identity();
         const geometry::Pose2d drifted_pose{
@@ -254,7 +253,7 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
                 200 + i,
                 120,
                 gt_pose.inverse_transform_point(single_rail_landmarks[i].position),
-                perception::ConeColor::Blue
+                utils::ConeColor::Blue
             ));
         }
 
@@ -274,20 +273,20 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
     {
         closer.reset();
         const std::vector<mapping::GlobalLandmark> periodic_landmarks = {
-            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 4, 0.0),
-            make_confirmed_landmark(2, utils::pos2d(4.0, -1.8), perception::ConeColor::Yellow, 1, 4, 0.0),
-            make_confirmed_landmark(3, utils::pos2d(8.0,  1.8), perception::ConeColor::Blue,   2, 5, 0.0),
-            make_confirmed_landmark(4, utils::pos2d(8.0, -1.8), perception::ConeColor::Yellow, 2, 5, 0.0),
-            make_confirmed_landmark(5, utils::pos2d(12.0, 1.8), perception::ConeColor::Blue,   3, 6, 0.0),
-            make_confirmed_landmark(6, utils::pos2d(12.0,-1.8), perception::ConeColor::Yellow, 3, 6, 0.0)
+            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   1, 4, 0.0),
+            make_confirmed_landmark(2, utils::pos2d(4.0, -1.8), utils::ConeColor::Yellow, 1, 4, 0.0),
+            make_confirmed_landmark(3, utils::pos2d(8.0,  1.8), utils::ConeColor::Blue,   2, 5, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(8.0, -1.8), utils::ConeColor::Yellow, 2, 5, 0.0),
+            make_confirmed_landmark(5, utils::pos2d(12.0, 1.8), utils::ConeColor::Blue,   3, 6, 0.0),
+            make_confirmed_landmark(6, utils::pos2d(12.0,-1.8), utils::ConeColor::Yellow, 3, 6, 0.0)
         };
 
         // Vehicle observes a 2-gate window at local x = 4.0m and x = 8.0m.
         const std::vector<tracking::ConeTrack> periodic_tracks = {
-            make_test_track(301, 130, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue),
-            make_test_track(302, 130, utils::pos2d(4.0, -1.8), perception::ConeColor::Yellow),
-            make_test_track(303, 130, utils::pos2d(8.0,  1.8), perception::ConeColor::Blue),
-            make_test_track(304, 130, utils::pos2d(8.0, -1.8), perception::ConeColor::Yellow)
+            make_test_track(301, 130, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue),
+            make_test_track(302, 130, utils::pos2d(4.0, -1.8), utils::ConeColor::Yellow),
+            make_test_track(303, 130, utils::pos2d(8.0,  1.8), utils::ConeColor::Blue),
+            make_test_track(304, 130, utils::pos2d(8.0, -1.8), utils::ConeColor::Yellow)
         };
 
         const geometry::Pose2d midpoint_drifted_pose{
@@ -310,18 +309,18 @@ void test_rejection_of_repeated_patterns_and_degenerate_arrangements() {
     {
         closer.reset();
         const std::vector<mapping::GlobalLandmark> start_landmarks = {
-            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 4, 0.0),
-            make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), perception::ConeColor::Yellow, 1, 4, 0.0),
-            make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), perception::ConeColor::Blue,   2, 5, 0.0),
-            make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), perception::ConeColor::Yellow, 2, 5, 0.0)
+            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   1, 4, 0.0),
+            make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), utils::ConeColor::Yellow, 1, 4, 0.0),
+            make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), utils::ConeColor::Blue,   2, 5, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), utils::ConeColor::Yellow, 2, 5, 0.0)
         };
 
         // Colors swapped and geometry skewed -> must NOT trigger closure despite being at exact (0, 0, 0).
         const std::vector<tracking::ConeTrack> mismatched_tracks = {
-            make_test_track(401, 140, utils::pos2d(4.0,  1.8), perception::ConeColor::Yellow),
-            make_test_track(402, 140, utils::pos2d(4.2, -1.8), perception::ConeColor::Blue),
-            make_test_track(403, 140, utils::pos2d(9.5,  3.1), perception::ConeColor::Yellow),
-            make_test_track(404, 140, utils::pos2d(9.8, -3.0), perception::ConeColor::Blue)
+            make_test_track(401, 140, utils::pos2d(4.0,  1.8), utils::ConeColor::Yellow),
+            make_test_track(402, 140, utils::pos2d(4.2, -1.8), utils::ConeColor::Blue),
+            make_test_track(403, 140, utils::pos2d(9.5,  3.1), utils::ConeColor::Yellow),
+            make_test_track(404, 140, utils::pos2d(9.8, -3.0), utils::ConeColor::Blue)
         };
 
         const loop_closure::LoopClosureResult res = closer.evaluate(
@@ -350,13 +349,13 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
     estimator::SlamBackend backend(backend_cfg);
 
     // Ground-truth start-zone landmarks (non-periodic spacing on left/right track boundaries).
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gt_start_cones = {
-        {utils::pos2d(4.0,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(4.2, -1.8), perception::ConeColor::Yellow},
-        {utils::pos2d(7.4,  1.9), perception::ConeColor::Blue},
-        {utils::pos2d(7.7, -1.7), perception::ConeColor::Yellow},
-        {utils::pos2d(11.6, 2.1), perception::ConeColor::Blue},
-        {utils::pos2d(12.0,-1.5), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gt_start_cones = {
+        {utils::pos2d(4.0,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(4.2, -1.8), utils::ConeColor::Yellow},
+        {utils::pos2d(7.4,  1.9), utils::ConeColor::Blue},
+        {utils::pos2d(7.7, -1.7), utils::ConeColor::Yellow},
+        {utils::pos2d(11.6, 2.1), utils::ConeColor::Blue},
+        {utils::pos2d(12.0,-1.5), utils::ConeColor::Yellow}
     };
 
     std::vector<odometry::TrajectoryNode> raw_traj;
@@ -584,10 +583,10 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
 // correspondences with start-zone landmarks (never proximity alone).
 void test_verified_lap_completion_requires_excursion_and_correspondence() {
     const std::vector<mapping::GlobalLandmark> start_landmarks = {
-        make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 4, 0.0),
-        make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), perception::ConeColor::Yellow, 1, 4, 0.0),
-        make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), perception::ConeColor::Blue,   2, 5, 0.0),
-        make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), perception::ConeColor::Yellow, 2, 5, 0.0)
+        make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   1, 4, 0.0),
+        make_confirmed_landmark(2, utils::pos2d(4.2, -1.8), utils::ConeColor::Yellow, 1, 4, 0.0),
+        make_confirmed_landmark(3, utils::pos2d(7.5,  2.0), utils::ConeColor::Blue,   2, 5, 0.0),
+        make_confirmed_landmark(4, utils::pos2d(7.8, -1.6), utils::ConeColor::Yellow, 2, 5, 0.0)
     };
 
     const std::vector<mapping::FrameLandmarkAssociation> verified_assocs = {
@@ -675,13 +674,13 @@ void test_verified_lap_completion_requires_excursion_and_correspondence() {
 // sliding window so drifted pre-reloc poses cannot pull the relocalized pose off-track, and must
 // preserve the Lap-1 closure correction snapshot.
 void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gt_start_cones = {
-        {utils::pos2d(3.5,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(3.8, -1.9), perception::ConeColor::Yellow},
-        {utils::pos2d(6.8,  2.1), perception::ConeColor::Blue},
-        {utils::pos2d(7.3, -1.6), perception::ConeColor::Yellow},
-        {utils::pos2d(10.3, 2.5), perception::ConeColor::Blue},
-        {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gt_start_cones = {
+        {utils::pos2d(3.5,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(3.8, -1.9), utils::ConeColor::Yellow},
+        {utils::pos2d(6.8,  2.1), utils::ConeColor::Blue},
+        {utils::pos2d(7.3, -1.6), utils::ConeColor::Yellow},
+        {utils::pos2d(10.3, 2.5), utils::ConeColor::Blue},
+        {utils::pos2d(10.9,-1.1), utils::ConeColor::Yellow}
     };
 
     const camera::CameraCalibration cal = make_test_calibration();
@@ -898,13 +897,13 @@ void test_post_lap_map_anchoring_and_sliding_window_relocalization() {
 // pre-closure drift exceeds max_continuity_association_distance (3.2m), and refuses to spawn
 // duplicate landmarks after lap completion when localization is not actively verified.
 void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection() {
-    const std::vector<std::pair<utils::Position2d, perception::ConeColor>> gt_cones = {
-        {utils::pos2d(3.5,  1.8), perception::ConeColor::Blue},
-        {utils::pos2d(3.8, -1.9), perception::ConeColor::Yellow},
-        {utils::pos2d(6.8,  2.1), perception::ConeColor::Blue},
-        {utils::pos2d(7.3, -1.6), perception::ConeColor::Yellow},
-        {utils::pos2d(10.3, 2.5), perception::ConeColor::Blue},
-        {utils::pos2d(10.9,-1.1), perception::ConeColor::Yellow}
+    const std::vector<std::pair<utils::Position2d, utils::ConeColor>> gt_cones = {
+        {utils::pos2d(3.5,  1.8), utils::ConeColor::Blue},
+        {utils::pos2d(3.8, -1.9), utils::ConeColor::Yellow},
+        {utils::pos2d(6.8,  2.1), utils::ConeColor::Blue},
+        {utils::pos2d(7.3, -1.6), utils::ConeColor::Yellow},
+        {utils::pos2d(10.3, 2.5), utils::ConeColor::Blue},
+        {utils::pos2d(10.9,-1.1), utils::ConeColor::Yellow}
     };
 
     const camera::CameraCalibration cal = make_test_calibration();
@@ -1026,9 +1025,9 @@ void test_verified_closure_handoff_under_large_drift_and_post_lap_map_protection
             .yaw = utils::degAngle(140.0)
         };
         std::vector<tracking::ConeTrack> bogus_tracks = {
-            make_test_track(300, f, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   0.02),
-            make_test_track(301, f, utils::pos2d(4.5, -1.8), perception::ConeColor::Yellow, 0.02),
-            make_test_track(302, f, utils::pos2d(8.0,  2.0), perception::ConeColor::Blue,   0.02)
+            make_test_track(300, f, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   0.02),
+            make_test_track(301, f, utils::pos2d(4.5, -1.8), utils::ConeColor::Yellow, 0.02),
+            make_test_track(302, f, utils::pos2d(8.0,  2.0), utils::ConeColor::Blue,   0.02)
         };
         const loop_closure::MapLoopClosureStepResult lost_res =
             loop_closure::step_map_with_loop_closure(
@@ -1065,7 +1064,7 @@ void test_global_map_relocalization_recovers_from_arbitrary_pose_loss() {
         map_landmarks.push_back(make_confirmed_landmark(
             next_id++,
             utils::pos2d(center + half_w * normal),
-            perception::ConeColor::Blue,
+            utils::ConeColor::Blue,
             created_f,
             created_f + 3,
             yaw_rad
@@ -1073,7 +1072,7 @@ void test_global_map_relocalization_recovers_from_arbitrary_pose_loss() {
         map_landmarks.push_back(make_confirmed_landmark(
             next_id++,
             utils::pos2d(center - half_w * normal),
-            perception::ConeColor::Yellow,
+            utils::ConeColor::Yellow,
             created_f,
             created_f + 3,
             yaw_rad
@@ -1196,24 +1195,24 @@ void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() 
     // RejectedAmbiguousPattern rather than snapping +3.5m ahead onto the shifted alias.
     {
         const std::vector<mapping::GlobalLandmark> boundary_landmarks = {
-            make_confirmed_landmark(1, utils::pos2d(4.2, -1.85), perception::ConeColor::Blue,   1, 4, 0.0),
-            make_confirmed_landmark(2, utils::pos2d(7.7, -1.45), perception::ConeColor::Blue,   2, 5, 0.0),
-            make_confirmed_landmark(3, utils::pos2d(11.2, -0.60), perception::ConeColor::Blue,  3, 6, 0.0),
-            make_confirmed_landmark(4, utils::pos2d(5.0,  1.85), perception::ConeColor::Yellow, 1, 4, 0.0),
-            make_confirmed_landmark(5, utils::pos2d(6.8,  2.10), perception::ConeColor::Yellow, 2, 5, 0.0),
-            make_confirmed_landmark(6, utils::pos2d(11.4, 2.45), perception::ConeColor::Yellow, 3, 6, 0.0)
+            make_confirmed_landmark(1, utils::pos2d(4.2, -1.85), utils::ConeColor::Blue,   1, 4, 0.0),
+            make_confirmed_landmark(2, utils::pos2d(7.7, -1.45), utils::ConeColor::Blue,   2, 5, 0.0),
+            make_confirmed_landmark(3, utils::pos2d(11.2, -0.60), utils::ConeColor::Blue,  3, 6, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(5.0,  1.85), utils::ConeColor::Yellow, 1, 4, 0.0),
+            make_confirmed_landmark(5, utils::pos2d(6.8,  2.10), utils::ConeColor::Yellow, 2, 5, 0.0),
+            make_confirmed_landmark(6, utils::pos2d(11.4, 2.45), utils::ConeColor::Yellow, 3, 6, 0.0)
         };
 
         // True pose is (-3.5, 0.0, 0.0), 3.5m before the start boundary; drifted odometry sits near (-1.5, 0.0, 0.0).
         const std::vector<tracking::ConeTrack> pre_boundary_tracks = {
-            make_test_track(401, 130, utils::pos2d(7.7, -1.85), perception::ConeColor::Blue,   0.015),
-            make_test_track(402, 130, utils::pos2d(11.2,-1.45), perception::ConeColor::Blue,   0.015),
-            make_test_track(403, 130, utils::pos2d(14.7,-0.60), perception::ConeColor::Blue,   0.015),
-            make_test_track(404, 130, utils::pos2d(4.2, -1.47), perception::ConeColor::Blue,   0.015),
-            make_test_track(405, 130, utils::pos2d(5.0,  1.47), perception::ConeColor::Yellow, 0.015),
-            make_test_track(406, 130, utils::pos2d(6.8,  1.72), perception::ConeColor::Yellow, 0.015),
-            make_test_track(407, 130, utils::pos2d(11.4, 2.07), perception::ConeColor::Yellow, 0.015),
-            make_test_track(408, 130, utils::pos2d(3.0,  1.20), perception::ConeColor::Yellow, 0.015)
+            make_test_track(401, 130, utils::pos2d(7.7, -1.85), utils::ConeColor::Blue,   0.015),
+            make_test_track(402, 130, utils::pos2d(11.2,-1.45), utils::ConeColor::Blue,   0.015),
+            make_test_track(403, 130, utils::pos2d(14.7,-0.60), utils::ConeColor::Blue,   0.015),
+            make_test_track(404, 130, utils::pos2d(4.2, -1.47), utils::ConeColor::Blue,   0.015),
+            make_test_track(405, 130, utils::pos2d(5.0,  1.47), utils::ConeColor::Yellow, 0.015),
+            make_test_track(406, 130, utils::pos2d(6.8,  1.72), utils::ConeColor::Yellow, 0.015),
+            make_test_track(407, 130, utils::pos2d(11.4, 2.07), utils::ConeColor::Yellow, 0.015),
+            make_test_track(408, 130, utils::pos2d(3.0,  1.20), utils::ConeColor::Yellow, 0.015)
         };
         const geometry::Pose2d drifted_pre_boundary{
             .translation = utils::pos2d(-1.5, 0.0),
@@ -1267,16 +1266,16 @@ void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() 
     {
         loop_closure::LoopCloser closer;
         mapping::GlobalLandmark gate_left =
-            make_confirmed_landmark(1, utils::pos2d(9.0,  1.8), perception::ConeColor::Blue,   1, 135, 0.0);
+            make_confirmed_landmark(1, utils::pos2d(9.0,  1.8), utils::ConeColor::Blue,   1, 135, 0.0);
         mapping::GlobalLandmark gate_right =
-            make_confirmed_landmark(2, utils::pos2d(9.0, -1.8), perception::ConeColor::Yellow, 1, 135, 0.0);
+            make_confirmed_landmark(2, utils::pos2d(9.0, -1.8), utils::ConeColor::Yellow, 1, 135, 0.0);
         gate_left.latest_track_id = utils::TrackId{601};
         gate_right.latest_track_id = utils::TrackId{602};
         std::vector<mapping::GlobalLandmark> gate_map = {
             gate_left,
             gate_right,
-            make_confirmed_landmark(3, utils::pos2d(15.0,  1.8), perception::ConeColor::Blue,   2, 6, 0.0),
-            make_confirmed_landmark(4, utils::pos2d(15.0, -1.8), perception::ConeColor::Yellow, 2, 6, 0.0)
+            make_confirmed_landmark(3, utils::pos2d(15.0,  1.8), utils::ConeColor::Blue,   2, 6, 0.0),
+            make_confirmed_landmark(4, utils::pos2d(15.0, -1.8), utils::ConeColor::Yellow, 2, 6, 0.0)
         };
 
         loop_closure::LoopClosureResult seed_res{};
@@ -1300,8 +1299,8 @@ void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() 
         closer.update_post_association(135, geometry::Pose2d::identity(), gate_map, seed_assocs, seed_res);
 
         const std::vector<tracking::ConeTrack> depth_noisy_gate = {
-            make_test_track(601, 136, utils::pos2d(9.28,  1.8), perception::ConeColor::Blue,   0.12),
-            make_test_track(602, 136, utils::pos2d(8.72, -1.8), perception::ConeColor::Yellow, 0.12)
+            make_test_track(601, 136, utils::pos2d(9.28,  1.8), utils::ConeColor::Blue,   0.12),
+            make_test_track(602, 136, utils::pos2d(8.72, -1.8), utils::ConeColor::Yellow, 0.12)
         };
         const loop_closure::LoopClosureResult p2_gate_res = closer.evaluate(
             depth_noisy_gate,
@@ -1322,11 +1321,11 @@ void test_boundary_partial_overlap_ambiguity_and_degraded_phase2_yaw_recovery() 
         loop_closure::LoopCloser closer;
         const double pass1_corner_yaw = utils::siValue(utils::degAngle(12.0));
         std::vector<mapping::GlobalLandmark> corner_map = {
-            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), perception::ConeColor::Blue,   1, 135, pass1_corner_yaw),
-            make_confirmed_landmark(2, utils::pos2d(4.2, -1.7), perception::ConeColor::Yellow, 1, 5,   pass1_corner_yaw),
-            make_confirmed_landmark(3, utils::pos2d(7.1,  2.3), perception::ConeColor::Blue,   2, 6,   pass1_corner_yaw),
-            make_confirmed_landmark(4, utils::pos2d(7.5, -1.2), perception::ConeColor::Yellow, 2, 6,   pass1_corner_yaw),
-            make_confirmed_landmark(5, utils::pos2d(10.8, 3.1), perception::ConeColor::Blue,   3, 7,   pass1_corner_yaw)
+            make_confirmed_landmark(1, utils::pos2d(4.0,  1.8), utils::ConeColor::Blue,   1, 135, pass1_corner_yaw),
+            make_confirmed_landmark(2, utils::pos2d(4.2, -1.7), utils::ConeColor::Yellow, 1, 5,   pass1_corner_yaw),
+            make_confirmed_landmark(3, utils::pos2d(7.1,  2.3), utils::ConeColor::Blue,   2, 6,   pass1_corner_yaw),
+            make_confirmed_landmark(4, utils::pos2d(7.5, -1.2), utils::ConeColor::Yellow, 2, 6,   pass1_corner_yaw),
+            make_confirmed_landmark(5, utils::pos2d(10.8, 3.1), utils::ConeColor::Blue,   3, 7,   pass1_corner_yaw)
         };
         corner_map[0].latest_track_id = utils::TrackId{701};
 
@@ -1470,7 +1469,7 @@ void test_real_video_full_lap_loop_closure() {
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
+        const auto obs = local_mapper.project(dets);
         const auto tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 

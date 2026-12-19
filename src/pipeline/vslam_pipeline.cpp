@@ -3,7 +3,6 @@
 #include <chrono>
 #include <utility>
 
-#include "perception/detection_projector.hpp"
 #include "pipeline/planning_adapter.hpp"
 
 namespace pipeline {
@@ -109,7 +108,7 @@ PipelineStepResult VslamPipeline::step(
     const cv::Mat& frame_bgr,
     utils::FrameIndex frame_index,
     utils::Duration dt,
-    perception::IConeDetector& detector,
+    perception::YoloConeDetector& detector,
     bool reconstruct_track
 ) {
     PipelineStepResult result;
@@ -117,8 +116,7 @@ PipelineStepResult VslamPipeline::step(
 
     result.masked_frame = this->roi_mask_.apply(frame_bgr);
     result.detections = detector.detect(result.masked_frame);
-    result.local_observations =
-        perception::project_detections_to_ground(this->ground_projector_, result.detections);
+    result.local_observations = this->ground_projector_.project(result.detections);
     result.tracking =
         this->cone_tracker_.update(result.local_observations, frame_index, dt);
 

@@ -19,9 +19,8 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
-#include "perception/detection_projector.hpp"
 #include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
+#include "utils/cone_types.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
 #include "pipeline/planning_adapter.hpp"
@@ -69,25 +68,25 @@ mapping::GlobalLandmark make_landmark(
     uint64_t id,
     double x_m,
     double y_m,
-    perception::ConeColor color,
-    perception::ColorEvidence evidence = {0.0, 0.0, 0.0, 0.0}
+    utils::ConeColor color,
+    utils::ColorEvidence evidence = {0.0, 0.0, 0.0, 0.0}
 ) {
     if (evidence[0] == 0.0 && evidence[1] == 0.0 &&
         evidence[2] == 0.0 && evidence[3] == 0.0) {
         switch (color) {
-            case perception::ConeColor::Blue:
+            case utils::ConeColor::Blue:
                 evidence = {3.0, 0.0, 0.0, 0.0};
                 break;
-            case perception::ConeColor::Yellow:
+            case utils::ConeColor::Yellow:
                 evidence = {0.0, 3.0, 0.0, 0.0};
                 break;
-            case perception::ConeColor::Orange:
+            case utils::ConeColor::Orange:
                 evidence = {0.0, 0.0, 3.0, 0.0};
                 break;
-            case perception::ConeColor::BigOrange:
+            case utils::ConeColor::BigOrange:
                 evidence = {0.0, 0.0, 0.0, 3.0};
                 break;
-            case perception::ConeColor::Unknown:
+            case utils::ConeColor::Unknown:
                 break;
         }
     }
@@ -113,16 +112,16 @@ void test_boundary_cone_separation_from_positions_and_color_probabilities() {
     // - Pair 0 (x = 3.0m): BigOrange start gate cones on both left and right
     // - Pair 2 (x = 9.0m): Left cone misclassified as Yellow, Right cone Unknown
     std::vector<mapping::GlobalLandmark> landmarks = {
-        make_landmark(1,  3.0,  1.75, perception::ConeColor::BigOrange),
-        make_landmark(2,  3.0, -1.75, perception::ConeColor::BigOrange),
-        make_landmark(3,  6.0,  1.75, perception::ConeColor::Blue),
-        make_landmark(4,  6.0, -1.75, perception::ConeColor::Yellow),
-        make_landmark(5,  9.0,  1.75, perception::ConeColor::Yellow, {0.1, 1.5, 0.0, 0.0}),
-        make_landmark(6,  9.0, -1.75, perception::ConeColor::Unknown),
-        make_landmark(7, 12.0,  1.75, perception::ConeColor::Blue),
-        make_landmark(8, 12.0, -1.75, perception::ConeColor::Yellow),
-        make_landmark(9, 15.0,  1.75, perception::ConeColor::Blue),
-        make_landmark(10,15.0, -1.75, perception::ConeColor::Yellow)
+        make_landmark(1,  3.0,  1.75, utils::ConeColor::BigOrange),
+        make_landmark(2,  3.0, -1.75, utils::ConeColor::BigOrange),
+        make_landmark(3,  6.0,  1.75, utils::ConeColor::Blue),
+        make_landmark(4,  6.0, -1.75, utils::ConeColor::Yellow),
+        make_landmark(5,  9.0,  1.75, utils::ConeColor::Yellow, {0.1, 1.5, 0.0, 0.0}),
+        make_landmark(6,  9.0, -1.75, utils::ConeColor::Unknown),
+        make_landmark(7, 12.0,  1.75, utils::ConeColor::Blue),
+        make_landmark(8, 12.0, -1.75, utils::ConeColor::Yellow),
+        make_landmark(9, 15.0,  1.75, utils::ConeColor::Blue),
+        make_landmark(10,15.0, -1.75, utils::ConeColor::Yellow)
     };
 
     const std::vector<planning::BoundaryCone> separated =
@@ -283,14 +282,14 @@ void test_partial_track_missing_cones_and_misclassified_colors() {
         const Eigen::Vector2d p_left = center + half_width_m * left_normal;
         const Eigen::Vector2d p_right = center - half_width_m * left_normal;
 
-        const perception::ConeColor left_col =
-            (k == 3) ? perception::ConeColor::Yellow : perception::ConeColor::Blue;
+        const utils::ConeColor left_col =
+            (k == 3) ? utils::ConeColor::Yellow : utils::ConeColor::Blue;
         landmarks.push_back(make_landmark(next_id++, p_left.x(), p_left.y(), left_col));
 
         // Drop right boundary cones at stations 4 and 5 to simulate missing detections.
         if (k != 4 && k != 5) {
-            const perception::ConeColor right_col =
-                (k == 7) ? perception::ConeColor::Blue : perception::ConeColor::Yellow;
+            const utils::ConeColor right_col =
+                (k == 7) ? utils::ConeColor::Blue : utils::ConeColor::Yellow;
             landmarks.push_back(make_landmark(next_id++, p_right.x(), p_right.y(), right_col));
         }
     }
@@ -352,12 +351,12 @@ void test_closed_loop_track_reconstruction_and_periodic_spline() {
         const Eigen::Vector2d p_left = center + half_width_m * left_normal;
         const Eigen::Vector2d p_right = center - half_width_m * left_normal;
 
-        const perception::ConeColor left_col = (k == 0)
-            ? perception::ConeColor::BigOrange
-            : perception::ConeColor::Blue;
-        const perception::ConeColor right_col = (k == 0)
-            ? perception::ConeColor::BigOrange
-            : perception::ConeColor::Yellow;
+        const utils::ConeColor left_col = (k == 0)
+            ? utils::ConeColor::BigOrange
+            : utils::ConeColor::Blue;
+        const utils::ConeColor right_col = (k == 0)
+            ? utils::ConeColor::BigOrange
+            : utils::ConeColor::Yellow;
 
         landmarks.push_back(make_landmark(next_id++, p_left.x(), p_left.y(), left_col));
         landmarks.push_back(make_landmark(next_id++, p_right.x(), p_right.y(), right_col));
@@ -439,7 +438,7 @@ void test_real_video_full_lap_track_reconstruction() {
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
-        const auto obs = perception::project_detections_to_ground(local_mapper, dets);
+        const auto obs = local_mapper.project(dets);
         const auto tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -611,7 +610,7 @@ void test_chalmers_video_hairpin_progression() {
     for (int f = 1; f <= 1050 && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto cones = detector.detect(masked);
-        const auto local_obs = perception::project_detections_to_ground(local_mapper, cones);
+        const auto local_obs = local_mapper.project(cones);
         const auto tr =
             tracker.update(local_obs, utils::FrameIndex{static_cast<uint64_t>(f)}, dt);
 
@@ -654,13 +653,13 @@ void test_chalmers_video_hairpin_progression() {
             } else if (f == 500 || f == 550) {
                 for (const auto& bc : recon.left_boundary) {
                     if (!bc.color_reclassified &&
-                        bc.raw_color == perception::ConeColor::Yellow) {
+                        bc.raw_color == utils::ConeColor::Yellow) {
                         ++wrong_color_left_count;
                     }
                 }
                 for (const auto& bc : recon.right_boundary) {
                     if (!bc.color_reclassified &&
-                        bc.raw_color == perception::ConeColor::Blue) {
+                        bc.raw_color == utils::ConeColor::Blue) {
                         ++wrong_color_right_count;
                     }
                 }
@@ -708,7 +707,7 @@ tracking::ConeTrack make_local_track(
     uint64_t id,
     double x_v,
     double y_v,
-    perception::ConeColor color,
+    utils::ConeColor color,
     uint32_t total_hits = 3,
     uint32_t missed_frames = 0
 ) {
@@ -719,9 +718,9 @@ tracking::ConeTrack make_local_track(
         : tracking::TrackState::Tentative;
     track.position = utils::pos2d(x_v, y_v);
     track.color = color;
-    if (color == perception::ConeColor::Blue) {
+    if (color == utils::ConeColor::Blue) {
         track.color_evidence = {2.5, 0.0, 0.0, 0.0};
-    } else if (color == perception::ConeColor::Yellow) {
+    } else if (color == utils::ConeColor::Yellow) {
         track.color_evidence = {0.0, 2.5, 0.0, 0.0};
     }
     track.latest_observation.position = track.position;
@@ -739,14 +738,14 @@ void test_local_cone_bootstrap_and_forward_extension() {
 
     // Case A: Cold start — empty global landmarks and empty trajectory, only local tracks available.
     const std::vector<tracking::ConeTrack> cold_tracks = {
-        make_local_track(1,  3.5,  1.8, perception::ConeColor::Blue,   1, 0),
-        make_local_track(2,  3.5, -1.8, perception::ConeColor::Yellow, 1, 0),
-        make_local_track(3,  7.5,  1.8, perception::ConeColor::Blue,   1, 0),
-        make_local_track(4,  7.5, -1.8, perception::ConeColor::Yellow, 1, 0),
-        make_local_track(5, 11.5,  1.8, perception::ConeColor::Blue,   1, 0),
-        make_local_track(6, 11.5, -1.8, perception::ConeColor::Yellow, 1, 0),
+        make_local_track(1,  3.5,  1.8, utils::ConeColor::Blue,   1, 0),
+        make_local_track(2,  3.5, -1.8, utils::ConeColor::Yellow, 1, 0),
+        make_local_track(3,  7.5,  1.8, utils::ConeColor::Blue,   1, 0),
+        make_local_track(4,  7.5, -1.8, utils::ConeColor::Yellow, 1, 0),
+        make_local_track(5, 11.5,  1.8, utils::ConeColor::Blue,   1, 0),
+        make_local_track(6, 11.5, -1.8, utils::ConeColor::Yellow, 1, 0),
         // Coasting track must be ignored.
-        make_local_track(7, 15.5,  1.8, perception::ConeColor::Blue,   3, 1)
+        make_local_track(7, 15.5,  1.8, utils::ConeColor::Blue,   3, 1)
     };
 
     const planning::TrackReconstructionResult cold_res = reconstruct_from_upstream(
@@ -769,8 +768,8 @@ void test_local_cone_bootstrap_and_forward_extension() {
     std::vector<odometry::TrajectoryNode> traj;
     for (uint64_t i = 0; i < 4; ++i) {
         const double x_m = 3.0 + 3.0 * static_cast<double>(i);
-        global_lms.push_back(make_landmark(2 * i + 1, x_m,  1.8, perception::ConeColor::Blue));
-        global_lms.push_back(make_landmark(2 * i + 2, x_m, -1.8, perception::ConeColor::Yellow));
+        global_lms.push_back(make_landmark(2 * i + 1, x_m,  1.8, utils::ConeColor::Blue));
+        global_lms.push_back(make_landmark(2 * i + 2, x_m, -1.8, utils::ConeColor::Yellow));
     }
     for (uint64_t f = 1; f <= 5; ++f) {
         odometry::TrajectoryNode node;
@@ -791,18 +790,18 @@ void test_local_cone_bootstrap_and_forward_extension() {
     // Ego vehicle is at x = 8m, yaw = 0. Include overlapping tracks at x_v = 1m, 4m (world 9m, 12m -> deduped)
     // plus new lookahead tracks at x_v = 8m, 12m, 16m (world 16m, 20m, 24m).
     const std::vector<tracking::ConeTrack> lookahead_tracks = {
-        make_local_track(10,  1.1,  1.85, perception::ConeColor::Blue,   3, 0),
-        make_local_track(11,  1.1, -1.85, perception::ConeColor::Yellow, 3, 0),
-        make_local_track(12,  4.0,  1.80, perception::ConeColor::Blue,   3, 0),
-        make_local_track(13,  4.0, -1.80, perception::ConeColor::Yellow, 3, 0),
-        make_local_track(14,  8.0,  1.80, perception::ConeColor::Blue,   3, 0),
-        make_local_track(15,  8.0, -1.80, perception::ConeColor::Yellow, 3, 0),
-        make_local_track(16, 12.0,  1.80, perception::ConeColor::Blue,   2, 0),
-        make_local_track(17, 12.0, -1.80, perception::ConeColor::Yellow, 2, 0),
-        make_local_track(18, 16.0,  1.80, perception::ConeColor::Blue,   2, 0),
-        make_local_track(19, 16.0, -1.80, perception::ConeColor::Yellow, 2, 0),
+        make_local_track(10,  1.1,  1.85, utils::ConeColor::Blue,   3, 0),
+        make_local_track(11,  1.1, -1.85, utils::ConeColor::Yellow, 3, 0),
+        make_local_track(12,  4.0,  1.80, utils::ConeColor::Blue,   3, 0),
+        make_local_track(13,  4.0, -1.80, utils::ConeColor::Yellow, 3, 0),
+        make_local_track(14,  8.0,  1.80, utils::ConeColor::Blue,   3, 0),
+        make_local_track(15,  8.0, -1.80, utils::ConeColor::Yellow, 3, 0),
+        make_local_track(16, 12.0,  1.80, utils::ConeColor::Blue,   2, 0),
+        make_local_track(17, 12.0, -1.80, utils::ConeColor::Yellow, 2, 0),
+        make_local_track(18, 16.0,  1.80, utils::ConeColor::Blue,   2, 0),
+        make_local_track(19, 16.0, -1.80, utils::ConeColor::Yellow, 2, 0),
         // Single-hit track should be ignored when >= 4 global landmarks already exist.
-        make_local_track(20, 20.0,  1.80, perception::ConeColor::Blue,   1, 0)
+        make_local_track(20, 20.0,  1.80, utils::ConeColor::Blue,   1, 0)
     };
 
     const planning::TrackReconstructionResult extended = reconstruct_from_upstream(
@@ -895,8 +894,8 @@ void test_boundary_spline_hairpin_chord_cut_reduction() {
         const Eigen::Vector2d p_c(x_c, y_c);
         const Eigen::Vector2d p_l = p_c + half_w * n_l;
         const Eigen::Vector2d p_r = p_c - half_w * n_l;
-        landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), perception::ConeColor::Blue));
-        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), perception::ConeColor::Yellow));
+        landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), utils::ConeColor::Blue));
+        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), utils::ConeColor::Yellow));
     };
 
     add_pair(-6.0, 0.0, 0.0);
@@ -1010,10 +1009,10 @@ void test_boundary_corridor_missing_cone_gap_bridging() {
         // Drop 3 consecutive Left cones (i = 4, 5, 6 -> 12m gap on Left rail).
         if (i < 4 || i > 6) {
             const Eigen::Vector2d p_l = p_c + half_w * n_l;
-            landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), perception::ConeColor::Blue));
+            landmarks.push_back(make_landmark(lm_id++, p_l.x(), p_l.y(), utils::ConeColor::Blue));
         }
         const Eigen::Vector2d p_r = p_c - half_w * n_l;
-        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), perception::ConeColor::Yellow));
+        landmarks.push_back(make_landmark(lm_id++, p_r.x(), p_r.y(), utils::ConeColor::Yellow));
 
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
@@ -1060,8 +1059,8 @@ void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
 
     for (int32_t i = 0; i < 10; ++i) {
         const double x = 3.0 * static_cast<double>(i);
-        landmarks.push_back(make_landmark(lm_id++, x, +half_w, perception::ConeColor::Blue));
-        landmarks.push_back(make_landmark(lm_id++, x, -half_w, perception::ConeColor::Yellow));
+        landmarks.push_back(make_landmark(lm_id++, x, +half_w, utils::ConeColor::Blue));
+        landmarks.push_back(make_landmark(lm_id++, x, -half_w, utils::ConeColor::Yellow));
 
         odometry::TrajectoryNode node;
         node.pose_id = utils::PoseId{static_cast<uint64_t>(i + 1)};
@@ -1076,9 +1075,9 @@ void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
     // Inject 1 interior spurious cone (inside the track at y = +0.30m) and
     // 1 exterior far-field outlier cone (outside the right rail at y = -3.35m).
     const utils::LandmarkId interior_outlier_id{lm_id++};
-    landmarks.push_back(make_landmark(interior_outlier_id.value, 13.5, +0.30, perception::ConeColor::Blue));
+    landmarks.push_back(make_landmark(interior_outlier_id.value, 13.5, +0.30, utils::ConeColor::Blue));
     const utils::LandmarkId exterior_outlier_id{lm_id++};
-    landmarks.push_back(make_landmark(exterior_outlier_id.value, 16.5, -3.35, perception::ConeColor::Yellow));
+    landmarks.push_back(make_landmark(exterior_outlier_id.value, 16.5, -3.35, utils::ConeColor::Yellow));
 
     planning::TrackReconstructor reconstructor;
     const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks, traj);
@@ -1124,7 +1123,7 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
         traj.push_back(node);
     }
 
-    auto make_lm = [](uint64_t id, double x, double y, perception::ConeColor col,
+    auto make_lm = [](uint64_t id, double x, double y, utils::ConeColor col,
                       double obs_x, double obs_y) {
         mapping::GlobalLandmark lm;
         lm.id = utils::LandmarkId{id};
@@ -1149,14 +1148,14 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
     };
 
     std::vector<mapping::GlobalLandmark> lms = {
-        make_lm(1, 1.0,  2.0, perception::ConeColor::Blue,   -3.0,  2.0),
-        make_lm(2, 4.0,  2.0, perception::ConeColor::Blue,    0.0,  2.0),
-        make_lm(3, 1.0, -2.0, perception::ConeColor::Yellow, -3.0, -2.0),
-        make_lm(4, 4.0, -2.0, perception::ConeColor::Yellow,  0.0, -2.0),
-        make_lm(5, 7.0, -3.0, perception::ConeColor::Yellow,  3.0, -3.0),
-        make_lm(6, 8.5, -4.5, perception::ConeColor::Yellow,  4.5, -4.5),
+        make_lm(1, 1.0,  2.0, utils::ConeColor::Blue,   -3.0,  2.0),
+        make_lm(2, 4.0,  2.0, utils::ConeColor::Blue,    0.0,  2.0),
+        make_lm(3, 1.0, -2.0, utils::ConeColor::Yellow, -3.0, -2.0),
+        make_lm(4, 4.0, -2.0, utils::ConeColor::Yellow,  0.0, -2.0),
+        make_lm(5, 7.0, -3.0, utils::ConeColor::Yellow,  3.0, -3.0),
+        make_lm(6, 8.5, -4.5, utils::ConeColor::Yellow,  4.5, -4.5),
         // Frontier Blue cone ahead on the outside of the right turn (y_v = -4.6 < 0):
-        make_lm(7, 11.0, -4.6, perception::ConeColor::Blue,   7.0, -4.6)
+        make_lm(7, 11.0, -4.6, utils::ConeColor::Blue,   7.0, -4.6)
     };
 
     const std::vector<planning::BoundaryCone> separated = planning::separate_boundary_cones(
@@ -1186,9 +1185,9 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
         const double nx = -std::cos(ang);
         const double ny = -std::sin(ang);
         hairpin_lms.push_back(make_lm(next_id++, cx + half_w * nx, cy + half_w * ny,
-            perception::ConeColor::Blue, 0.0, 1.9));
+            utils::ConeColor::Blue, 0.0, 1.9));
         hairpin_lms.push_back(make_lm(next_id++, cx - half_w * nx, cy - half_w * ny,
-            perception::ConeColor::Yellow, 0.0, -1.9));
+            utils::ConeColor::Yellow, 0.0, -1.9));
     }
     planning::TrackReconstructor recon;
     const auto hres = reconstruct_from_upstream(recon, hairpin_lms);
