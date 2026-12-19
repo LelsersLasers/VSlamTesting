@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <opencv2/core.hpp>
+
 #include "camera/camera_calibration.hpp"
 #include "ui/frame_snapshot.hpp"
 #include "ui/gl_helpers.hpp"
@@ -27,7 +29,8 @@ public:
     explicit Viewer(
         std::vector<std::string> detector_names,
         const camera::CameraCalibration& calibration,
-        const UiConfig& ui_config = {}
+        const UiConfig& ui_config = {},
+        const cv::Mat& roi_binary_mask = {}
     );
 
     ~Viewer() = default;
@@ -69,6 +72,7 @@ private:
     std::vector<std::string> detector_names;
     camera::CameraCalibration calibration;
     UiConfig ui_config{};
+    cv::Mat roi_binary_mask_{};
     std::atomic<bool> running{true};
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};

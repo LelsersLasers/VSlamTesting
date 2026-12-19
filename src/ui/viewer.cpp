@@ -14,6 +14,7 @@
 
 #include "ui/camera_overlay_panel.hpp"
 #include "ui/global_map_panel.hpp"
+#include "ui/ground_bev_projector.hpp"
 #include "ui/local_map_panel.hpp"
 #include "ui/track_3d_panel.hpp"
 
@@ -49,6 +50,7 @@ void draw_frame_panel(
 void draw_workspace(
     const FrameTexture& original_tex,
     const FrameTexture& detections_tex,
+    const FrameTexture& bev_tex,
     const VisionFrameData& vision_snapshot,
     const SlamFrameData& slam_snapshot,
     const std::vector<std::string>& detector_names,
@@ -57,6 +59,7 @@ void draw_workspace(
     std::atomic<bool>& paused,
     std::atomic<size_t>& detector_index,
     CameraOverlayOptions& camera_overlay_options,
+    LocalMapDisplayOptions& local_map_options,
     GlobalMapDisplayOptions& global_map_options,
     Track3dDisplayOptions& track_3d_options
 ) {
@@ -132,10 +135,13 @@ void draw_workspace(
         ImGui::SameLine();
         draw_local_map_panel(
             "LocalMapPanel",
-            "3. Local Cone Map (Top-Down 2D Tracks + Uncertainty)",
+            "3. Local BEV Map",
+            bev_tex,
             vision_snapshot,
+            slam_snapshot,
             calibration,
             ImVec2(0.0f, row_height),
+            local_map_options,
             ui_config
         );
 
@@ -164,10 +170,12 @@ void draw_workspace(
 void shutdown_ui(
     GLFWwindow* window,
     FrameTexture& original_tex,
-    FrameTexture& detections_tex
+    FrameTexture& detections_tex,
+    FrameTexture& bev_tex
 ) {
     destroy_frame_texture(original_tex);
     destroy_frame_texture(detections_tex);
+    destroy_frame_texture(bev_tex);
     shutdown_imgui_and_window(window);
 }
 
@@ -176,11 +184,13 @@ void shutdown_ui(
 Viewer::Viewer(
     std::vector<std::string> detector_names,
     const camera::CameraCalibration& calibration,
-    const UiConfig& ui_config
+    const UiConfig& ui_config,
+    const cv::Mat& roi_binary_mask
 )
     : detector_names(std::move(detector_names)),
       calibration(calibration),
-      ui_config(ui_config) {}
+      ui_config(ui_config),
+      roi_binary_mask_(roi_binary_mask.empty() ? cv::Mat{} : roi_binary_mask.clone()) {}
 
 void Viewer::publish_frame_snapshots(
     std::shared_ptr<const VisionFrameData> vision_snapshot,
@@ -261,6 +271,12 @@ bool Viewer::run() {
     init_imgui(window);
     FrameTexture original_tex = create_frame_texture();
     FrameTexture detections_tex = create_frame_texture();
+    FrameTexture bev_tex = create_frame_texture();
+    GroundBevProjector bev_projector(
+        this->calibration,
+        this->ui_config.local_map,
+        this->roi_binary_mask_
+    );
     std::shared_ptr<const VisionFrameData> active_vision_snapshot =
         std::make_shared<const VisionFrameData>();
     std::shared_ptr<const SlamFrameData> active_slam_snapshot =
@@ -268,6 +284,7 @@ bool Viewer::run() {
     uint64_t active_vision_seq = 0;
     uint64_t active_slam_seq = 0;
     CameraOverlayOptions camera_overlay_options{};
+    LocalMapDisplayOptions local_map_options{};
     GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
 
@@ -282,9 +299,20 @@ bool Viewer::run() {
             active_vision_seq,
             active_slam_seq
         );
+        if (local_map_options.show_camera_projection &&
+            bev_tex.sequence != active_vision_seq &&
+            !active_vision_snapshot->original_bgr.empty()) {
+            const cv::Mat& bev_bgra =
+                bev_projector.project_to_bgra(active_vision_snapshot->original_bgr);
+            if (!bev_bgra.empty()) {
+                upload_bgra_to_texture(bev_tex, bev_bgra);
+            }
+            bev_tex.sequence = active_vision_seq;
+        }
         draw_workspace(
             original_tex,
             detections_tex,
+            bev_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
             this->detector_names,
@@ -293,6 +321,7 @@ bool Viewer::run() {
             this->paused,
             this->detector_index,
             camera_overlay_options,
+            local_map_options,
             global_map_options,
             track_3d_options
         );
@@ -300,7 +329,7 @@ bool Viewer::run() {
     }
 
     this->running.store(false, std::memory_order_relaxed);
-    shutdown_ui(window, original_tex, detections_tex);
+    shutdown_ui(window, original_tex, detections_tex, bev_tex);
     return true;
 }
 

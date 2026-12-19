@@ -222,7 +222,12 @@ int main(int argc, char** argv) {
         detector_names.emplace_back(det->name());
     }
 
-    ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
+    ui::Viewer viewer(
+        std::move(detector_names),
+        camera_cal,
+        sys_cfg.ui,
+        vslam_pipeline.roi_mask().mask()
+    );
 
     // Run VslamPipeline on a dedicated background worker thread while GLFW/OpenGL/ImGui owns the main thread.
     std::jthread pipeline_thread([&](std::stop_token stop_token) {
