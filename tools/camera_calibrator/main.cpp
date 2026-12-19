@@ -15,6 +15,7 @@
 
 #include "perception/cone_detector.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "tool_paths.hpp"
 #include "utils/quantities.hpp"
 
 inline constexpr size_t MIN_CALIBRATION_INLIERS = 6;
@@ -60,32 +61,6 @@ struct RegressionPassResult {
     size_t num_inliers{0};
     std::vector<uint8_t> inlier_mask{};
 };
-
-// Locates the YOLO ONNX model whether invoked from repo root or tools/camera_calibrator.
-static std::string resolve_model_path() {
-    const std::vector<std::string> candidates = {
-        "models/yolov9t_fsoco.onnx",
-        "../../models/yolov9t_fsoco.onnx",
-        "../models/yolov9t_fsoco.onnx"
-    };
-    for (const std::string& path : candidates) {
-        if (std::filesystem::exists(path)) {
-            return path;
-        }
-    }
-    return "models/yolov9t_fsoco.onnx";
-}
-
-// Resolves the default test video path from either the repository root or a subdirectory.
-static std::string resolve_video_path(int32_t argc, char** argv) {
-    if (argc > 1) {
-        return argv[1];
-    }
-    if (std::filesystem::exists("input/bcn_trackdrive/video.mp4")) {
-        return "input/bcn_trackdrive/video.mp4";
-    }
-    return "../../input/bcn_trackdrive/video.mp4";
-}
 
 // Solves one pass of $h_i = k v_i + c$ over active inliers and returns updated inlier classification.
 [[nodiscard]] static std::optional<RegressionPassResult> run_regression_pass(
@@ -269,7 +244,7 @@ static HfovDerivedMetrics derive_metrics_for_hfov(
 
 // Standalone tool that computes camera parameters programmatically from a track video.
 int main(int argc, char** argv) {
-    const std::string video_path = resolve_video_path(argc, argv);
+    const std::string video_path = tools::resolve_video_path(argc, argv);
     int32_t max_sampled_frames = 120;
     bool has_user_hfov = false;
     utils::Angle user_hfov = utils::degAngle(0.0);
@@ -315,7 +290,7 @@ int main(int argc, char** argv) {
 
     perception::YoloConeDetector detector(
         perception::YoloConeDetectorConfig{
-            .model_path = resolve_model_path()
+            .model_path = tools::resolve_repo_relative_path("models/yolov9t_fsoco.onnx")
         }
     );
 

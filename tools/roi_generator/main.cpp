@@ -18,6 +18,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
+#include "tool_paths.hpp"
 #include "ui/gl_helpers.hpp"
 
 // Interactive polygon editor state for authoring ego-vehicle ROI masks.
@@ -29,15 +30,12 @@ struct EditorState {
     bool dirty_render{true};
 };
 
-// Prints the current ego-vehicle polygon vertices in YAML format to stdout.
+// Prints the current ego-vehicle polygon vertices in paste-ready camera_config.yaml `roi:` format.
 static void print_points_to_terminal(const std::vector<cv::Point>& points) {
-    std::println("ego_polygon:");
+    std::println("roi:");
+    std::println("  ego_polygon:");
     for (const cv::Point& pt : points) {
-        std::println(
-            "  - [{}, {}]",
-            pt.x,
-            pt.y
-        );
+        std::println("    - [{}, {}]", pt.x, pt.y);
     }
     std::println("");
 }
@@ -284,17 +282,6 @@ static bool draw_workspace(
     return frame_changed;
 }
 
-// Resolves the default test video path from either the repository root or a subdirectory.
-static std::string resolve_video_path(int32_t argc, char** argv) {
-    if (argc > 1) {
-        return argv[1];
-    }
-    if (std::filesystem::exists("input/bcn_trackdrive/video.mp4")) {
-        return "input/bcn_trackdrive/video.mp4";
-    }
-    return "../../input/bcn_trackdrive/video.mp4";
-}
-
 // Seeks the video capture to frame_index and decodes a single BGR frame.
 [[nodiscard]] static std::optional<cv::Mat> load_frame_at_index(
     cv::VideoCapture& cap,
@@ -309,7 +296,7 @@ static std::string resolve_video_path(int32_t argc, char** argv) {
 }
 
 int32_t main(int32_t argc, char** argv) {
-    const std::string video_path = resolve_video_path(argc, argv);
+    const std::string video_path = tools::resolve_video_path(argc, argv);
 
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {

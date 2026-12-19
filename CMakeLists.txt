@@ -283,7 +283,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 add_executable(roi_generator
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/roi_generator/main.cpp"
 )
-target_include_directories(roi_generator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(roi_generator PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+)
 target_compile_options(roi_generator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(roi_generator PRIVATE
     vslam_gl
@@ -295,7 +298,10 @@ target_link_libraries(roi_generator PRIVATE
 add_executable(camera_calibrator
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/camera_calibrator/main.cpp"
 )
-target_include_directories(camera_calibrator PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(camera_calibrator PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+)
 target_compile_options(camera_calibrator PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(camera_calibrator PRIVATE
     vslam_perception
@@ -304,7 +310,7 @@ target_link_libraries(camera_calibrator PRIVATE
 
 enable_testing()
 
-function(vslam_add_test TARGET_NAME SOURCE_FILE)
+function(vslam_add_test TARGET_NAME LABEL SOURCE_FILE)
     add_executable(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_FILE}")
     target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_options(${TARGET_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
@@ -314,38 +320,45 @@ function(vslam_add_test TARGET_NAME SOURCE_FILE)
         COMMAND ${TARGET_NAME}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
+    set_tests_properties(${TARGET_NAME} PROPERTIES LABELS "${LABEL}")
 endfunction()
 
-vslam_add_test(geometry_frames_test tests/geometry_frames_test.cpp
+# Fast pure unit tests (`ctest -L unit`, < 1s total, strictly minimal library dependencies).
+vslam_add_test(geometry_frames_test unit tests/geometry_frames_test.cpp
     vslam_geometry
 )
-vslam_add_test(perception_local_mapper_test tests/perception_local_mapper_test.cpp
+vslam_add_test(perception_local_mapper_test unit tests/perception_local_mapper_test.cpp
     vslam_perception
 )
-vslam_add_test(cone_tracker_test tests/cone_tracker_test.cpp
-    vslam_camera_config vslam_tracking opencv_videoio
+vslam_add_test(planning_unit_test unit tests/planning_unit_test.cpp
+    vslam_planning
 )
-vslam_add_test(monocular_odometry_test tests/monocular_odometry_test.cpp
-    vslam_camera_config vslam_pipeline opencv_videoio
-)
-vslam_add_test(global_cone_map_test tests/global_cone_map_test.cpp
-    vslam_camera_config vslam_pipeline opencv_videoio
-)
-vslam_add_test(factor_graph_slam_test tests/factor_graph_slam_test.cpp
-    vslam_camera_config vslam_pipeline opencv_videoio
-)
-vslam_add_test(loop_closure_test tests/loop_closure_test.cpp
-    vslam_camera_config vslam_pipeline opencv_videoio
-)
-vslam_add_test(track_reconstruction_test tests/track_reconstruction_test.cpp
-    vslam_camera_config vslam_pipeline opencv_videoio
-)
-vslam_add_test(perspective_3d_test tests/perspective_3d_test.cpp
+vslam_add_test(perspective_3d_test unit tests/perspective_3d_test.cpp
     vslam_ui vslam_perception
 )
-vslam_add_test(landmark_existence_test tests/landmark_existence_test.cpp
+vslam_add_test(landmark_existence_test unit tests/landmark_existence_test.cpp
     vslam_camera_config vslam_estimator
 )
-vslam_add_test(system_config_test tests/system_config_test.cpp
+vslam_add_test(system_config_test unit tests/system_config_test.cpp
     vslam_config
+)
+
+# Full video E2E and subsystem integration tests (`ctest -L video_e2e`).
+vslam_add_test(cone_tracker_test video_e2e tests/cone_tracker_test.cpp
+    vslam_camera_config vslam_tracking opencv_videoio
+)
+vslam_add_test(monocular_odometry_test video_e2e tests/monocular_odometry_test.cpp
+    vslam_camera_config vslam_pipeline opencv_videoio
+)
+vslam_add_test(global_cone_map_test video_e2e tests/global_cone_map_test.cpp
+    vslam_camera_config vslam_pipeline opencv_videoio
+)
+vslam_add_test(factor_graph_slam_test video_e2e tests/factor_graph_slam_test.cpp
+    vslam_camera_config vslam_pipeline opencv_videoio
+)
+vslam_add_test(loop_closure_test video_e2e tests/loop_closure_test.cpp
+    vslam_camera_config vslam_pipeline opencv_videoio
+)
+vslam_add_test(track_reconstruction_test video_e2e tests/track_reconstruction_test.cpp
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
