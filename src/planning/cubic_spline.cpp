@@ -283,53 +283,124 @@ void finalize_spline_arc_length_and_samples(
     return {&(*it), tau};
 }
 
-// Solves the $C^2$ cubic spline moment system for uniformly spaced scalar knot values (natural or periodic).
+// Solves a strictly diagonally dominant tridiagonal system in $O(m)$ via the Thomas algorithm.
+template <typename ValueT>
+[[nodiscard]] std::vector<ValueT> solve_tridiagonal(
+    std::span<const double> sub,
+    std::span<const double> diag,
+    std::span<const double> sup,
+    std::span<const ValueT> rhs,
+    const ValueT& zero_value
+) {
+    const size_t m = diag.size();
+    std::vector<ValueT> x(m, zero_value);
+    if (m == 0) {
+        return x;
+    }
+
+    std::vector<double> d(diag.begin(), diag.end());
+    std::vector<ValueT> b(rhs.begin(), rhs.end());
+    for (size_t i = 1; i < m; ++i) {
+        const double w = sub[i] / d[i - 1];
+        d[i] -= w * sup[i - 1];
+        b[i] = b[i] - w * b[i - 1];
+    }
+
+    x[m - 1] = b[m - 1] / d[m - 1];
+    for (size_t i = m - 1; i-- > 0;) {
+        x[i] = (b[i] - sup[i] * x[i + 1]) / d[i];
+    }
+    return x;
+}
+
+// Solves a cyclic symmetric tridiagonal SPD system in $O(m)$ via Sherman-Morrison over `solve_tridiagonal`.
+template <typename ValueT>
+[[nodiscard]] std::vector<ValueT> solve_cyclic_tridiagonal(
+    std::span<const double> sub,
+    std::span<const double> diag,
+    std::span<const double> sup,
+    double corner,
+    std::span<const ValueT> rhs,
+    const ValueT& zero_value
+) {
+    const size_t m = diag.size();
+    std::vector<ValueT> out(m, zero_value);
+    if (m == 0) {
+        return out;
+    }
+
+    const double gamma = -diag[0];
+    std::vector<double> t_diag(diag.begin(), diag.end());
+    t_diag[0] -= gamma;
+    t_diag[m - 1] -= (corner * corner) / gamma;
+
+    std::vector<double> u_sm(m, 0.0);
+    u_sm[0] = gamma;
+    u_sm[m - 1] = corner;
+
+    const std::vector<double> z_vec = solve_tridiagonal<double>(sub, t_diag, sup, u_sm, 0.0);
+    const std::vector<ValueT> y_vec = solve_tridiagonal<ValueT>(sub, t_diag, sup, rhs, zero_value);
+
+    const double v_dot_z = z_vec[0] + (corner / gamma) * z_vec[m - 1];
+    const ValueT v_dot_y = y_vec[0] + (corner / gamma) * y_vec[m - 1];
+    const double sm_denom = 1.0 + v_dot_z;
+
+    if (std::abs(sm_denom) > 1.0e-12) {
+        const ValueT factor = v_dot_y / sm_denom;
+        for (size_t k = 0; k < m; ++k) {
+            out[k] = y_vec[k] - factor * z_vec[k];
+        }
+    }
+    return out;
+}
+
+// Solves the $C^2$ cubic spline moment system for uniformly spaced scalar knot values in $O(n)$.
 [[nodiscard]] Eigen::VectorXd solve_uniform_1d_cubic_moments(
     const Eigen::VectorXd& values,
     double h,
     bool periodic
 ) {
-    const Eigen::Index n = values.size();
-    Eigen::VectorXd moments = Eigen::VectorXd::Zero(n);
-    if (h <= MIN_KNOT_CHORD_M) {
+    const auto n = static_cast<size_t>(values.size());
+    Eigen::VectorXd moments = Eigen::VectorXd::Zero(values.size());
+    if (h <= MIN_KNOT_CHORD_M || n < 3) {
         return moments;
     }
 
+    const double rhs_scale = 3.0 / h;
     if (periodic) {
-        if (n < 3) {
-            return moments;
+        std::vector<double> sub(n, h);
+        std::vector<double> diag(n, 4.0 * h);
+        std::vector<double> sup(n, h);
+        std::vector<double> rhs(n, 0.0);
+        for (size_t k = 0; k < n; ++k) {
+            const auto prev_k = static_cast<Eigen::Index>((k + n - 1) % n);
+            const auto curr_k = static_cast<Eigen::Index>(k);
+            const auto next_k = static_cast<Eigen::Index>((k + 1) % n);
+            rhs[k] = rhs_scale * (values(next_k) - 2.0 * values(curr_k) + values(prev_k));
         }
-        Eigen::MatrixXd mat = Eigen::MatrixXd::Zero(n, n);
-        Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n);
-        for (Eigen::Index k = 0; k < n; ++k) {
-            const Eigen::Index prev_k = (k + n - 1) % n;
-            const Eigen::Index next_k = (k + 1) % n;
-            mat(k, k) += 4.0 * h;
-            mat(k, prev_k) += h;
-            mat(k, next_k) += h;
-            rhs(k) = (3.0 / h) * (values(next_k) - 2.0 * values(k) + values(prev_k));
+        const std::vector<double> sol =
+            solve_cyclic_tridiagonal<double>(sub, diag, sup, h, rhs, 0.0);
+        for (size_t k = 0; k < n; ++k) {
+            moments(static_cast<Eigen::Index>(k)) = std::isfinite(sol[k]) ? sol[k] : 0.0;
         }
-        return mat.ldlt().solve(rhs);
-    }
-
-    if (n < 3) {
         return moments;
     }
-    const Eigen::Index m = n - 2;
-    Eigen::MatrixXd mat = Eigen::MatrixXd::Zero(m, m);
-    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(m);
-    for (Eigen::Index i = 0; i < m; ++i) {
-        const Eigen::Index k = i + 1;
-        mat(i, i) = 4.0 * h;
-        if (i > 0) {
-            mat(i, i - 1) = h;
-        }
-        if (i + 1 < m) {
-            mat(i, i + 1) = h;
-        }
-        rhs(i) = (3.0 / h) * (values(k + 1) - 2.0 * values(k) + values(k - 1));
+
+    const size_t m = n - 2;
+    std::vector<double> sub(m, h);
+    std::vector<double> diag(m, 4.0 * h);
+    std::vector<double> sup(m, h);
+    sub[0] = 0.0;
+    sup[m - 1] = 0.0;
+    std::vector<double> rhs(m, 0.0);
+    for (size_t i = 0; i < m; ++i) {
+        const auto k = static_cast<Eigen::Index>(i + 1);
+        rhs[i] = rhs_scale * (values(k + 1) - 2.0 * values(k) + values(k - 1));
     }
-    moments.segment(1, m) = mat.llt().solve(rhs);
+    const std::vector<double> sol = solve_tridiagonal<double>(sub, diag, sup, rhs, 0.0);
+    for (size_t i = 0; i < m; ++i) {
+        moments(static_cast<Eigen::Index>(i + 1)) = std::isfinite(sol[i]) ? sol[i] : 0.0;
+    }
     return moments;
 }
 
@@ -464,7 +535,7 @@ CubicSpline1d fit_smoothing_cubic_spline_1d(
         rhs(i1) += obs.weight * c1 * obs.value;
     }
 
-    Eigen::VectorXd knot_values = normal_mat.ldlt().solve(rhs);
+    Eigen::VectorXd knot_values = normal_mat.llt().solve(rhs);
     if (!knot_values.allFinite()) {
         knot_values = Eigen::VectorXd::Constant(n, config.nominal_value);
     }
@@ -703,18 +774,8 @@ CubicSpline2d fit_nonperiodic_cubic_spline(
             rhs[i] = 3.0 * (diff_next - diff_prev);
         }
 
-        // Forward elimination.
-        for (size_t i = 1; i < m; ++i) {
-            const double w = sub[i] / diag[i - 1];
-            diag[i] -= w * sup[i - 1];
-            rhs[i] -= w * rhs[i - 1];
-        }
-        // Back substitution.
-        std::vector<Eigen::Vector2d> sol(m, Eigen::Vector2d::Zero());
-        sol[m - 1] = rhs[m - 1] / diag[m - 1];
-        for (size_t i = m - 1; i-- > 0;) {
-            sol[i] = (rhs[i] - sup[i] * sol[i + 1]) / diag[i];
-        }
+        const std::vector<Eigen::Vector2d> sol =
+            solve_tridiagonal<Eigen::Vector2d>(sub, diag, sup, rhs, Eigen::Vector2d::Zero());
         for (size_t i = 0; i < m; ++i) {
             if (sol[i].allFinite()) {
                 moments[i + 1] = sol[i];
@@ -796,57 +857,18 @@ CubicSpline2d fit_periodic_cubic_spline(
         rhs[k] = 3.0 * (diff_next - diff_prev);
     }
 
-    const double corner = h[m - 1];
-    const double gamma = -diag[0];
-    std::vector<double> t_diag = diag;
-    t_diag[0] -= gamma;
-    t_diag[m - 1] -= (corner * corner) / gamma;
-
-    auto solve_tri_vec2 = [&](const std::vector<Eigen::Vector2d>& b_in) {
-        std::vector<double> d = t_diag;
-        std::vector<Eigen::Vector2d> b = b_in;
-        for (size_t i = 1; i < m; ++i) {
-            const double w = sub[i] / d[i - 1];
-            d[i] -= w * sup[i - 1];
-            b[i] -= w * b[i - 1];
-        }
-        std::vector<Eigen::Vector2d> x(m, Eigen::Vector2d::Zero());
-        x[m - 1] = b[m - 1] / d[m - 1];
-        for (size_t i = m - 1; i-- > 0;) {
-            x[i] = (b[i] - sup[i] * x[i + 1]) / d[i];
-        }
-        return x;
-    };
-
-    std::vector<double> u_sm(m, 0.0);
-    u_sm[0] = gamma;
-    u_sm[m - 1] = corner;
-    std::vector<double> z_d = t_diag;
-    std::vector<double> z_rhs = u_sm;
-    for (size_t i = 1; i < m; ++i) {
-        const double w = sub[i] / z_d[i - 1];
-        z_d[i] -= w * sup[i - 1];
-        z_rhs[i] -= w * z_rhs[i - 1];
-    }
-    std::vector<double> z_vec(m, 0.0);
-    z_vec[m - 1] = z_rhs[m - 1] / z_d[m - 1];
-    for (size_t i = m - 1; i-- > 0;) {
-        z_vec[i] = (z_rhs[i] - sup[i] * z_vec[i + 1]) / z_d[i];
-    }
-
-    const std::vector<Eigen::Vector2d> y_vec = solve_tri_vec2(rhs);
-    const double v_dot_z = z_vec[0] + (corner / gamma) * z_vec[m - 1];
-    const Eigen::Vector2d v_dot_y = y_vec[0] + (corner / gamma) * y_vec[m - 1];
-    const double sm_denom = 1.0 + v_dot_z;
-
+    const std::vector<Eigen::Vector2d> sol = solve_cyclic_tridiagonal<Eigen::Vector2d>(
+        sub,
+        diag,
+        sup,
+        h[m - 1],
+        rhs,
+        Eigen::Vector2d::Zero()
+    );
     std::vector<Eigen::Vector2d> moments(m, Eigen::Vector2d::Zero());
-    if (std::abs(sm_denom) > 1.0e-12) {
-        const Eigen::Vector2d factor = v_dot_y / sm_denom;
-        for (size_t k = 0; k < m; ++k) {
-            const Eigen::Vector2d mk = y_vec[k] - factor * z_vec[k];
-            if (mk.allFinite()) {
-                moments[k] = mk;
-            }
+    for (size_t k = 0; k < m; ++k) {
+        if (sol[k].allFinite()) {
+            moments[k] = sol[k];
         }
     }
 

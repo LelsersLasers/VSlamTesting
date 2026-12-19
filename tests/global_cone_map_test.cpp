@@ -18,6 +18,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "geometry/frames.hpp"
+#include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"

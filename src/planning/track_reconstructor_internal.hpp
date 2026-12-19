@@ -19,13 +19,13 @@ struct SingleLapTrajectory {
 
 // Returns true if raw_color is a lateral boundary color (Blue or Yellow) that conflicts with side.
 [[nodiscard]] constexpr bool does_raw_color_conflict_with_side(
-    perception::ConeColor raw_color,
+    utils::ConeColor raw_color,
     BoundarySide side
 ) noexcept {
-    if (side == BoundarySide::Left && raw_color == perception::ConeColor::Yellow) {
+    if (side == BoundarySide::Left && raw_color == utils::ConeColor::Yellow) {
         return true;
     }
-    if (side == BoundarySide::Right && raw_color == perception::ConeColor::Blue) {
+    if (side == BoundarySide::Right && raw_color == utils::ConeColor::Blue) {
         return true;
     }
     return false;
@@ -50,8 +50,8 @@ struct SingleLapTrajectory {
 // Extracts the single-lap prefix of the vehicle trajectory (stopping at first_lap_completion_frame
 // or when the trajectory returns to the start zone after a full-lap excursion).
 [[nodiscard]] SingleLapTrajectory extract_single_lap_trajectory_poses(
-    std::span<const odometry::TrajectoryNode> trajectory,
-    const loop_closure::LoopClosureResult& loop_closure,
+    std::span<const TrajectoryPose> trajectory,
+    const LapContext& lap,
     const TrackReconstructorConfig& config
 );
 

@@ -11,125 +11,6 @@
 
 namespace planning {
 
-namespace {
-
-// Ephemeral planning landmark set combining persistent global landmarks with deduplicated local lookahead tracks.
-struct AugmentedPlanningLandmarks {
-    std::vector<mapping::GlobalLandmark> landmarks{};
-    uint64_t synthetic_id_threshold{0};
-    size_t local_added_count{0};
-};
-
-// Projects active local cone tracks into the world frame and appends deduplicated ephemeral landmarks
-// for open-track forward lookahead and cold-start spline bootstrapping.
-[[nodiscard]] AugmentedPlanningLandmarks build_augmented_planning_landmarks(
-    std::span<const mapping::GlobalLandmark> global_landmarks,
-    std::span<const odometry::TrajectoryNode> trajectory,
-    std::span<const tracking::ConeTrack> local_tracks,
-    const std::optional<geometry::Pose2d>& current_pose,
-    const TrackReconstructorConfig& config
-) {
-    AugmentedPlanningLandmarks out;
-
-    size_t confirmed_global_count = 0;
-    uint64_t max_global_id = 0;
-    for (const mapping::GlobalLandmark& lm : global_landmarks) {
-        if (lm.status == mapping::LandmarkStatus::Confirmed) {
-            ++confirmed_global_count;
-        }
-        max_global_id = std::max(max_global_id, lm.id.value);
-    }
-
-    const bool cold_start =
-        (confirmed_global_count < config.classifier.cold_start_min_confirmed_landmarks);
-    const uint32_t min_hits = cold_start
-        ? 1u
-        : std::max(1u, config.min_local_hits_for_extension);
-    const geometry::Pose2d pose = current_pose.has_value()
-        ? *current_pose
-        : (trajectory.empty()
-            ? geometry::Pose2d::identity()
-            : trajectory.back().world_from_vehicle);
-    const uint64_t current_frame =
-        trajectory.empty() ? 0 : trajectory.back().frame_index.value;
-
-    out.synthetic_id_threshold = max_global_id + 1'000'000ULL;
-    out.landmarks.reserve(global_landmarks.size() + local_tracks.size());
-    out.landmarks.assign(global_landmarks.begin(), global_landmarks.end());
-
-    // Collect world positions of global landmarks that separate_boundary_cones will select,
-    // so local tracks near an existing global landmark are deduplicated cleanly.
-    std::vector<utils::Position2d> occupied_positions;
-    occupied_positions.reserve(global_landmarks.size() + local_tracks.size());
-    for (const mapping::GlobalLandmark& lm : global_landmarks) {
-        const bool selected = cold_start
-            ? lm.is_active()
-            : (lm.status == mapping::LandmarkStatus::Confirmed);
-        if (selected) {
-            occupied_positions.push_back(lm.position);
-        }
-    }
-
-    const double min_x_m = utils::siValue(config.min_local_extension_x);
-    const double max_range_m = utils::siValue(config.max_local_extension_range);
-    const utils::Length dedup_radius = config.local_cone_dedup_radius;
-    uint64_t next_synthetic_id = out.synthetic_id_threshold;
-
-    for (const tracking::ConeTrack& track : local_tracks) {
-        if (track.missed_frames > 0 || track.total_hits < min_hits) {
-            continue;
-        }
-        const utils::Position2d local_pos = track.current_observation_or_state_position();
-        const double x_v = utils::siValue(utils::x(local_pos));
-        const double range_m = utils::siValue(utils::norm(local_pos));
-        if (x_v < min_x_m || range_m > max_range_m) {
-            continue;
-        }
-
-        const utils::Position2d world_pos = pose.transform_point(local_pos);
-        bool near_existing = false;
-        for (const utils::Position2d& existing_pos : occupied_positions) {
-            if (utils::distance(world_pos, existing_pos) <= dedup_radius) {
-                near_existing = true;
-                break;
-            }
-        }
-        if (near_existing) {
-            continue;
-        }
-
-        mapping::GlobalLandmark ephemeral;
-        ephemeral.id = utils::LandmarkId{next_synthetic_id++};
-        // Keep cold-start local extensions Tentative so separate_boundary_cones does not exceed
-        // min_confirmed_landmarks_before_fallback and drop tentative global landmarks that already
-        // deduplicated nearby local tracks.
-        ephemeral.status = cold_start
-            ? mapping::LandmarkStatus::Tentative
-            : mapping::LandmarkStatus::Confirmed;
-        ephemeral.position = world_pos;
-        ephemeral.color = track.color;
-        ephemeral.color_evidence = track.color_evidence;
-        ephemeral.created_frame = current_frame;
-        ephemeral.last_observed_frame = current_frame;
-        ephemeral.observation_count = track.total_hits;
-        ephemeral.observation_history.push_back(mapping::LandmarkObservationRecord{
-            .frame_index = current_frame,
-            .track_id = track.id,
-            .local_observation = track.latest_observation,
-            .world_position = world_pos,
-            .vehicle_yaw = pose.yaw
-        });
-
-        occupied_positions.push_back(world_pos);
-        out.landmarks.push_back(std::move(ephemeral));
-        ++out.local_added_count;
-    }
-
-    return out;
-}
-
-} // namespace
-
 const char* boundary_side_to_label(BoundarySide side) noexcept {
     switch (side) {
         case BoundarySide::Left:
@@ -159,54 +40,22 @@ const char* track_reconstruction_status_to_label(
 TrackReconstructor::TrackReconstructor(const TrackReconstructorConfig& config)
     : config_(config) {}
 
-void TrackReconstructor::reset() noexcept {
-    this->latest_result_ = TrackReconstructionResult{};
-}
-
 TrackReconstructionResult TrackReconstructor::reconstruct(
-    std::span<const mapping::GlobalLandmark> landmarks,
-    std::span<const odometry::TrajectoryNode> trajectory,
-    const loop_closure::LoopClosureResult& loop_closure,
-    std::span<const tracking::ConeTrack> local_tracks,
-    const std::optional<geometry::Pose2d>& current_pose
-) {
+    const TrackReconstructionInput& input
+) const {
     const auto t0 = std::chrono::steady_clock::now();
 
     TrackReconstructionResult res;
-    res.diagnostics.input_landmarks_count = landmarks.size();
+    res.diagnostics.input_landmarks_count =
+        (input.input_landmarks_count > 0) ? input.input_landmarks_count : input.cones.size();
+    res.diagnostics.local_extension_cones_count = input.local_extension_cones_count;
 
-    // 1. Optionally augment open-track landmarks with deduplicated active local tracks for
-    // forward lookahead and cold-start bootstrapping, then separate left/right boundary cones.
-    const bool use_local_extension =
-        this->config_.enable_local_cone_extension &&
-        !loop_closure.diagnostics.lap_completed &&
-        !local_tracks.empty();
-
-    std::optional<AugmentedPlanningLandmarks> augmented;
-    std::span<const mapping::GlobalLandmark> effective_landmarks = landmarks;
-    if (use_local_extension) {
-        augmented = build_augmented_planning_landmarks(
-            landmarks,
-            trajectory,
-            local_tracks,
-            current_pose,
-            this->config_
-        );
-        effective_landmarks = augmented->landmarks;
-        res.diagnostics.local_extension_cones_count = augmented->local_added_count;
-    }
-
-    res.boundary_cones = separate_boundary_cones(effective_landmarks, trajectory, this->config_);
-    if (augmented.has_value() && augmented->local_added_count > 0) {
-        for (BoundaryCone& bc : res.boundary_cones) {
-            bc.is_local_extension = (bc.landmark_id.value >= augmented->synthetic_id_threshold);
-        }
-    }
+    // 1. Separate left/right boundary cones from the pure PlanningCone input set.
+    res.boundary_cones = separate_boundary_cones(input.cones, input.trajectory, this->config_);
     if (res.boundary_cones.size() < 2) {
         const auto t1 = std::chrono::steady_clock::now();
         res.diagnostics.compute_ms =
             std::chrono::duration<double, std::milli>(t1 - t0).count();
-        this->latest_result_ = res;
         return res;
     }
 
@@ -236,14 +85,14 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         res.delaunay_mesh,
         res.boundary_cones,
         nominal_width,
-        loop_closure.diagnostics.lap_completed,
+        input.lap.lap_completed,
         this->config_
     );
     res.diagnostics.plausible_cross_track_edges_count = res.cross_track_edges.size();
 
     // 4. Generate and score candidate centerline paths.
     const detail::SingleLapTrajectory single_lap =
-        detail::extract_single_lap_trajectory_poses(trajectory, loop_closure, this->config_);
+        detail::extract_single_lap_trajectory_poses(input.trajectory, input.lap, this->config_);
 
     res.candidates = detail::generate_centerline_candidates(
         res.delaunay_mesh,
@@ -252,7 +101,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         cone_coords_m,
         single_lap.poses,
         single_lap.frames,
-        loop_closure.diagnostics.lap_completed,
+        input.lap.lap_completed,
         this->config_
     );
     res.diagnostics.candidate_paths_count = res.candidates.size();
@@ -261,7 +110,6 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
         const auto t1 = std::chrono::steady_clock::now();
         res.diagnostics.compute_ms =
             std::chrono::duration<double, std::milli>(t1 - t0).count();
-        this->latest_result_ = res;
         return res;
     }
 
@@ -446,7 +294,6 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
     res.diagnostics.compute_ms =
         std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-    this->latest_result_ = res;
     return res;
 }
 

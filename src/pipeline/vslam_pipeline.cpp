@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "perception/detection_projector.hpp"
+#include "pipeline/planning_adapter.hpp"
 
 namespace pipeline {
 
@@ -27,7 +28,7 @@ void VslamPipeline::reset() noexcept {
     this->global_cone_map_.reset();
     this->loop_closer_.reset();
     this->slam_backend_.reset();
-    this->track_reconstructor_.reset();
+    this->latest_track_reconstruction_ = planning::TrackReconstructionResult{};
 }
 
 void VslamPipeline::step_slam_and_planning(
@@ -81,17 +82,21 @@ void VslamPipeline::step_slam_and_planning(
             result.map.diagnostics.new_landmarks_count > 0 ||
             result.map.diagnostics.matched_count > 0 ||
             open_track_with_local_tracks ||
-            this->track_reconstructor_.latest_result().boundary_cones.empty();
+            this->latest_track_reconstruction_.boundary_cones.empty();
 
-        result.track_reconstruction = should_reconstruct_track
-            ? this->track_reconstructor_.reconstruct(
-                  this->global_cone_map_.landmarks(),
-                  active_trajectory,
-                  result.loop_closure,
-                  result.tracking.tracks,
-                  current_track_pose
-              )
-            : this->track_reconstructor_.latest_result();
+        if (should_reconstruct_track) {
+            const planning::TrackReconstructionInput planning_input = build_planning_input(
+                this->global_cone_map_.landmarks(),
+                active_trajectory,
+                result.loop_closure,
+                result.tracking.tracks,
+                current_track_pose,
+                this->track_reconstructor_.config()
+            );
+            this->latest_track_reconstruction_ =
+                this->track_reconstructor_.reconstruct(planning_input);
+        }
+        result.track_reconstruction = this->latest_track_reconstruction_;
     }
 
     const auto slam_end = std::chrono::steady_clock::now();

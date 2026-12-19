@@ -14,6 +14,7 @@
 
 #include "estimator/slam_backend.hpp"
 #include "geometry/frames.hpp"
+#include "loop_closure/loop_closer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
@@ -23,6 +24,7 @@
 #include "perception/cone_detector.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "pipeline/planning_adapter.hpp"
 #include "planning/cubic_spline.hpp"
 #include "planning/delaunay.hpp"
 #include "planning/track_reconstructor.hpp"
@@ -43,6 +45,25 @@ void check(bool condition, const char* expr, int32_t line) {
 }
 
 #define EXPECT_TRUE(cond) check((cond), #cond, __LINE__)
+
+[[nodiscard]] planning::TrackReconstructionResult reconstruct_from_upstream(
+    const planning::TrackReconstructor& reconstructor,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    std::span<const odometry::TrajectoryNode> trajectory = {},
+    const loop_closure::LoopClosureResult& loop_closure = {},
+    std::span<const tracking::ConeTrack> local_tracks = {},
+    const std::optional<geometry::Pose2d>& current_pose = std::nullopt
+) {
+    const planning::TrackReconstructionInput input = pipeline::build_planning_input(
+        landmarks,
+        trajectory,
+        loop_closure,
+        local_tracks,
+        current_pose,
+        reconstructor.config()
+    );
+    return reconstructor.reconstruct(input);
+}
 #define EXPECT_NEAR(a, b, tol) check(std::abs((a) - (b)) <= (tol), #a " ~= " #b, __LINE__)
 
 mapping::GlobalLandmark make_landmark(
@@ -106,7 +127,7 @@ void test_boundary_cone_separation_from_positions_and_color_probabilities() {
     };
 
     const std::vector<planning::BoundaryCone> separated =
-        planning::separate_boundary_cones(landmarks);
+        planning::separate_boundary_cones(pipeline::adapt_landmarks_to_planning_cones(landmarks));
     EXPECT_TRUE(separated.size() == landmarks.size());
 
     for (const planning::BoundaryCone& bc : separated) {
@@ -276,7 +297,7 @@ void test_partial_track_missing_cones_and_misclassified_colors() {
     }
 
     planning::TrackReconstructor reconstructor;
-    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks);
+    const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks);
 
     EXPECT_TRUE(res.status == planning::TrackReconstructionStatus::PartialTrack);
     EXPECT_TRUE(!res.is_closed_loop);
@@ -344,7 +365,7 @@ void test_closed_loop_track_reconstruction_and_periodic_spline() {
     }
 
     planning::TrackReconstructor reconstructor;
-    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks);
+    const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks);
 
     EXPECT_TRUE(res.status == planning::TrackReconstructionStatus::ClosedLoopTrack);
     EXPECT_TRUE(res.is_closed_loop);
@@ -445,7 +466,8 @@ void test_real_video_full_lap_track_reconstruction() {
             : odom.trajectory();
 
         if (f == 200) {
-            mid_lap_recon = reconstructor.reconstruct(
+            mid_lap_recon = reconstruct_from_upstream(
+                reconstructor,
                 global_map.landmarks(),
                 active_traj,
                 map_lc.loop_closure
@@ -453,7 +475,8 @@ void test_real_video_full_lap_track_reconstruction() {
             max_recon_ms = std::max(max_recon_ms, mid_lap_recon.diagnostics.compute_ms);
         } else if (map_lc.loop_closure.diagnostics.lap_completed &&
                    (slam_res.diagnostics.optimized_this_frame || !post_lap_recon.is_closed_loop)) {
-            post_lap_recon = reconstructor.reconstruct(
+            post_lap_recon = reconstruct_from_upstream(
+                reconstructor,
                 global_map.landmarks(),
                 active_traj,
                 map_lc.loop_closure
@@ -614,7 +637,8 @@ void test_chalmers_video_hairpin_progression() {
             const auto& active_traj = !slam_res.optimized_trajectory.empty()
                 ? slam_res.optimized_trajectory
                 : odom.trajectory();
-            const planning::TrackReconstructionResult recon = reconstructor.reconstruct(
+            const planning::TrackReconstructionResult recon = reconstruct_from_upstream(
+                reconstructor,
                 global_map.landmarks(),
                 active_traj,
                 map_lc.loop_closure
@@ -726,7 +750,8 @@ void test_local_cone_bootstrap_and_forward_extension() {
         make_local_track(7, 15.5,  1.8, perception::ConeColor::Blue,   3, 1)
     };
 
-    const planning::TrackReconstructionResult cold_res = reconstructor.reconstruct(
+    const planning::TrackReconstructionResult cold_res = reconstruct_from_upstream(
+        reconstructor,
         {},
         {},
         {},
@@ -760,7 +785,7 @@ void test_local_cone_bootstrap_and_forward_extension() {
     }
 
     const planning::TrackReconstructionResult global_only =
-        reconstructor.reconstruct(global_lms, traj);
+        reconstruct_from_upstream(reconstructor, global_lms, traj);
     EXPECT_TRUE(global_only.has_valid_spline());
     const double global_only_len = utils::siValue(global_only.spline.total_arc_length);
 
@@ -781,7 +806,8 @@ void test_local_cone_bootstrap_and_forward_extension() {
         make_local_track(20, 20.0,  1.80, perception::ConeColor::Blue,   1, 0)
     };
 
-    const planning::TrackReconstructionResult extended = reconstructor.reconstruct(
+    const planning::TrackReconstructionResult extended = reconstruct_from_upstream(
+        reconstructor,
         global_lms,
         traj,
         {},
@@ -795,7 +821,8 @@ void test_local_cone_bootstrap_and_forward_extension() {
     // Case C: Closed-loop protection — once lap_completed is true, local tracks are ignored.
     loop_closure::LoopClosureResult closed_lc;
     closed_lc.diagnostics.lap_completed = true;
-    const planning::TrackReconstructionResult closed_ignored = reconstructor.reconstruct(
+    const planning::TrackReconstructionResult closed_ignored = reconstruct_from_upstream(
+        reconstructor,
         global_lms,
         traj,
         closed_lc,
@@ -920,7 +947,7 @@ void test_boundary_spline_hairpin_chord_cut_reduction() {
     }
 
     planning::TrackReconstructor reconstructor;
-    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks, traj);
     EXPECT_TRUE(res.has_valid_spline());
     EXPECT_TRUE(res.has_valid_boundary_corridor());
 
@@ -997,7 +1024,7 @@ void test_boundary_corridor_missing_cone_gap_bridging() {
     }
 
     planning::TrackReconstructor reconstructor;
-    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks, traj);
     EXPECT_TRUE(res.has_valid_boundary_corridor());
 
     size_t left_bridged_count = 0;
@@ -1055,7 +1082,7 @@ void test_boundary_corridor_huber_irls_outlier_rejection_and_margin_queries() {
     landmarks.push_back(make_landmark(exterior_outlier_id.value, 16.5, -3.35, perception::ConeColor::Yellow));
 
     planning::TrackReconstructor reconstructor;
-    const planning::TrackReconstructionResult res = reconstructor.reconstruct(landmarks, traj);
+    const planning::TrackReconstructionResult res = reconstruct_from_upstream(reconstructor, landmarks, traj);
     EXPECT_TRUE(res.has_valid_boundary_corridor());
     EXPECT_TRUE(res.diagnostics.boundary_outliers_rejected >= 2);
     EXPECT_TRUE(utils::siValue(res.diagnostics.left_boundary_rms_residual) < 0.10);
@@ -1133,8 +1160,10 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
         make_lm(7, 11.0, -4.6, perception::ConeColor::Blue,   7.0, -4.6)
     };
 
-    const std::vector<planning::BoundaryCone> separated =
-        planning::separate_boundary_cones(lms, traj);
+    const std::vector<planning::BoundaryCone> separated = planning::separate_boundary_cones(
+        pipeline::adapt_landmarks_to_planning_cones(lms),
+        pipeline::adapt_trajectory_to_planning_poses(traj)
+    );
     bool found_frontier_blue = false;
     for (const planning::BoundaryCone& bc : separated) {
         if (bc.landmark_id == utils::LandmarkId{7}) {
@@ -1163,7 +1192,7 @@ void test_frontier_corner_classification_and_corridor_slope_envelope() {
             perception::ConeColor::Yellow, 0.0, -1.9));
     }
     planning::TrackReconstructor recon;
-    const auto hres = recon.reconstruct(hairpin_lms);
+    const auto hres = reconstruct_from_upstream(recon, hairpin_lms);
     EXPECT_TRUE(hres.has_valid_boundary_corridor());
     const auto& cs = hres.boundary_corridor.samples;
     for (size_t i = 1; i < cs.size(); ++i) {

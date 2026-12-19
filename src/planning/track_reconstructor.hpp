@@ -8,14 +8,11 @@
 
 #include <Eigen/Core>
 
-#include "loop_closure/loop_closer.hpp"
-#include "mapping/global_cone_map.hpp"
-#include "odometry/monocular_odometry.hpp"
-#include "perception/cone_detector.hpp"
 #include "planning/boundary_corridor.hpp"
 #include "planning/cubic_spline.hpp"
 #include "planning/delaunay.hpp"
-#include "tracking/cone_tracker.hpp"
+#include "planning/track_inputs.hpp"
+#include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -254,7 +251,7 @@ struct TrackReconstructorConfig {
 struct BoundaryCone {
     utils::LandmarkId landmark_id{};
     utils::Position2d position{utils::pos2d(0.0, 0.0)};
-    perception::ConeColor raw_color{perception::ConeColor::Unknown};
+    utils::ConeColor raw_color{utils::ConeColor::Unknown};
     BoundarySide assigned_side{BoundarySide::Unknown};
     double left_probability{0.5};
     double right_probability{0.5};
@@ -375,39 +372,28 @@ struct TrackReconstructionResult {
 // Computes initial probable left/right boundary assignments and probabilities for mapped cones
 // by fusing Dirichlet-smoothed color probabilities, trajectory/observation lateral offsets, and local rail geometry.
 [[nodiscard]] std::vector<BoundaryCone> separate_boundary_cones(
-    std::span<const mapping::GlobalLandmark> landmarks,
-    std::span<const odometry::TrajectoryNode> trajectory = {},
+    std::span<const PlanningCone> cones,
+    std::span<const TrajectoryPose> trajectory = {},
     const TrackReconstructorConfig& config = {}
 );
 
-// Stateful/stateless track reconstructor building a Delaunay triangulation of mapped cones,
+// Stateless track reconstructor building a Delaunay triangulation of mapped cones,
 // generating and scoring candidate centerline paths, handling missing/misclassified cones,
 // ordering boundaries, and fitting a nonperiodic or periodic cubic spline.
 class TrackReconstructor {
 public:
     explicit TrackReconstructor(const TrackReconstructorConfig& config = {});
 
-    void reset() noexcept;
-
     [[nodiscard]] TrackReconstructionResult reconstruct(
-        std::span<const mapping::GlobalLandmark> landmarks,
-        std::span<const odometry::TrajectoryNode> trajectory = {},
-        const loop_closure::LoopClosureResult& loop_closure = {},
-        std::span<const tracking::ConeTrack> local_tracks = {},
-        const std::optional<geometry::Pose2d>& current_pose = std::nullopt
-    );
+        const TrackReconstructionInput& input
+    ) const;
 
     [[nodiscard]] const TrackReconstructorConfig& config() const noexcept {
         return this->config_;
     }
 
-    [[nodiscard]] const TrackReconstructionResult& latest_result() const noexcept {
-        return this->latest_result_;
-    }
-
 private:
     TrackReconstructorConfig config_{};
-    TrackReconstructionResult latest_result_{};
 };
 
 } // namespace planning

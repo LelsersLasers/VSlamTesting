@@ -93,66 +93,71 @@ struct IndexedEdge {
     return det > 0.0;
 }
 
-// Extracts unique undirected edges and their incident triangle indices from a list of DelaunayTriangles.
+// Extracts unique undirected edges and their incident triangle indices in $O(T \log T)$ via sort-and-merge.
 [[nodiscard]] std::vector<DelaunayEdge> extract_unique_edges(
     std::span<const DelaunayTriangle> triangles,
     std::span<const Eigen::Vector2d> coords_m
 ) {
-    struct EdgeRecord {
+    struct HalfEdge {
         size_t u{0};
         size_t v{0};
-        std::optional<size_t> tri_a{};
-        std::optional<size_t> tri_b{};
+        size_t tri_idx{0};
     };
 
-    std::vector<EdgeRecord> records;
-    records.reserve(triangles.size() * 3);
-
-    auto add_half_edge = [&](size_t a, size_t b, size_t tri_idx) {
-        const size_t u = std::min(a, b);
-        const size_t v = std::max(a, b);
-        for (EdgeRecord& rec : records) {
-            if (rec.u == u && rec.v == v) {
-                if (!rec.tri_b.has_value()) {
-                    rec.tri_b = tri_idx;
-                }
-                return;
-            }
-        }
-        records.push_back(EdgeRecord{
-            .u = u,
-            .v = v,
-            .tri_a = tri_idx,
-            .tri_b = std::nullopt
+    std::vector<HalfEdge> half_edges;
+    half_edges.reserve(triangles.size() * 3);
+    auto push_half_edge = [&](size_t a, size_t b, size_t tri_idx) {
+        half_edges.push_back(HalfEdge{
+            .u = std::min(a, b),
+            .v = std::max(a, b),
+            .tri_idx = tri_idx
         });
     };
 
     for (size_t t_idx = 0; t_idx < triangles.size(); ++t_idx) {
         const auto& v = triangles[t_idx].vertices;
-        add_half_edge(v[0], v[1], t_idx);
-        add_half_edge(v[1], v[2], t_idx);
-        add_half_edge(v[2], v[0], t_idx);
+        push_half_edge(v[0], v[1], t_idx);
+        push_half_edge(v[1], v[2], t_idx);
+        push_half_edge(v[2], v[0], t_idx);
     }
 
-    std::ranges::sort(records, [](const EdgeRecord& lhs, const EdgeRecord& rhs) {
-        return (lhs.u != rhs.u) ? (lhs.u < rhs.u) : (lhs.v < rhs.v);
+    std::ranges::sort(half_edges, [](const HalfEdge& lhs, const HalfEdge& rhs) {
+        if (lhs.u != rhs.u) {
+            return lhs.u < rhs.u;
+        }
+        if (lhs.v != rhs.v) {
+            return lhs.v < rhs.v;
+        }
+        return lhs.tri_idx < rhs.tri_idx;
     });
 
     std::vector<DelaunayEdge> edges;
-    edges.reserve(records.size());
-    for (const EdgeRecord& rec : records) {
-        const Eigen::Vector2d& pu = coords_m[rec.u];
-        const Eigen::Vector2d& pv = coords_m[rec.v];
-        const double len_m = (pv - pu).norm();
-        const Eigen::Vector2d mid_m = 0.5 * (pu + pv);
+    edges.reserve(half_edges.size());
+    for (size_t i = 0; i < half_edges.size();) {
+        const size_t u = half_edges[i].u;
+        const size_t v = half_edges[i].v;
+        const std::optional<size_t> tri_a = half_edges[i].tri_idx;
+        std::optional<size_t> tri_b{};
+
+        size_t j = i + 1;
+        while (j < half_edges.size() && half_edges[j].u == u && half_edges[j].v == v) {
+            if (!tri_b.has_value()) {
+                tri_b = half_edges[j].tri_idx;
+            }
+            ++j;
+        }
+
+        const Eigen::Vector2d& pu = coords_m[u];
+        const Eigen::Vector2d& pv = coords_m[v];
         edges.push_back(DelaunayEdge{
-            .u = rec.u,
-            .v = rec.v,
-            .length = utils::length(len_m),
-            .midpoint = utils::pos2d(mid_m),
-            .tri_a = rec.tri_a,
-            .tri_b = rec.tri_b
+            .u = u,
+            .v = v,
+            .length = utils::length((pv - pu).norm()),
+            .midpoint = utils::pos2d(0.5 * (pu + pv)),
+            .tri_a = tri_a,
+            .tri_b = tri_b
         });
+        i = j;
     }
     return edges;
 }
@@ -320,15 +325,15 @@ DelaunayMesh compute_delaunay_triangulation(
         }
 
         // Retain only boundary edges of the cavity (edges that appear exactly once among bad triangles).
-        for (size_t i = 0; i < polygon_edges.size(); ++i) {
-            bool shared = false;
-            for (size_t j = 0; j < polygon_edges.size(); ++j) {
-                if (i != j && polygon_edges[i] == polygon_edges[j]) {
-                    shared = true;
-                    break;
-                }
+        std::ranges::sort(polygon_edges, [](const IndexedEdge& lhs, const IndexedEdge& rhs) {
+            return (lhs.u != rhs.u) ? (lhs.u < rhs.u) : (lhs.v < rhs.v);
+        });
+        for (size_t i = 0; i < polygon_edges.size();) {
+            size_t j = i + 1;
+            while (j < polygon_edges.size() && polygon_edges[j] == polygon_edges[i]) {
+                ++j;
             }
-            if (!shared) {
+            if (j == i + 1) {
                 if (const auto new_tri = make_working_triangle(
                         polygon_edges[i].u,
                         polygon_edges[i].v,
@@ -339,6 +344,7 @@ DelaunayMesh compute_delaunay_triangulation(
                     surviving_tris.push_back(*new_tri);
                 }
             }
+            i = j;
         }
 
         working_tris = std::move(surviving_tris);

@@ -180,7 +180,8 @@ target_link_libraries(vslam_estimator PUBLIC
     vslam_slam
 )
 
-# 11. Track reconstruction, Delaunay triangulation, and spline path planning.
+# 11. Pure geometric track reconstruction, Delaunay triangulation, and spline path planning
+#     (strictly independent of OpenCV, ONNX, perception, tracking, odometry, mapping, loop_closure, and SLAM).
 add_library(vslam_planning STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_classifier.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor.cpp"
@@ -192,11 +193,12 @@ add_library(vslam_planning STATIC
 target_include_directories(vslam_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_planning PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(vslam_planning PUBLIC
-    vslam_loop_closure
+    vslam_geometry
 )
 
-# 12. End-to-end online VSLAM pipeline coordinator (single owner of runtime subsystem handshake).
+# 12. End-to-end online VSLAM pipeline coordinator and upstream-to-planning adapter.
 add_library(vslam_pipeline STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/planning_adapter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/vslam_pipeline.cpp"
 )
 target_include_directories(vslam_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -321,7 +323,7 @@ vslam_add_test(loop_closure_test tests/loop_closure_test.cpp
     vslam_camera_config vslam_estimator vslam_planning opencv_videoio
 )
 vslam_add_test(track_reconstruction_test tests/track_reconstruction_test.cpp
-    vslam_camera_config vslam_estimator vslam_planning opencv_videoio
+    vslam_camera_config vslam_pipeline opencv_videoio
 )
 vslam_add_test(perspective_3d_test tests/perspective_3d_test.cpp
     vslam_ui

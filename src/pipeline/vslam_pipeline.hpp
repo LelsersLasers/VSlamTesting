@@ -120,6 +120,7 @@ private:
     loop_closure::LoopCloser loop_closer_;
     estimator::SlamBackend slam_backend_;
     planning::TrackReconstructor track_reconstructor_;
+    planning::TrackReconstructionResult latest_track_reconstruction_{};
 };
 
 } // namespace pipeline

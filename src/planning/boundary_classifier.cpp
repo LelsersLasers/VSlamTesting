@@ -25,13 +25,13 @@ inline constexpr double PROB_EPS = 1.0e-4;
     return 1.0 / (1.0 + std::exp(-std::clamp(z, -20.0, 20.0)));
 }
 
-// Computes raw color-based Left boundary probability $P_{\text{color}}(\text{Left})$ from a landmark's ColorEvidence.
+// Computes raw color-based Left boundary probability $P_{\text{color}}(\text{Left})$ from a cone's ColorEvidence.
 [[nodiscard]] double compute_color_left_probability(
-    const mapping::GlobalLandmark& lm,
+    const PlanningCone& cone,
     const TrackReconstructorConfig& config
 ) noexcept {
-    const double w_blue = std::max(0.0, lm.color_evidence[0]);
-    const double w_yellow = std::max(0.0, lm.color_evidence[1]);
+    const double w_blue = std::max(0.0, cone.color_evidence[0]);
+    const double w_yellow = std::max(0.0, cone.color_evidence[1]);
     const double total_by = w_blue + w_yellow;
 
     if (total_by > 1.0e-3) {
@@ -39,20 +39,20 @@ inline constexpr double PROB_EPS = 1.0e-4;
         return (w_blue + alpha) / (total_by + 2.0 * alpha);
     }
 
-    switch (lm.color) {
-        case perception::ConeColor::Blue:
+    switch (cone.color) {
+        case utils::ConeColor::Blue:
             return config.default_color_confidence;
-        case perception::ConeColor::Yellow:
+        case utils::ConeColor::Yellow:
             return 1.0 - config.default_color_confidence;
-        case perception::ConeColor::Orange:
-        case perception::ConeColor::BigOrange:
-        case perception::ConeColor::Unknown:
+        case utils::ConeColor::Orange:
+        case utils::ConeColor::BigOrange:
+        case utils::ConeColor::Unknown:
             return 0.5;
     }
     return 0.5;
 }
 
-// Geometric side evidence from vehicle trajectory / observation history, distinguishing
+// Geometric side evidence from vehicle trajectory / pre-abeam lateral offset, distinguishing
 // curvature-immune abeam poses from curvature-biased forward-looking observations.
 struct PositionSideEvidence {
     double left_probability{0.5};
@@ -60,10 +60,10 @@ struct PositionSideEvidence {
 };
 
 // Computes spatial position-based Left boundary probability $P_{\text{pos}}(\text{Left})$ from abeam
-// trajectory poses when available, falling back to close-range forward vehicle-frame observations.
+// trajectory poses when available, falling back to close-range forward vehicle-frame lateral offset.
 [[nodiscard]] std::optional<PositionSideEvidence> compute_position_left_probability(
-    const mapping::GlobalLandmark& lm,
-    std::span<const odometry::TrajectoryNode> trajectory,
+    const PlanningCone& cone,
+    std::span<const TrajectoryPose> trajectory,
     const TrackReconstructorConfig& config
 ) noexcept {
     const double lat_scale_m = std::max(0.15, utils::siValue(config.trajectory_lateral_scale));
@@ -82,13 +82,13 @@ struct PositionSideEvidence {
         double best_y_v = 0.0;
         bool found_abeam_pose = false;
 
-        for (const odometry::TrajectoryNode& node : trajectory) {
-            if (lm.created_frame > 0 &&
-                node.frame_index.value > lm.created_frame + config.pass1_entry_window_frames) {
+        for (const TrajectoryPose& node : trajectory) {
+            if (cone.created_frame > 0 &&
+                node.frame_index.value > cone.created_frame + config.pass1_entry_window_frames) {
                 continue;
             }
             const utils::Position2d local_pt =
-                node.world_from_vehicle.inverse_transform_point(lm.position);
+                node.world_from_vehicle.inverse_transform_point(cone.position);
             const double x_v = utils::siValue(utils::x(local_pt));
             const double y_v = utils::siValue(utils::y(local_pt));
             if (std::abs(x_v) > abeam_max_x_m || std::abs(y_v) > max_dist_m) {
@@ -112,30 +112,12 @@ struct PositionSideEvidence {
         }
     }
 
-    // 2. Fall back to close-range vehicle-frame observation history for cones ahead of the trajectory.
-    if (!lm.observation_history.empty()) {
-        const double min_pre_abeam_x_m = utils::siValue(clf.pre_abeam_min_x);
-        double sum_y_m = 0.0;
-        double sum_w = 0.0;
-        for (const auto& rec : lm.observation_history) {
-            const double x_v = utils::siValue(utils::x(rec.local_observation.position));
-            const double y_v = utils::siValue(utils::y(rec.local_observation.position));
-            if (std::isfinite(x_v) &&
-                std::isfinite(y_v) &&
-                x_v >= min_pre_abeam_x_m &&
-                x_v <= max_reliable_longitudinal_m &&
-                std::abs(y_v) <= max_reliable_longitudinal_m) {
-                const double w = 1.0 / (1.0 + clf.pre_abeam_distance_decay * x_v * x_v);
-                sum_y_m += w * y_v;
-                sum_w += w;
-            }
-        }
-        if (sum_w > 1.0e-6) {
-            return PositionSideEvidence{
-                .left_probability = sigmoid((sum_y_m / sum_w) / lat_scale_m),
-                .is_abeam = false
-            };
-        }
+    // 2. Fall back to close-range vehicle-frame lateral offset for cones ahead of the trajectory.
+    if (cone.pre_abeam_lateral_y_m.has_value()) {
+        return PositionSideEvidence{
+            .left_probability = sigmoid(*cone.pre_abeam_lateral_y_m / lat_scale_m),
+            .is_abeam = false
+        };
     }
 
     return std::nullopt;
@@ -375,10 +357,10 @@ std::vector<CrossTrackEdge> extract_plausible_cross_track_edges(
 
         // Reject longitudinal same-rail edges connecting two non-reclassified cones with matching known raw colors.
         if (!cu.color_reclassified && !cv.color_reclassified &&
-            cu.raw_color != perception::ConeColor::Unknown &&
+            cu.raw_color != utils::ConeColor::Unknown &&
             cu.raw_color == cv.raw_color &&
-            (cu.raw_color == perception::ConeColor::Blue ||
-             cu.raw_color == perception::ConeColor::Yellow)) {
+            (cu.raw_color == utils::ConeColor::Blue ||
+             cu.raw_color == utils::ConeColor::Yellow)) {
             continue;
         }
 
@@ -441,45 +423,43 @@ std::vector<CrossTrackEdge> extract_plausible_cross_track_edges(
 } // namespace detail
 
 std::vector<BoundaryCone> separate_boundary_cones(
-    std::span<const mapping::GlobalLandmark> landmarks,
-    std::span<const odometry::TrajectoryNode> trajectory,
+    std::span<const PlanningCone> cones,
+    std::span<const TrajectoryPose> trajectory,
     const TrackReconstructorConfig& config
 ) {
-    // Filter to Confirmed landmarks first; fall back to active landmarks if fewer than 4 Confirmed exist.
-    std::vector<const mapping::GlobalLandmark*> selected_lms;
-    selected_lms.reserve(landmarks.size());
-    for (const mapping::GlobalLandmark& lm : landmarks) {
-        if (lm.status == mapping::LandmarkStatus::Confirmed) {
-            selected_lms.push_back(&lm);
+    // Filter to Confirmed cones first; fall back to all active cones if fewer than min_confirmed exist.
+    std::vector<const PlanningCone*> selected_cones;
+    selected_cones.reserve(cones.size());
+    for (const PlanningCone& cone : cones) {
+        if (cone.confirmed) {
+            selected_cones.push_back(&cone);
         }
     }
     const BoundaryClassifierConfig& clf = config.classifier;
-    if (selected_lms.size() < clf.min_confirmed_landmarks_before_fallback) {
-        selected_lms.clear();
-        for (const mapping::GlobalLandmark& lm : landmarks) {
-            if (lm.is_active()) {
-                selected_lms.push_back(&lm);
-            }
+    if (selected_cones.size() < clf.min_confirmed_landmarks_before_fallback) {
+        selected_cones.clear();
+        for (const PlanningCone& cone : cones) {
+            selected_cones.push_back(&cone);
         }
     }
 
-    const size_t n = selected_lms.size();
+    const size_t n = selected_cones.size();
     std::vector<Eigen::Vector2d> coords_m(n);
     std::vector<double> raw_color_left_probs(n, 0.5);
     std::vector<std::optional<PositionSideEvidence>> pos_evidences(n);
 
     for (size_t i = 0; i < n; ++i) {
-        const mapping::GlobalLandmark& lm = *selected_lms[i];
-        coords_m[i] = utils::siValue(lm.position);
-        raw_color_left_probs[i] = compute_color_left_probability(lm, config);
-        pos_evidences[i] = compute_position_left_probability(lm, trajectory, config);
+        const PlanningCone& cone = *selected_cones[i];
+        coords_m[i] = utils::siValue(cone.position);
+        raw_color_left_probs[i] = compute_color_left_probability(cone, config);
+        pos_evidences[i] = compute_position_left_probability(cone, trajectory, config);
     }
 
     std::vector<BoundaryCone> out;
     out.reserve(n);
 
     for (size_t i = 0; i < n; ++i) {
-        const mapping::GlobalLandmark& lm = *selected_lms[i];
+        const PlanningCone& cone = *selected_cones[i];
         const double p_col = raw_color_left_probs[i];
         const bool has_confident_color =
             (p_col > clf.confident_raw_color_upper || p_col < clf.confident_raw_color_lower);
@@ -543,15 +523,16 @@ std::vector<BoundaryCone> separate_boundary_cones(
         }
 
         out.push_back(BoundaryCone{
-            .landmark_id = lm.id,
-            .position = lm.position,
-            .raw_color = lm.color,
+            .landmark_id = cone.id,
+            .position = cone.position,
+            .raw_color = cone.color,
             .assigned_side = side,
             .left_probability = p_left,
             .right_probability = p_right,
-            .color_reclassified = detail::does_raw_color_conflict_with_side(lm.color, side),
-            .created_frame = lm.created_frame,
-            .last_observed_frame = lm.last_observed_frame
+            .color_reclassified = detail::does_raw_color_conflict_with_side(cone.color, side),
+            .is_local_extension = cone.is_local_extension,
+            .created_frame = cone.created_frame,
+            .last_observed_frame = cone.last_observed_frame
         });
     }
 

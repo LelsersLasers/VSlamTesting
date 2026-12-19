@@ -606,8 +606,8 @@ struct OrientedGate {
 } // namespace
 
 SingleLapTrajectory extract_single_lap_trajectory_poses(
-    std::span<const odometry::TrajectoryNode> trajectory,
-    const loop_closure::LoopClosureResult& loop_closure,
+    std::span<const TrajectoryPose> trajectory,
+    const LapContext& lap,
     const TrackReconstructorConfig& config
 ) {
     SingleLapTrajectory out;
@@ -615,8 +615,7 @@ SingleLapTrajectory extract_single_lap_trajectory_poses(
         return out;
     }
 
-    const std::optional<uint64_t> lap1_end_frame =
-        loop_closure.diagnostics.first_lap_completion_frame;
+    const std::optional<uint64_t> lap1_end_frame = lap.first_lap_completion_frame;
 
     out.poses.reserve(trajectory.size());
     out.frames.reserve(trajectory.size());
@@ -629,7 +628,7 @@ SingleLapTrajectory extract_single_lap_trajectory_poses(
     const double min_excursion_m = utils::siValue(config.min_closed_loop_excursion);
 
     for (size_t i = 0; i < trajectory.size(); ++i) {
-        const odometry::TrajectoryNode& node = trajectory[i];
+        const TrajectoryPose& node = trajectory[i];
         out.poses.push_back(node.world_from_vehicle);
         out.frames.push_back(node.frame_index.value);
 
