@@ -1,5 +1,4 @@
 #include "planning/track_reconstructor.hpp"
-#include "planning/track_reconstructor_internal.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -8,6 +7,10 @@
 #include <vector>
 
 #include "geometry/frames.hpp"
+#include "planning/boundary_corridor_fitter.hpp"
+#include "planning/centerline_search.hpp"
+#include "planning/cross_track_gates.hpp"
+#include "planning/waypoint_refiner.hpp"
 
 namespace planning {
 
@@ -148,7 +151,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
                 bc->left_probability = std::max(bc->left_probability, gate_resolved_prob);
                 bc->right_probability = 1.0 - bc->left_probability;
                 bc->color_reclassified =
-                    detail::does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Left);
+                    does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Left);
             }
         }
         if (wp.right_landmark_id.has_value()) {
@@ -158,7 +161,7 @@ TrackReconstructionResult TrackReconstructor::reconstruct(
                 bc->right_probability = std::max(bc->right_probability, gate_resolved_prob);
                 bc->left_probability = 1.0 - bc->right_probability;
                 bc->color_reclassified =
-                    detail::does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Right);
+                    does_raw_color_conflict_with_side(bc->raw_color, BoundarySide::Right);
             }
         }
     }

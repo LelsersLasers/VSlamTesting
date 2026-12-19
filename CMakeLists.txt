@@ -185,10 +185,14 @@ target_link_libraries(vslam_estimator PUBLIC
 add_library(vslam_planning STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_classifier.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/boundary_corridor_fitter.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/centerline_scorer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/centerline_search.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/cross_track_gates.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/cubic_spline.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/delaunay.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/track_reconstructor.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/planning/waypoint_refiner.cpp"
 )
 target_include_directories(vslam_planning PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_planning PRIVATE ${VSLAM_WARN_FLAGS})

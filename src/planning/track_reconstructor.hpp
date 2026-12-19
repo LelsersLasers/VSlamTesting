@@ -35,6 +35,20 @@ enum class TrackReconstructionStatus : uint8_t {
 // Maps a BoundarySide enum value to a short human-readable string label.
 [[nodiscard]] const char* boundary_side_to_label(BoundarySide side) noexcept;
 
+// Returns true if raw_color is a lateral boundary color (Blue or Yellow) that conflicts with side.
+[[nodiscard]] constexpr bool does_raw_color_conflict_with_side(
+    utils::ConeColor raw_color,
+    BoundarySide side
+) noexcept {
+    if (side == BoundarySide::Left && raw_color == utils::ConeColor::Yellow) {
+        return true;
+    }
+    if (side == BoundarySide::Right && raw_color == utils::ConeColor::Blue) {
+        return true;
+    }
+    return false;
+}
+
 // Maps a TrackReconstructionStatus enum value to a short human-readable string label.
 [[nodiscard]] const char* track_reconstruction_status_to_label(
     TrackReconstructionStatus status

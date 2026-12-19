@@ -1,4 +1,4 @@
-#include "planning/track_reconstructor_internal.hpp"
+#include "planning/track_reconstructor.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -290,138 +290,6 @@ struct PositionSideEvidence {
 
 } // namespace
 
-namespace detail {
-
-utils::Length estimate_nominal_track_width(
-    const DelaunayMesh& mesh,
-    std::span<const BoundaryCone> cones,
-    const TrackReconstructorConfig& config
-) {
-    const double min_w = utils::siValue(config.min_track_width);
-    const double max_w = utils::siValue(config.max_track_width);
-
-    std::vector<double> cross_widths_m;
-    cross_widths_m.reserve(mesh.edges.size());
-    for (const DelaunayEdge& edge : mesh.edges) {
-        const double w_m = utils::siValue(edge.length);
-        if (w_m < min_w || w_m > max_w) {
-            continue;
-        }
-        const BoundaryCone& cu = cones[edge.u];
-        const BoundaryCone& cv = cones[edge.v];
-        const double cross_prob =
-            cu.left_probability * cv.right_probability +
-            cu.right_probability * cv.left_probability;
-        if (cross_prob >= config.classifier.nominal_width_min_cross_prob) {
-            cross_widths_m.push_back(w_m);
-        }
-    }
-
-    if (cross_widths_m.size() < config.classifier.nominal_width_min_edges) {
-        return config.nominal_track_width;
-    }
-
-    std::ranges::sort(cross_widths_m);
-    const double median_w = cross_widths_m[cross_widths_m.size() / 2];
-    return utils::length(std::clamp(
-        median_w,
-        utils::siValue(config.classifier.nominal_width_clamp_min),
-        utils::siValue(config.classifier.nominal_width_clamp_max)
-    ));
-}
-
-std::vector<CrossTrackEdge> extract_plausible_cross_track_edges(
-    const DelaunayMesh& mesh,
-    std::span<const BoundaryCone> cones,
-    utils::Length nominal_width,
-    bool slam_lap_completed,
-    const TrackReconstructorConfig& config
-) {
-    const double min_w = utils::siValue(config.min_track_width);
-    const double max_w = utils::siValue(config.max_track_width);
-    const double nom_w = utils::siValue(nominal_width);
-    const double sig_w = std::max(0.25, utils::siValue(config.track_width_sigma));
-
-    std::vector<CrossTrackEdge> gates;
-    gates.reserve(mesh.edges.size());
-
-    for (size_t e_idx = 0; e_idx < mesh.edges.size(); ++e_idx) {
-        const DelaunayEdge& de = mesh.edges[e_idx];
-        const double w_m = utils::siValue(de.length);
-        if (w_m < min_w || w_m > max_w) {
-            continue;
-        }
-
-        const BoundaryCone& cu = cones[de.u];
-        const BoundaryCone& cv = cones[de.v];
-
-        // Reject longitudinal same-rail edges connecting two non-reclassified cones with matching known raw colors.
-        if (!cu.color_reclassified && !cv.color_reclassified &&
-            cu.raw_color != utils::ConeColor::Unknown &&
-            cu.raw_color == cv.raw_color &&
-            (cu.raw_color == utils::ConeColor::Blue ||
-             cu.raw_color == utils::ConeColor::Yellow)) {
-            continue;
-        }
-
-        // Reject cross-leg edges connecting cones observed on disjoint passes.
-        if (cu.created_frame > 0 && cv.created_frame > 0) {
-            const uint64_t latest_start = std::max(cu.created_frame, cv.created_frame);
-            const uint64_t earliest_end = std::min(
-                std::max(cu.created_frame, cu.last_observed_frame),
-                std::max(cv.created_frame, cv.last_observed_frame)
-            );
-            const uint64_t frame_gap = (latest_start > earliest_end) ? (latest_start - earliest_end) : 0;
-            const bool start_zone_wrap =
-                slam_lap_completed &&
-                (std::min(cu.created_frame, cv.created_frame) <= config.pass1_entry_window_frames);
-            if (frame_gap > config.max_cross_leg_frame_gap && !start_zone_wrap) {
-                continue;
-            }
-        }
-
-        const Eigen::Vector2d pu = utils::siValue(cu.position);
-        const Eigen::Vector2d pv = utils::siValue(cv.position);
-        const Eigen::Vector2d diff = pu - pv;
-        const double norm_d = diff.norm();
-        if (norm_d <= 1.0e-6) {
-            continue;
-        }
-
-        // When u is Left and v is Right, the forward unit normal $\mathbf{n}_{v \to u}$ is $\frac{1}{w}(y_u - y_v, -(x_u - x_v))^\top$.
-        const Eigen::Vector2d n_u_left(diff.y() / norm_d, -diff.x() / norm_d);
-
-        const double z_w = (w_m - nom_w) / sig_w;
-        const double width_score = std::exp(-0.5 * z_w * z_w);
-
-        // Soft color compatibility scores in $[0, 1]$ for both traversal orientations.
-        const double color_u_left =
-            0.5 * (cu.left_probability + cv.right_probability);
-        const double color_v_left =
-            0.5 * (cv.left_probability + cu.right_probability);
-
-        gates.push_back(CrossTrackEdge{
-            .edge_index = e_idx,
-            .cone_u = de.u,
-            .cone_v = de.v,
-            .landmark_u = cu.landmark_id,
-            .landmark_v = cv.landmark_id,
-            .pos_u = cu.position,
-            .pos_v = cv.position,
-            .midpoint = de.midpoint,
-            .width = de.length,
-            .forward_normal_u_left = n_u_left,
-            .width_score = width_score,
-            .color_score_u_left = color_u_left,
-            .color_score_v_left = color_v_left
-        });
-    }
-
-    return gates;
-}
-
-} // namespace detail
-
 std::vector<BoundaryCone> separate_boundary_cones(
     std::span<const PlanningCone> cones,
     std::span<const TrajectoryPose> trajectory,
@@ -529,7 +397,7 @@ std::vector<BoundaryCone> separate_boundary_cones(
             .assigned_side = side,
             .left_probability = p_left,
             .right_probability = p_right,
-            .color_reclassified = detail::does_raw_color_conflict_with_side(cone.color, side),
+            .color_reclassified = does_raw_color_conflict_with_side(cone.color, side),
             .is_local_extension = cone.is_local_extension,
             .created_frame = cone.created_frame,
             .last_observed_frame = cone.last_observed_frame
