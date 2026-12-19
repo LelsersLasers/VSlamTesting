@@ -33,8 +33,7 @@ Also targets:
 
 ### Local Frame Cone Detection
 
-- Classic CV?
-- YOLO?
+- YOLO (ONNX Runtime)
 - Keypoint detection (on extracted cones)?
 - Fixed ground plane?
 

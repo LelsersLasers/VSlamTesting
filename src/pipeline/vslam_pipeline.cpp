@@ -1,6 +1,7 @@
 #include "pipeline/vslam_pipeline.hpp"
 
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 
 #include "pipeline/planning_adapter.hpp"
@@ -13,6 +14,7 @@ VslamPipeline::VslamPipeline(
     const VslamPipelineConfig& config
 )
     : roi_mask_(roi_config),
+      detector_(std::in_place, config.yolo_detector),
       ground_projector_(calibration, config.local_mapper),
       cone_tracker_(calibration, config.cone_tracker),
       monocular_odometry_(calibration, config.odometry),
@@ -20,6 +22,30 @@ VslamPipeline::VslamPipeline(
       loop_closer_(config.loop_closure),
       slam_backend_(config.slam_backend),
       track_reconstructor_(config.track_reconstructor) {}
+
+VslamPipeline::VslamPipeline(
+    const camera::CameraCalibration& calibration,
+    const perception::RoiConfig& roi_config,
+    const VslamPipelineConfig& config,
+    NoDetectorTag
+)
+    : roi_mask_(roi_config),
+      detector_(std::nullopt),
+      ground_projector_(calibration, config.local_mapper),
+      cone_tracker_(calibration, config.cone_tracker),
+      monocular_odometry_(calibration, config.odometry),
+      global_cone_map_(calibration, config.global_map, this->roi_mask_),
+      loop_closer_(config.loop_closure),
+      slam_backend_(config.slam_backend),
+      track_reconstructor_(config.track_reconstructor) {}
+
+VslamPipeline VslamPipeline::create_without_detector(
+    const camera::CameraCalibration& calibration,
+    const perception::RoiConfig& roi_config,
+    const VslamPipelineConfig& config
+) {
+    return VslamPipeline(calibration, roi_config, config, NoDetectorTag{});
+}
 
 void VslamPipeline::reset() noexcept {
     this->cone_tracker_.reset();
@@ -108,14 +134,19 @@ PipelineStepResult VslamPipeline::step(
     const cv::Mat& frame_bgr,
     utils::FrameIndex frame_index,
     utils::Duration dt,
-    perception::YoloConeDetector& detector,
     bool reconstruct_track
 ) {
+    if (!this->detector_.has_value()) {
+        throw std::logic_error(
+            "VslamPipeline::step() called on a pipeline created without a YoloConeDetector."
+        );
+    }
+
     PipelineStepResult result;
     const auto vision_start = std::chrono::steady_clock::now();
 
     result.masked_frame = this->roi_mask_.apply(frame_bgr);
-    result.detections = detector.detect(result.masked_frame);
+    result.detections = this->detector_->detect(result.masked_frame);
     result.local_observations = this->ground_projector_.project(result.detections);
     result.tracking =
         this->cone_tracker_.update(result.local_observations, frame_index, dt);

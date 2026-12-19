@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -21,6 +22,7 @@ namespace pipeline {
 
 // Aggregated subsystem configurations required to construct a VslamPipeline (independent of YAML/config I/O).
 struct VslamPipelineConfig {
+    perception::YoloConeDetectorConfig yolo_detector{};
     camera::UncertaintyConfig local_mapper{};
     tracking::ConeTrackerConfig cone_tracker{};
     odometry::OdometryConfig odometry{};
@@ -49,12 +51,20 @@ struct PipelineStepResult {
 };
 
 // Single authoritative coordinator for the online Visual SLAM pipeline:
-// ROI mask -> ConeDetector -> GroundProjector -> ConeTracker -> MonocularOdometry ->
+// ROI mask -> YoloConeDetector -> GroundProjector -> ConeTracker -> MonocularOdometry ->
 // SlamBackend::predict_odometry -> step_map_with_loop_closure -> SlamBackend::update ->
 // GlobalConeMap::sync_optimized_landmarks -> TrackReconstructor.
 class VslamPipeline {
 public:
+    // Online constructor eagerly initializing YoloConeDetector from config.yolo_detector.
     VslamPipeline(
+        const camera::CameraCalibration& calibration,
+        const perception::RoiConfig& roi_config,
+        const VslamPipelineConfig& config = {}
+    );
+
+    // Headless factory omitting YoloConeDetector initialization for synthetic step_with_observations() use.
+    [[nodiscard]] static VslamPipeline create_without_detector(
         const camera::CameraCalibration& calibration,
         const perception::RoiConfig& roi_config,
         const VslamPipelineConfig& config = {}
@@ -68,7 +78,6 @@ public:
         const cv::Mat& frame_bgr,
         utils::FrameIndex frame_index,
         utils::Duration dt,
-        perception::YoloConeDetector& detector,
         bool reconstruct_track = true
     );
 
@@ -105,6 +114,15 @@ public:
     }
 
 private:
+    struct NoDetectorTag {};
+
+    VslamPipeline(
+        const camera::CameraCalibration& calibration,
+        const perception::RoiConfig& roi_config,
+        const VslamPipelineConfig& config,
+        NoDetectorTag
+    );
+
     void step_slam_and_planning(
         utils::FrameIndex frame_index,
         utils::Duration dt,
@@ -113,6 +131,7 @@ private:
     );
 
     perception::RoiMask roi_mask_;
+    std::optional<perception::YoloConeDetector> detector_{};
     camera::GroundProjector ground_projector_;
     tracking::ConeTracker cone_tracker_;
     odometry::MonocularOdometry monocular_odometry_;

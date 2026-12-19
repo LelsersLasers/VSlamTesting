@@ -72,8 +72,8 @@ target_link_libraries(vslam_perception
     PUBLIC
         vslam_camera
         opencv_core
-        opencv_imgproc
     PRIVATE
+        opencv_imgproc
         onnxruntime::onnxruntime
 )
 
@@ -207,9 +207,12 @@ add_library(vslam_pipeline STATIC
 )
 target_include_directories(vslam_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_pipeline PRIVATE ${VSLAM_WARN_FLAGS})
-target_link_libraries(vslam_pipeline PUBLIC
-    vslam_estimator
-    vslam_planning
+target_link_libraries(vslam_pipeline
+    PUBLIC
+        vslam_estimator
+        vslam_planning
+    PRIVATE
+        opencv_imgproc
 )
 
 # 13. Unified top-level YAML system configuration loader.
@@ -333,7 +336,7 @@ vslam_add_test(planning_unit_test unit tests/planning_unit_test.cpp
     vslam_planning
 )
 vslam_add_test(perspective_3d_test unit tests/perspective_3d_test.cpp
-    vslam_ui vslam_perception
+    vslam_ui
 )
 vslam_add_test(landmark_existence_test unit tests/landmark_existence_test.cpp
     vslam_camera_config vslam_estimator

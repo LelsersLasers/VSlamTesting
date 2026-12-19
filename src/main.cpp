@@ -18,7 +18,6 @@
 #include "camera/camera_calibration.hpp"
 #include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
-#include "perception/yolo_cone_detector.hpp"
 #include "pipeline/snapshot_builder.hpp"
 #include "pipeline/tracking_overlay.hpp"
 #include "pipeline/vslam_pipeline.hpp"
@@ -79,7 +78,6 @@ int run_headless(
     cv::VideoCapture& cap,
     utils::Duration frame_dt,
     pipeline::VslamPipeline& vslam_pipeline,
-    perception::YoloConeDetector& detector,
     std::optional<uint64_t> max_frames
 ) {
     cv::Mat frame;
@@ -91,7 +89,7 @@ int run_headless(
 
     while ((!max_frames.has_value() || frames_processed < *max_frames) && cap.read(frame)) {
         const utils::FrameIndex frame_idx{++frames_processed};
-        last_step = vslam_pipeline.step(frame, frame_idx, frame_dt, detector);
+        last_step = vslam_pipeline.step(frame, frame_idx, frame_dt);
         sum_vision_ms += last_step.vision_ms;
         sum_slam_ms += last_step.slam_ms;
         max_slam_ms = std::max(max_slam_ms, last_step.slam_ms);
@@ -154,31 +152,28 @@ int main(int argc, char** argv) {
         ? opts.positional_args[1]
         : sys_cfg.runtime.default_camera_config_path;
 
-    // Parse per-dataset camera configuration YAML once for ROI masking and camera projection.
-    YAML::Node config_root;
-    perception::RoiConfig roi_config;
+    // Parse per-dataset camera configuration YAML and initialize the VSLAM pipeline (including YOLO ONNX model).
     camera::CameraCalibration camera_cal;
-    std::unique_ptr<perception::YoloConeDetector> detector;
+    std::optional<pipeline::VslamPipeline> vslam_pipeline;
     try {
-        config_root = YAML::LoadFile(config_path);
-        roi_config = config::load_roi_config(config_root);
+        const YAML::Node config_root = YAML::LoadFile(config_path);
+        const perception::RoiConfig roi_config = config::load_roi_config(config_root);
         camera_cal = config::load_camera_calibration(config_root);
-        detector = std::make_unique<perception::YoloConeDetector>(sys_cfg.yolo_detector);
+        const pipeline::VslamPipelineConfig pipeline_cfg{
+            .yolo_detector = sys_cfg.yolo_detector,
+            .local_mapper = sys_cfg.local_mapper,
+            .cone_tracker = sys_cfg.cone_tracker,
+            .odometry = sys_cfg.odometry,
+            .global_map = sys_cfg.global_map,
+            .loop_closure = sys_cfg.loop_closure,
+            .slam_backend = sys_cfg.slam_backend,
+            .track_reconstructor = sys_cfg.track_reconstructor
+        };
+        vslam_pipeline.emplace(camera_cal, roi_config, pipeline_cfg);
     } catch (const std::exception& ex) {
         std::println(stderr, "Startup initialization failed ({}): {}", config_path, ex.what());
         return 1;
     }
-
-    const pipeline::VslamPipelineConfig pipeline_cfg{
-        .local_mapper = sys_cfg.local_mapper,
-        .cone_tracker = sys_cfg.cone_tracker,
-        .odometry = sys_cfg.odometry,
-        .global_map = sys_cfg.global_map,
-        .loop_closure = sys_cfg.loop_closure,
-        .slam_backend = sys_cfg.slam_backend,
-        .track_reconstructor = sys_cfg.track_reconstructor
-    };
-    pipeline::VslamPipeline vslam_pipeline(camera_cal, roi_config, pipeline_cfg);
 
     // Open input video stream.
     cv::VideoCapture cap(video_path);
@@ -206,13 +201,13 @@ int main(int argc, char** argv) {
     );
 
     if (opts.headless) {
-        return run_headless(cap, frame_dt, vslam_pipeline, *detector, opts.max_frames);
+        return run_headless(cap, frame_dt, *vslam_pipeline, opts.max_frames);
     }
 
     ui::Viewer viewer(
         camera_cal,
         sys_cfg.ui,
-        vslam_pipeline.roi_mask().mask()
+        vslam_pipeline->roi_mask().mask()
     );
 
     // Run VslamPipeline on a dedicated background worker thread while GLFW/OpenGL/ImGui owns the main thread.
@@ -232,18 +227,14 @@ int main(int argc, char** argv) {
                 cv::Mat frame;
                 if (cap.read(frame)) {
                     const utils::FrameIndex current_frame_index{++frame_counter};
-                    pipeline::PipelineStepResult step_res = vslam_pipeline.step(
-                        frame,
-                        current_frame_index,
-                        frame_dt,
-                        *detector
-                    );
+                    pipeline::PipelineStepResult step_res =
+                        vslam_pipeline->step(frame, current_frame_index, frame_dt);
 
                     cv::Mat detections_frame = pipeline::draw_tracking_overlay(
                         step_res.masked_frame,
                         step_res.detections,
                         step_res.tracking,
-                        vslam_pipeline.ground_projector(),
+                        vslam_pipeline->ground_projector(),
                         sys_cfg.ui.max_coasting_frames
                     );
                     const auto frame_end = std::chrono::steady_clock::now();
@@ -255,7 +246,7 @@ int main(int argc, char** argv) {
                         std::move(detections_frame),
                         total_ms,
                         step_res,
-                        vslam_pipeline,
+                        *vslam_pipeline,
                         sys_cfg.ui.max_coasting_frames
                     );
                     viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
