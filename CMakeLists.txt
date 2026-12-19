@@ -195,7 +195,18 @@ target_link_libraries(vslam_planning PUBLIC
     vslam_loop_closure
 )
 
-# 11. Unified top-level YAML system configuration loader.
+# 12. End-to-end online VSLAM pipeline coordinator (single owner of runtime subsystem handshake).
+add_library(vslam_pipeline STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/vslam_pipeline.cpp"
+)
+target_include_directories(vslam_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(vslam_pipeline PRIVATE ${VSLAM_WARN_FLAGS})
+target_link_libraries(vslam_pipeline PUBLIC
+    vslam_estimator
+    vslam_planning
+)
+
+# 13. Unified top-level YAML system configuration loader.
 add_library(vslam_config STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config/system_config.cpp"
 )
@@ -247,6 +258,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_options(${PROJECT_NAME} PRIVATE ${VSLAM_WARN_FLAGS})
 target_link_libraries(${PROJECT_NAME} PRIVATE
     vslam_config
+    vslam_pipeline
     vslam_ui
     opencv_videoio
 )

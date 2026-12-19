@@ -15,19 +15,12 @@
 #include <yaml-cpp/yaml.h>
 
 #include "camera/camera_calibration.hpp"
-#include "camera/ground_projector.hpp"
 #include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
-#include "estimator/slam_backend.hpp"
-#include "mapping/global_cone_map.hpp"
-#include "odometry/monocular_odometry.hpp"
 #include "perception/classic_cone_detector.hpp"
 #include "perception/cone_detector.hpp"
-#include "perception/detection_projector.hpp"
-#include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
-#include "planning/track_reconstructor.hpp"
-#include "tracking/cone_tracker.hpp"
+#include "pipeline/vslam_pipeline.hpp"
 #include "ui/slam_snapshot.hpp"
 #include "ui/tracking_overlay.hpp"
 #include "ui/viewer.hpp"
@@ -105,14 +98,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const perception::RoiMask roi_mask(roi_config);
-    const camera::GroundProjector local_mapper(camera_cal, sys_cfg.local_mapper);
-    tracking::ConeTracker cone_tracker(camera_cal, sys_cfg.cone_tracker);
-    odometry::MonocularOdometry monocular_odometry(camera_cal, sys_cfg.odometry);
-    mapping::GlobalConeMap global_cone_map(camera_cal, sys_cfg.global_map, roi_mask);
-    loop_closure::LoopCloser loop_closer(sys_cfg.loop_closure);
-    estimator::SlamBackend slam_backend(sys_cfg.slam_backend);
-    planning::TrackReconstructor track_reconstructor(sys_cfg.track_reconstructor);
+    const pipeline::VslamPipelineConfig pipeline_cfg{
+        .local_mapper = sys_cfg.local_mapper,
+        .cone_tracker = sys_cfg.cone_tracker,
+        .odometry = sys_cfg.odometry,
+        .global_map = sys_cfg.global_map,
+        .loop_closure = sys_cfg.loop_closure,
+        .slam_backend = sys_cfg.slam_backend,
+        .track_reconstructor = sys_cfg.track_reconstructor
+    };
+    pipeline::VslamPipeline vslam_pipeline(camera_cal, roi_config, pipeline_cfg);
 
     std::vector<std::string> detector_names;
     detector_names.reserve(detectors.size());
@@ -150,12 +145,7 @@ int main(int argc, char** argv) {
     uint64_t frame_counter = 0;
     auto reset_pipeline = [&]() {
         frame_counter = 0;
-        cone_tracker.reset();
-        monocular_odometry.reset();
-        global_cone_map.reset();
-        loop_closer.reset();
-        slam_backend.reset();
-        track_reconstructor.reset();
+        vslam_pipeline.reset();
     };
 
     cv::Mat frame;
@@ -194,106 +184,37 @@ int main(int argc, char** argv) {
         }
 
         if (should_process) {
-            // Measure perception + local mapping + temporal tracking compute latency.
-            const auto vision_start = std::chrono::steady_clock::now();
-
-            // Mask out skybox above horizon_y and the ego-vehicle polygon.
-            cv::Mat masked_frame = roi_mask.apply(frame);
-
-            // Run the currently selected cone detector on the ROI-masked frame.
-            const std::vector<perception::ConeDetection> cones =
-                detectors[det_idx]->detect(masked_frame);
-
-            // Project detected 2D cones into the local vehicle ground frame with 2x2 covariance.
-            const std::vector<camera::LocalConeObservation> local_cones =
-                perception::project_detections_to_ground(local_mapper, cones);
-
-            // Update temporal cone tracks and covariance-aware data association.
             const utils::FrameIndex current_frame_index{++frame_counter};
-            tracking::TrackingResult tracking_res =
-                cone_tracker.update(local_cones, current_frame_index, frame_dt);
-
-            const auto vision_end = std::chrono::steady_clock::now();
-            const double vision_ms =
-                std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
-
-            // Estimate monocular relative SE(2) motion, associate/update persistent global cone landmarks,
-            // and jointly optimize vehicle poses + cone landmarks in the factor-graph SLAM backend.
-            const auto slam_start = std::chrono::steady_clock::now();
-            const odometry::OdometryResult raw_odom_res =
-                monocular_odometry.update(tracking_res.tracks, current_frame_index, frame_dt);
-            const odometry::OdometryResult predicted_odom_res =
-                slam_backend.predict_odometry(raw_odom_res);
-            const loop_closure::MapLoopClosureStepResult map_lc_res =
-                loop_closure::step_map_with_loop_closure(
-                    global_cone_map,
-                    loop_closer,
-                    tracking_res.tracks,
-                    predicted_odom_res
-                );
-            estimator::SlamBackendResult slam_res = slam_backend.update(
-                monocular_odometry.trajectory(),
-                global_cone_map.landmarks(),
-                map_lc_res.loop_closure
+            pipeline::PipelineStepResult step_res = vslam_pipeline.step(
+                frame,
+                current_frame_index,
+                frame_dt,
+                *detectors[det_idx]
             );
-            if (slam_res.diagnostics.optimized_this_frame) {
-                global_cone_map.sync_optimized_landmarks(
-                    slam_res.optimized_landmarks,
-                    slam_res.optimized_trajectory
-                );
-            }
-            const auto& active_trajectory = !slam_res.optimized_trajectory.empty()
-                ? slam_res.optimized_trajectory
-                : monocular_odometry.trajectory();
-            const geometry::Pose2d current_track_pose = !active_trajectory.empty()
-                ? active_trajectory.back().world_from_vehicle
-                : predicted_odom_res.current_pose;
-            const bool open_track_with_local_tracks =
-                !map_lc_res.loop_closure.diagnostics.lap_completed &&
-                !tracking_res.tracks.empty();
-            const bool should_reconstruct_track =
-                slam_res.diagnostics.optimized_this_frame ||
-                map_lc_res.map.diagnostics.newly_confirmed_count > 0 ||
-                map_lc_res.map.diagnostics.new_landmarks_count > 0 ||
-                map_lc_res.map.diagnostics.matched_count > 0 ||
-                open_track_with_local_tracks ||
-                track_reconstructor.latest_result().boundary_cones.empty();
-            planning::TrackReconstructionResult track_recon_res = should_reconstruct_track
-                ? track_reconstructor.reconstruct(
-                      global_cone_map.landmarks(),
-                      active_trajectory,
-                      map_lc_res.loop_closure,
-                      tracking_res.tracks,
-                      current_track_pose
-                  )
-                : track_reconstructor.latest_result();
-            const auto slam_end = std::chrono::steady_clock::now();
-            const double slam_ms =
-                std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
 
             // Use MonocularOdometry's authoritative frame index so mid-run detector switches stay synchronized
             // with GlobalConeMap::last_observed_frame and SlamBackend::closure_frame_index.
-            const uint64_t pipeline_frame_index = predicted_odom_res.frame_index.value;
+            const uint64_t pipeline_frame_index = step_res.frame_index.value;
             ui::SlamSnapshot slam_snapshot = ui::build_slam_snapshot(
                 pipeline_frame_index,
-                slam_ms,
-                predicted_odom_res,
-                tracking_res.tracks,
-                global_cone_map.landmarks(),
-                map_lc_res.map,
-                map_lc_res.loop_closure,
-                slam_res,
-                monocular_odometry.trajectory(),
-                std::move(track_recon_res),
+                step_res.slam_ms,
+                step_res.predicted_odometry,
+                step_res.tracking.tracks,
+                vslam_pipeline.landmarks(),
+                step_res.map,
+                step_res.loop_closure,
+                step_res.slam,
+                vslam_pipeline.raw_trajectory(),
+                std::move(step_res.track_reconstruction),
                 sys_cfg.ui.max_coasting_frames
             );
 
             // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
             cv::Mat detections_frame = ui::draw_tracking_overlay(
-                masked_frame,
-                cones,
-                tracking_res,
-                local_mapper,
+                step_res.masked_frame,
+                step_res.detections,
+                step_res.tracking,
+                vslam_pipeline.ground_projector(),
                 sys_cfg.ui.max_coasting_frames
             );
             cv::Mat original_bgr = frame.clone();
@@ -305,13 +226,13 @@ int main(int argc, char** argv) {
             viewer.publish_frame_snapshots(
                 ui::VisionSnapshot{
                     .frame_index = pipeline_frame_index,
-                    .compute_ms = vision_ms,
+                    .compute_ms = step_res.vision_ms,
                     .total_ms = total_ms,
                     .original_bgr = std::move(original_bgr),
                     .detections_bgr = std::move(detections_frame),
-                    .tracks = std::move(tracking_res.tracks),
-                    .associations = std::move(tracking_res.observation_associations),
-                    .diagnostics = tracking_res.diagnostics
+                    .tracks = std::move(step_res.tracking.tracks),
+                    .associations = std::move(step_res.tracking.observation_associations),
+                    .diagnostics = step_res.tracking.diagnostics
                 },
                 std::move(slam_snapshot)
             );
