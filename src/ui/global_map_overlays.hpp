@@ -37,7 +37,8 @@ void draw_reconstructed_track_and_spline_2d(
     bool use_spline_boundaries,
     bool show_raw_chords,
     bool show_spline,
-    utils::Length max_rail_segment_length
+    utils::Length max_rail_segment_length,
+    bool show_details = false
 );
 
 // Draws transient before/after loop-closure trajectory and landmark shift overlays.
@@ -82,5 +83,11 @@ void draw_speed_color_legend(
 
 // Renders the wrapped bottom telemetry strip without horizontal clipping.
 void draw_telemetry_footer(const TelemetryFooterLines& lines);
+
+// Computes vertical height of the compact 1-line bottom status strip.
+[[nodiscard]] float compute_compact_telemetry_bar_height() noexcept;
+
+// Renders a compact 1-line bottom status strip maximizing map canvas space.
+void draw_compact_telemetry_bar(const SlamFrameData& snapshot);
 
 } // namespace ui

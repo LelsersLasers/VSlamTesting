@@ -51,7 +51,8 @@ void draw_reconstructed_track_and_spline_2d(
     bool use_spline_boundaries,
     bool show_raw_chords,
     bool show_spline,
-    utils::Length max_rail_segment_length
+    utils::Length max_rail_segment_length,
+    bool show_details
 ) {
     if ((!show_track_edges && !show_spline) || !track.has_valid_spline()) {
         return;
@@ -61,7 +62,7 @@ void draw_reconstructed_track_and_spline_2d(
         const bool render_splines = use_spline_boundaries && track.has_valid_boundary_corridor();
 
         if (render_splines && track.corridor_samples.size() >= 2) {
-            const ImU32 corridor_fill = IM_COL32(75, 165, 210, 18);
+            const ImU32 corridor_fill = IM_COL32(75, 165, 210, 14);
             const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
             for (size_t i = 1; i < cs.size(); ++i) {
                 draw_list->AddQuadFilled(
@@ -74,14 +75,16 @@ void draw_reconstructed_track_and_spline_2d(
             }
         }
 
-        const ImU32 gate_col = IM_COL32(125, 155, 195, 58);
-        for (const UiTrackGate& g : track.gates) {
-            draw_list->AddLine(
-                viewport.to_screen(g.left_position),
-                viewport.to_screen(g.right_position),
-                gate_col,
-                1.0f
-            );
+        if (show_details) {
+            const ImU32 gate_col = IM_COL32(125, 155, 195, 58);
+            for (const UiTrackGate& g : track.gates) {
+                draw_list->AddLine(
+                    viewport.to_screen(g.left_position),
+                    viewport.to_screen(g.right_position),
+                    gate_col,
+                    1.0f
+                );
+            }
         }
 
         auto draw_boundary_polyline = [&](const std::vector<utils::Position2d>& boundary,
@@ -115,7 +118,7 @@ void draw_reconstructed_track_and_spline_2d(
 
         if (!render_splines || show_raw_chords) {
             const uint8_t alpha = render_splines ? 80 : 185;
-            const float width_px = render_splines ? 1.1f : 2.0f;
+            const float width_px = render_splines ? 1.1f : 1.8f;
             draw_boundary_polyline(
                 track.left_boundary,
                 cone_color_to_imgui(utils::ConeColor::Blue, alpha),
@@ -130,10 +133,11 @@ void draw_reconstructed_track_and_spline_2d(
 
         if (render_splines && track.corridor_samples.size() >= 2) {
             const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
-            const ImU32 left_solid = cone_color_to_imgui(utils::ConeColor::Blue, 215);
+            const ImU32 left_solid = cone_color_to_imgui(utils::ConeColor::Blue, 225);
             const ImU32 left_bridged = cone_color_to_imgui(utils::ConeColor::Blue, 130);
-            const ImU32 right_solid = cone_color_to_imgui(utils::ConeColor::Yellow, 215);
+            const ImU32 right_solid = cone_color_to_imgui(utils::ConeColor::Yellow, 225);
             const ImU32 right_bridged = cone_color_to_imgui(utils::ConeColor::Yellow, 130);
+            const float rail_w = std::clamp(0.28f * viewport.px_per_m, 1.5f, 2.3f);
 
             for (size_t i = 1; i < cs.size(); ++i) {
                 const bool dash_on = ((i / 2) % 2) == 0;
@@ -143,7 +147,7 @@ void draw_reconstructed_track_and_spline_2d(
                         viewport.to_screen(cs[i - 1].left_position),
                         viewport.to_screen(cs[i].left_position),
                         l_gap ? left_bridged : left_solid,
-                        l_gap ? 1.6f : 2.2f
+                        l_gap ? std::max(1.2f, rail_w * 0.75f) : rail_w
                     );
                 }
                 const bool r_gap = cs[i - 1].right_gap_bridged || cs[i].right_gap_bridged;
@@ -152,20 +156,22 @@ void draw_reconstructed_track_and_spline_2d(
                         viewport.to_screen(cs[i - 1].right_position),
                         viewport.to_screen(cs[i].right_position),
                         r_gap ? right_bridged : right_solid,
-                        r_gap ? 1.6f : 2.2f
+                        r_gap ? std::max(1.2f, rail_w * 0.75f) : rail_w
                     );
                 }
             }
         }
 
-        for (const utils::Position2d& outlier_pos : track.outlier_positions) {
-            draw_list->AddCircle(
-                viewport.to_screen(outlier_pos),
-                8.0f,
-                IM_COL32(255, 135, 55, 200),
-                16,
-                1.6f
-            );
+        if (show_details) {
+            for (const utils::Position2d& outlier_pos : track.outlier_positions) {
+                draw_list->AddCircle(
+                    viewport.to_screen(outlier_pos),
+                    7.0f,
+                    IM_COL32(255, 135, 55, 200),
+                    16,
+                    1.5f
+                );
+            }
         }
     }
 
@@ -173,7 +179,7 @@ void draw_reconstructed_track_and_spline_2d(
         return;
     }
 
-    if (track.centerline_points.size() >= 2) {
+    if (show_details && track.centerline_points.size() >= 2) {
         const ImU32 center_col = IM_COL32(180, 215, 240, 95);
         for (size_t i = 1; i < track.centerline_points.size(); ++i) {
             draw_list->AddLine(
@@ -592,6 +598,36 @@ void draw_telemetry_footer(const TelemetryFooterLines& lines) {
     ImGui::TextUnformatted(lines.closure_line.c_str());
     ImGui::TextUnformatted(lines.track_line.c_str());
     ImGui::PopTextWrapPos();
+}
+
+float compute_compact_telemetry_bar_height() noexcept {
+    return ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y + 6.0f;
+}
+
+void draw_compact_telemetry_bar(const SlamFrameData& snapshot) {
+    const UiTelemetrySummary& tel = snapshot.telemetry;
+    const std::string speed_str = (!tel.smoothed_speed.has_value() || tel.scale_is_unavailable)
+        ? std::string("N/A")
+        : std::format("{:.1f} m/s", utils::siValue(*tel.smoothed_speed));
+    const std::string lap_str = tel.lap_completed
+        ? std::format("Lap #{} ({:.0f}m)", tel.completed_lap_count, utils::siValue(tel.total_distance))
+        : std::format("Lap 1 ({:.0f}m)", utils::siValue(tel.current_lap_distance));
+
+    ImGui::PushStyleColor(ImGuiCol_Text, estimator_state_color(tel.estimator_state));
+    ImGui::TextUnformatted(tel.estimator_state_label.c_str());
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::Text(
+        "| %s | Pose (%.1f, %.1f, %+.0f deg) | Cones %zuC/%zuT | %s | Track %.0fm",
+        speed_str.c_str(),
+        utils::siValue(snapshot.current_pose.x()),
+        utils::siValue(snapshot.current_pose.y()),
+        utils::degValue(snapshot.current_pose.yaw),
+        tel.confirmed_landmarks,
+        tel.tentative_landmarks,
+        lap_str.c_str(),
+        utils::siValue(tel.spline_arc_length)
+    );
 }
 
 } // namespace ui
