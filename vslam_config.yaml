@@ -4,18 +4,23 @@
 # Per-dataset camera intrinsics, extrinsics, video metadata, and ROI polygons
 # remain in `input/<dataset>/camera_config.yaml`.
 #
-# This top-level file centralizes every physical, algorithmic, noise-model,
-# tracking, odometry, mapping, loop-closure, factor-graph SLAM, track-planning,
-# and visualization parameter in the system.
-#
-# Convention:
+# Organization:
+#   - `runtime`, `physical_constants`, and `shared` sit at the top level.
+#     `shared:` parameters are propagated into every consuming subsystem so
+#     coupled thresholds never silently drift out of sync.
+#   - Every subsystem section is split into two explicit tiers:
+#       * `knobs:`    Engineering knobs — high-impact parameters meant for
+#                     routine tuning (detector thresholds, ranges, gates,
+#                     window sizes, track widths, UI display settings).
+#       * `internal:` Internal algorithmic parameters — solver tolerances,
+#                     conditioning floors, log-odds / scoring sub-weights, and
+#                     heuristic margins that are rarely touched outside
+#                     algorithmic development.
 #   - Unit suffixes on keys make dimensions explicit:
 #       _m (meters), _m2 (m^2), _deg (degrees), _rad (radians), _rad2 (rad^2),
 #       _mps (m/s), _mps2 (m/s^2), _radps (rad/s), _radps2 (rad/s^2),
 #       _inv_m (1/m), _s (seconds), _hz (Hz), _px (pixels), _px2 (px^2),
 #       _frames (video frames), _ratio / _sigma / _weight (dimensionless).
-#   - `shared:` parameters are propagated into every consuming subsystem so
-#     coupled thresholds never silently drift out of sync.
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -23,13 +28,10 @@
 # ------------------------------------------------------------------------------
 runtime:
   # Default video path when no CLI positional argument is supplied.
-  # Units: filesystem path. Impact: Selects default dataset for `./build/vslam`.
   default_video_path: "input/chalmers_fsg24_trackdrive/video.mp4"
   # Default camera calibration YAML when no 2nd CLI argument is supplied.
-  # Units: filesystem path. Impact: Must match `default_video_path`.
   default_camera_config_path: "input/chalmers_fsg24_trackdrive/camera_config.yaml"
   # Fallback frame rate if video container metadata reports <= 0 FPS.
-  # Units: Hz (frames/s). Impact: Sets prediction dt and real-time playback pacing.
   fallback_fps_hz: 24.0
 
 # ------------------------------------------------------------------------------
@@ -37,18 +39,11 @@ runtime:
 # ------------------------------------------------------------------------------
 physical_constants:
   cones:
-    # Standard small cone height (Blue, Yellow, Small Orange).
-    # Units: meters (m). Impact: Scales 3D cone rendering and projective calibration.
+    # Standard small cone height and half base width (Blue, Yellow, Small Orange).
     small_height_m: 0.325
-    # Half of the 0.228 m small-cone base width.
-    # Units: meters (m). Impact: Shifts ground-plane ray hit from front base edge
-    #   to true cone center; too small biases depth closer, too large farther.
     small_base_radius_m: 0.114
-    # Standard BigOrange start/finish gate cone height.
-    # Units: meters (m). Impact: Scales 3D BigOrange rendering and height checks.
+    # Standard BigOrange start/finish gate cone height and half base width.
     big_orange_height_m: 0.505
-    # Half of the 0.285 m BigOrange base width.
-    # Units: meters (m). Impact: Front-base-edge offset for BigOrange ground projection.
     big_orange_base_radius_m: 0.1425
 
 # ------------------------------------------------------------------------------
@@ -56,73 +51,37 @@ physical_constants:
 # ------------------------------------------------------------------------------
 shared:
   # Minimum frame gap distinguishing Pass 2+ re-observations from Pass 1.
-  # Units: frames. Impact: Propagated to GlobalConeMap, LoopCloser, SlamBackend.
-  #   Too low risks false loop closures in slow hairpins; too high delays lap closure.
   reobservation_min_frame_gap_frames: 90
   # Frames to keep closed-loop mode active after the last verified inter-pass match.
-  # Units: frames. Impact: Propagated to GlobalConeMap & LoopCloser; bridges brief occlusions.
   closed_loop_hold_frames: 45
   # Frame recency window locking a landmark to its latest TrackId (anti-hijack guard).
-  # Units: frames. Impact: Propagated to GlobalConeMap & LoopCloser; higher resists
-  #   track swaps but slows recovery if a track ID genuinely drifts.
   recent_track_lock_frames: 5
   # Max vehicle heading difference between passes for inter-pass association/merging.
-  # Units: degrees (deg). Impact: Propagated to GlobalConeMap, LoopCloser, SlamBackend;
-  #   rejects opposite-direction false matches across adjacent track legs.
   max_inter_pass_heading_diff_deg: 35.0
 
   color_matching:
-    # Additive association cost when either reference or observation color is Unknown.
-    # Units: dimensionless Mahalanobis-equivalent cost. Impact: Propagated to ConeTracker
-    #   & GlobalConeMap; higher makes Unknown detections harder to match.
+    # Additive association costs and confidence threshold for cone color matching.
     unknown_color_penalty: 0.35
-    # Additive cost for matching Orange <-> BigOrange (tolerates height-boundary toggling).
-    # Units: dimensionless cost. Impact: Keeps start/finish gate tracks unbroken.
     orange_variant_penalty: 0.20
-    # Additive cost for low-confidence conflicting colors (e.g. Blue vs Yellow) on tentative tracks.
-    # Units: dimensionless cost. Impact: Softly discourages color flips before confirmation.
     low_confidence_color_mismatch_penalty: 2.0
-    # Confidence threshold at/above which conflicting colors are hard-rejected.
-    # Units: probability [0, 1]. Impact: Lower rejects more noisy detections; higher risks color swaps.
     confident_color_threshold: 0.50
-    # Minimum weight floor when accumulating color evidence histograms.
-    # Units: dimensionless weight. Impact: Prevents zero-weight stagnation for low-conf detections.
     min_color_evidence_weight: 0.10
 
   cone_noise_model:
-    # Physical cone-base longitudinal depth std dev floor added in quadrature to Sigma_xx.
-    # Units: meters (m). Impact: Propagated to SE(2) Registration & SlamBackend; prevents
-    #   over-trusting very close detections in longitudinal motion estimation.
+    # Physical cone-base std dev floors and covariance ceiling shared by Odometry & SLAM.
     longitudinal_sigma_floor_m: 0.05
-    # Physical cone-base lateral centroid std dev floor added to Schur-complement lateral variance.
-    # Units: meters (m). Impact: Propagated to SE(2) Registration & SlamBackend; governs
-    #   bearing/yaw precision in corners.
     lateral_sigma_floor_m: 0.035
-    # Fraction of radial-to-lateral variance retained for independent per-cone depth jitter.
-    # Units: dimensionless ratio. Impact: Propagated to SE(2) Registration & SlamBackend;
-    #   higher relaxes off-axis bearing rigidity.
     uncorrelated_radial_lateral_weight: 0.0035
-    # Maximum 2x2 observation covariance trace/eigenvalue accepted in odometry and SLAM factors.
-    # Units: m^2. Impact: Rejects extreme near-horizon observations before they corrupt poses.
     max_observation_variance_m2: 6.25
 
   landmark_fusion:
-    # Fisher information discount factor for correlated multi-frame observations.
-    # Units: dimensionless (0, 1]. Impact: Propagated to GlobalConeMap & SlamBackend;
-    #   lower prevents overconfident covariance collapse from consecutive frames.
+    # Correlated multi-frame information gain and minimum positional sigma floor.
     repeated_observation_information_gain: 0.65
-    # Post-fusion / post-solve minimum positional std dev floor on landmark marginals.
-    # Units: meters (m). Impact: Propagated to GlobalConeMap & SlamBackend; preserves
-    #   realistic uncertainty ellipses and healthy gating margins.
     min_landmark_positional_sigma_m: 0.04
 
   fallback_relative_pose:
-    # Per-frame translational std dev for coasting/unobservable odometry steps.
-    # Units: meters (m). Impact: Propagated to MonocularOdometry & SlamBackend; higher
-    #   lets SLAM deform coasting segments more freely to fit landmarks.
+    # Per-frame uncertainty for coasting/unobservable odometry steps.
     trans_sigma_m: 0.25
-    # Per-frame yaw std dev for coasting/unobservable odometry steps.
-    # Units: degrees (deg). Impact: Propagated to MonocularOdometry & SlamBackend.
     yaw_sigma_deg: 3.5
 
 # ------------------------------------------------------------------------------
@@ -130,901 +89,722 @@ shared:
 # ------------------------------------------------------------------------------
 perception:
   yolo:
-    # Path to Ultralytics YOLO ONNX model weights.
-    # Units: filesystem path. Impact: Selects trained cone detection network.
-    model_path: "models/yolov9t_fsoco.onnx"
-    # Square letterbox network input resolution.
-    # Units: pixels (px). Impact: Must match ONNX model export; larger improves far cones but slows CPU.
-    input_size_px: 640
-    # ONNX Runtime intra-op CPU thread count.
-    # Units: threads. Impact: Higher reduces inference latency up to physical core count.
-    num_threads: 4
-    # Minimum class probability to retain a raw anchor prediction.
-    # Units: probability [0, 1]. Impact: Lower detects farther/faint cones but adds false positives.
-    confidence_threshold: 0.35
-    # Greedy class-agnostic Non-Maximum Suppression IoU threshold.
-    # Units: IoU ratio [0, 1]. Impact: Lower suppresses nearby overlapping boxes more aggressively.
-    nms_iou_threshold: 0.45
-    # Neutral gray RGB fill value used for letterbox padding.
-    # Units: 8-bit pixel intensity [0, 255]. Impact: Matches Ultralytics training padding (114).
-    letterbox_fill_gray: 114
-    # ONNX graph input/output tensor names.
-    # Units: string identifiers. Impact: Must match exported ONNX graph bindings.
-    input_tensor_name: "images"
-    output_tensor_name: "output0"
-    # FSOCO class index mapping for each cone color.
-    # Units: integer class IDs. Impact: Maps network output channels to ConeColor enum.
-    blue_class_id: 0
-    big_orange_class_id: 1
-    orange_class_id: 2
-    yellow_class_id: 4
+    # --- Engineering Knobs ---
+    knobs:
+      model_path: "models/yolov9t_fsoco.onnx"
+      input_size_px: 640
+      num_threads: 4
+      confidence_threshold: 0.35
+      nms_iou_threshold: 0.45
+
+    # --- Internal Algorithmic Parameters ---
+    internal:
+      letterbox_fill_gray: 114
+      input_tensor_name: "images"
+      output_tensor_name: "output0"
+      blue_class_id: 0
+      big_orange_class_id: 1
+      orange_class_id: 2
+      yellow_class_id: 4
 
   classic:
-    # Minimum raw contour area before stripe pairing.
-    # Units: px^2. Impact: Suppresses tiny HSV speckle contours.
-    min_blob_area_px2: 18.0
-    # Minimum paired blob area (including bridged stripe area).
-    # Units: px^2. Impact: Rejects small background fragments.
-    min_cone_area_px2: 35.0
-    # Minimum valid bounding box width and height.
-    # Units: pixels (px). Impact: Filters sub-cone noise blobs.
-    min_width_px: 5
-    min_height_px: 8
-    # Upright cone bounding-box height/width aspect ratio bounds.
-    # Units: dimensionless ratio (h/w). Impact: Rejects flat or overly thin non-cone shapes.
-    min_aspect_ratio: 1.05
-    max_aspect_ratio: 2.80
-    # Triangular fill ratio area/(w*h) bounds.
-    # Units: dimensionless ratio [0, 1]. Impact: Rejects sparse noise (<min) and solid rectangles (>max).
-    min_fill_ratio: 0.28
-    max_fill_ratio: 0.85
-    # Vertical stripe-chaining overlap/gap and horizontal alignment tolerances.
-    # Units: pixels (px) and dimensionless scale. Impact: Governs re-joining cones split by white/black stripes.
-    min_stripe_vertical_overlap_px: -4
-    min_stripe_gap_allowance_px: 14
-    stripe_gap_height_scale: 1.8
-    stripe_center_dx_margin_px: 4
-    stripe_min_width_tolerance_px: 0
-    # Reference resolution for perspective linear height bounds.
-    # Units: pixels (px). Impact: Scales height bounds proportionally to actual frame height.
-    reference_frame_height_px: 1080.0
-    # Linear perspective height bounds (at reference_frame_height_px): h(y_n) = base + slope * y_n.
-    # Units: pixels (px). Impact: Rejects physically implausible cone sizes at each image row.
-    min_expected_height_base_px: 7.0
-    min_expected_height_slope_px: 45.0
-    max_expected_height_base_px: 28.0
-    max_expected_height_slope_px: 250.0
-    # Perspective height threshold separating BigOrange from small Orange cones.
-    # Units: pixels (px). Impact: Higher classifies fewer orange cones as BigOrange.
-    big_orange_height_base_px: 16.0
-    big_orange_height_slope_px: 135.0
-    # Synthetic confidence mapping from fill ratio: min(max_confidence, fill_ratio * scale).
-    # Units: dimensionless. Impact: Scales classic detector confidence for downstream color weighting.
-    confidence_fill_scale: 1.4
-    max_confidence: 0.99
-    # Morphological opening (ellipse) and closing (vertical rect) structuring element sizes.
-    # Units: pixels (px). Impact: Opening removes speckles; closing bridges narrow horizontal stripes.
-    morph_open_kernel_size_px: 3
-    morph_close_kernel_width_px: 5
-    morph_close_kernel_height_px: 11
-    # OpenCV HSV segmentation bands (H in [0,179], S & V in [0,255]).
-    # Units: OpenCV HSV integers. Impact: Controls color segmentation sensitivity under varying lighting.
-    hsv_blue:
-      h_min: 98
-      s_min: 75
-      v_min: 45
-      h_max: 135
-      s_max: 255
-      v_max: 255
-    hsv_yellow:
-      h_min: 18
-      s_min: 95
-      v_min: 70
-      h_max: 36
-      s_max: 255
-      v_max: 255
-    hsv_orange_low:
-      h_min: 2
-      s_min: 150
-      v_min: 100
-      h_max: 15
-      s_max: 255
-      v_max: 255
-    hsv_orange_high:
-      h_min: 170
-      s_min: 150
-      v_min: 100
-      h_max: 179
-      s_max: 255
-      v_max: 255
+    # --- Engineering Knobs ---
+    knobs:
+      min_blob_area_px2: 18.0
+      min_cone_area_px2: 35.0
+      min_width_px: 5
+      min_height_px: 8
+      min_aspect_ratio: 1.05
+      max_aspect_ratio: 2.80
+      min_fill_ratio: 0.28
+      max_fill_ratio: 0.85
+      hsv_blue:
+        h_min: 98
+        s_min: 75
+        v_min: 45
+        h_max: 135
+        s_max: 255
+        v_max: 255
+      hsv_yellow:
+        h_min: 18
+        s_min: 95
+        v_min: 70
+        h_max: 36
+        s_max: 255
+        v_max: 255
+      hsv_orange_low:
+        h_min: 2
+        s_min: 150
+        v_min: 100
+        h_max: 15
+        s_max: 255
+        v_max: 255
+      hsv_orange_high:
+        h_min: 170
+        s_min: 150
+        v_min: 100
+        h_max: 179
+        s_max: 255
+        v_max: 255
+
+    # --- Internal Algorithmic Parameters ---
+    internal:
+      min_stripe_vertical_overlap_px: -4
+      min_stripe_gap_allowance_px: 14
+      stripe_gap_height_scale: 1.8
+      stripe_center_dx_margin_px: 4
+      stripe_min_width_tolerance_px: 0
+      reference_frame_height_px: 1080.0
+      min_expected_height_base_px: 7.0
+      min_expected_height_slope_px: 45.0
+      max_expected_height_base_px: 28.0
+      max_expected_height_slope_px: 250.0
+      big_orange_height_base_px: 16.0
+      big_orange_height_slope_px: 135.0
+      confidence_fill_scale: 1.4
+      max_confidence: 0.99
+      morph_open_kernel_size_px: 3
+      morph_close_kernel_width_px: 5
+      morph_close_kernel_height_px: 11
 
 # ------------------------------------------------------------------------------
 # 5. Local Ground-Plane Mapping & Uncertainty Propagation
 # ------------------------------------------------------------------------------
 local_mapping:
-  # Minimum horizontal/vertical base-pixel std dev floors.
-  # Units: pixels (px). Impact: Sets baseline ground covariance; sigma_v dominates depth uncertainty.
-  min_pixel_sigma_u_px: 2.0
-  min_pixel_sigma_v_px: 2.5
-  # Fraction of bbox width/height used for pixel std dev: max(min_sigma, frac * size).
-  # Units: dimensionless ratio. Impact: Scales pixel uncertainty with apparent cone size.
-  bbox_fraction_sigma: 0.08
-  # Lower clamp on detection confidence in 1/sqrt(conf) uncertainty inflation.
-  # Units: probability [0, 1]. Impact: Caps max covariance inflation for very low-confidence detections.
-  min_confidence_for_scaling: 0.25
-  # Tikhonov diagonal regularization added to projected 2x2 ground covariance.
-  # Units: m^2. Impact: Guarantees strict positive definiteness at all ranges.
-  covariance_regularization_m2: 1.0e-4
-  # Unmodeled dynamic chassis pitch/roll std dev propagated into ground covariance.
-  # Units: degrees (deg). Impact: Dominates radial range uncertainty over bumps/braking.
-  dynamic_pitch_sigma_deg: 0.5
-  dynamic_roll_sigma_deg: 0.5
-  # Maximum Euclidean ground-plane projection distance; farther detections are discarded.
-  # Units: meters (m). Impact: Rejects extreme near-horizon noise.
-  max_range_m: 60.0
-  # Horizon rejection cutoff on vehicle-frame ray Z component (ray_veh.z >= cutoff rejected).
-  # Units: dimensionless unit-ray Z. Impact: Prevents unbounded ground projection near horizon.
-  horizon_ray_z_cutoff: -1.0e-4
+  # --- Engineering Knobs ---
+  knobs:
+    max_range_m: 60.0
+    dynamic_pitch_sigma_deg: 0.5
+    dynamic_roll_sigma_deg: 0.5
+    min_pixel_sigma_u_px: 2.0
+    min_pixel_sigma_v_px: 2.5
+
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    bbox_fraction_sigma: 0.08
+    min_confidence_for_scaling: 0.25
+    covariance_regularization_m2: 1.0e-4
+    horizon_ray_z_cutoff: -1.0e-4
 
 # ------------------------------------------------------------------------------
 # 6. Temporal Cone Tracking (4D Constant-Velocity Kalman Filter + Hungarian)
 # ------------------------------------------------------------------------------
 tracking:
-  # Mahalanobis and Euclidean gating thresholds for track-to-observation association.
-  # Units: sigma (dimless) and meters (m). Impact: Tighter reduces false merges; looser tolerates jitter.
-  mahalanobis_gate_sigma: 3.5
-  max_association_distance_m: 3.2
-  # Margin within which competing tracks/observations trigger ambiguity rejection.
-  # Units: sigma (dimless) and meters (m). Impact: Prevents ID swaps in dense cone clusters.
-  ambiguous_mahalanobis_margin_sigma: 0.60
-  min_ambiguous_observation_separation_m: 0.15
-  # Additive assignment cost biases preferring Confirmed > Tentative > Lost tracks.
-  # Units: dimensionless cost. Impact: Stabilizes established track IDs against transient detections.
-  tentative_state_cost_bias: 0.12
-  lost_state_cost_bias: 0.25
-  # Track lifecycle confirmation and pruning thresholds.
-  # Units: frames / hits. Impact: Higher min_hits filters transient false positives; higher max_lost survives longer occlusions.
-  min_hits_to_confirm: 3
-  min_hits_for_initial_velocity: 2
-  max_tentative_misses_frames: 1
-  misses_to_lost_frames: 2
-  max_lost_misses_frames: 6
-  max_out_of_fov_misses_frames: 2
-  # Motion model & FPS-invariant CWNA maneuver/cornering process noise parameters.
-  # Units: m/s, m/s^2, rad/s^2, rad/s, s, m^2, dimless. Impact: Controls Kalman prediction spread and cornering continuity.
-  default_ego_forward_speed_mps: 5.0
-  initial_velocity_sigma_mps: 6.0
-  longitudinal_accel_sigma_mps2: 8.0
-  lateral_accel_sigma_mps2: 8.0
-  yaw_accel_sigma_radps2: 2.5
-  yaw_rate_sigma_radps: 0.30
-  maneuver_correlation_time_s: 0.20
-  position_process_variance_floor_m2: 1.0e-3
-  coasting_velocity_damping: 0.92
-  # Prediction timestep safety clamps.
-  # Units: seconds (s). Impact: Guards against zero or huge dt jumps.
-  min_prediction_dt_s: 1.0e-3
-  max_prediction_dt_s: 0.5
-  # Camera FOV inclusion margins for out-of-FOV track pruning.
-  # Units: meters (m) and degrees (deg). Impact: Larger retains edge-of-frame tracks longer.
-  fov_min_x_margin_m: 0.25
-  fov_half_angle_margin_deg: 6.0
+  # --- Engineering Knobs ---
+  knobs:
+    mahalanobis_gate_sigma: 3.5
+    max_association_distance_m: 3.2
+    min_hits_to_confirm: 3
+    max_tentative_misses_frames: 1
+    misses_to_lost_frames: 2
+    max_lost_misses_frames: 6
+    max_out_of_fov_misses_frames: 2
+    default_ego_forward_speed_mps: 5.0
+
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    ambiguous_mahalanobis_margin_sigma: 0.60
+    min_ambiguous_observation_separation_m: 0.15
+    tentative_state_cost_bias: 0.12
+    lost_state_cost_bias: 0.25
+    min_hits_for_initial_velocity: 2
+    initial_velocity_sigma_mps: 6.0
+    longitudinal_accel_sigma_mps2: 8.0
+    lateral_accel_sigma_mps2: 8.0
+    yaw_accel_sigma_radps2: 2.5
+    yaw_rate_sigma_radps: 0.30
+    maneuver_correlation_time_s: 0.20
+    position_process_variance_floor_m2: 1.0e-3
+    coasting_velocity_damping: 0.92
+    min_prediction_dt_s: 1.0e-3
+    max_prediction_dt_s: 0.5
+    fov_min_x_margin_m: 0.25
+    fov_half_angle_margin_deg: 6.0
 
 # ------------------------------------------------------------------------------
 # 7. Monocular Odometry & SE(2) Registration
 # ------------------------------------------------------------------------------
 odometry:
   filter:
-    # Consecutive registration failures spent coasting (Degraded) before Lost.
-    # Units: frames. Impact: Higher bridges longer perception dropouts before declaring Lost.
-    max_degraded_frames: 3
-    # Per-frame decay multiplier on speed, accel, and yaw rate while coasting.
-    # Units: dimensionless/frame. Impact: Lower decays coasted motion to standstill faster.
-    coasting_velocity_damping: 0.85
-    # EMA time constant for yaw-rate smoothing.
-    # Units: seconds (s). Impact: Higher smooths noise more but adds yaw-rate phase lag.
-    yaw_rate_smoothing_tau_s: 0.15
-    # Quality weight scaling filter gains on WeakGeometry frames.
-    # Units: dimensionless (0, 1]. Impact: Lower downweights noisy weak-geometry steps.
-    weak_geometry_smoothing_factor: 0.45
-    # Huber-gated alpha-beta longitudinal speed filter parameters (normalized to nominal_frame_rate_hz).
-    # Units: dimless, m/s^2, m/s. Impact: Balances zero-lag acceleration tracking vs spike rejection.
-    speed_filter_alpha: 0.28
-    speed_filter_beta: 0.045
-    accel_damping: 0.90
-    max_longitudinal_accel_mps2: 12.0
-    speed_innovation_huber_mps: 1.8
-    # Timestep clamps, standstill deadband, and reference frame rate for gain invariance.
-    # Units: seconds (s), meters (m), Hz. Impact: Prevents standstill sign chatter and normalizes across FPS.
-    min_step_dt_s: 1.0e-3
-    max_step_dt_s: 0.5
-    standstill_deadband_m: 1.0e-3
-    nominal_frame_rate_hz: 30.0
+    # --- Engineering Knobs ---
+    knobs:
+      max_degraded_frames: 3
+      yaw_rate_smoothing_tau_s: 0.15
+      max_longitudinal_accel_mps2: 12.0
+      nominal_frame_rate_hz: 30.0
+
+    # --- Internal Algorithmic Parameters ---
+    internal:
+      coasting_velocity_damping: 0.85
+      weak_geometry_smoothing_factor: 0.45
+      speed_filter_alpha: 0.28
+      speed_filter_beta: 0.045
+      accel_damping: 0.90
+      speed_innovation_huber_mps: 1.8
+      min_step_dt_s: 1.0e-3
+      max_step_dt_s: 0.5
+      standstill_deadband_m: 1.0e-3
 
   registration:
-    # Inlier count & consensus pool thresholds.
-    # Units: correspondences / frames. Impact: Controls minimum geometric support for valid SE(2) pose.
-    min_inliers: 2
-    min_well_constrained_inliers: 3
-    max_consensus_candidates: 14
-    min_track_consecutive_hits: 2
-    # Maximum cone range included in registration.
-    # Units: meters (m). Impact: Excludes noisy distant cones from frame-to-frame motion.
-    max_registration_range_m: 28.0
-    # 2-point minimal subset baseline and spatial spread checks.
-    # Units: meters (m). Impact: Rejects collinear/clustered degenerate cone geometry.
-    min_pair_baseline_m: 0.50
-    max_pair_distance_mismatch_m: 1.20
-    min_spatial_spread_m: 0.40
-    # Non-holonomic circular-arc lateral constraint sigma on dy - 0.5 * dx * dpsi.
-    # Units: meters (m). Impact: Tighter enforces Ackermann no-sideslip kinematics.
-    nonholonomic_lateral_sigma_m: 0.003
-    # Pitch-decoupled longitudinal ridge regression parameters (separates chassis pitch from dx).
-    # Units: m, 1/m, dimless, count. Impact: Eliminates braking/bump pitch-induced speed spikes.
-    longitudinal_depth_scale_m: 5.0
-    pitch_coupling_sigma_inv_m: 0.0012
-    min_pitch_decoupling_depth_span_m: 2.0
-    pitch_decoupling_huber_threshold_m: 0.08
-    pitch_decoupling_min_depth_m: 1.5
-    pitch_decoupling_depth_noise_scale: 0.60
-    pitch_decoupling_min_correspondences: 3
-    pitch_decoupling_irls_iterations: 4
-    pitch_polish_dx_anchor_info: 1.0e6
-    # Robust gating and outlier-ratio rejection.
-    # Units: sigma (dimless), ratio, count. Impact: Controls outlier rejection sensitivity.
-    consensus_mahalanobis_gate_sigma: 3.2
-    inlier_mahalanobis_gate_sigma: 3.0
-    huber_threshold_sigma: 1.8
-    min_inlier_ratio: 0.35
-    min_candidates_for_inlier_ratio_check: 4
-    # Weighted SE(2) Levenberg-Marquardt refinement schedule.
-    # Units: iterations, step norm, dimless damping. Impact: Controls convergence speed and stability.
-    max_iterations: 12
-    convergence_step_tol: 1.0e-6
-    lm_initial_damping: 1.0e-3
-    lm_min_damping: 1.0e-7
-    lm_max_damping: 1.0e4
-    lm_damping_decrease_factor: 0.5
-    lm_damping_increase_factor: 4.0
-    # Hessian conditioning thresholds.
-    # Units: dimensionless condition number. Impact: Flags WeakGeometry or rejects DegenerateGeometry.
-    max_condition_number: 1.0e5
-    weak_condition_number: 2.5e3
-    # Physical motion plausibility ceilings.
-    # Units: m/s and rad/s. Impact: Rejects impossible registration jumps as UnrealisticMotion.
-    max_plausible_speed_mps: 35.0
-    max_plausible_yaw_rate_radps: 4.5
-    # Shared calibration covariance floor and tentative track weighting.
-    # Units: dimless, m, deg. Impact: Prevents unrealistically tiny relative-pose covariances.
-    shared_trans_fraction_sigma: 0.035
-    shared_lateral_step_fraction: 0.25
-    shared_trans_floor_sigma_m: 0.012
-    shared_yaw_floor_sigma_deg: 0.18
-    tentative_track_weight: 0.65
+    # --- Engineering Knobs ---
+    knobs:
+      min_inliers: 2
+      min_well_constrained_inliers: 3
+      max_registration_range_m: 28.0
+      inlier_mahalanobis_gate_sigma: 3.0
+      max_plausible_speed_mps: 35.0
+      max_plausible_yaw_rate_radps: 4.5
+
+    # --- Internal Algorithmic Parameters ---
+    internal:
+      max_consensus_candidates: 14
+      min_track_consecutive_hits: 2
+      min_pair_baseline_m: 0.50
+      max_pair_distance_mismatch_m: 1.20
+      min_spatial_spread_m: 0.40
+      nonholonomic_lateral_sigma_m: 0.003
+      longitudinal_depth_scale_m: 5.0
+      pitch_coupling_sigma_inv_m: 0.0012
+      min_pitch_decoupling_depth_span_m: 2.0
+      pitch_decoupling_huber_threshold_m: 0.08
+      pitch_decoupling_min_depth_m: 1.5
+      pitch_decoupling_depth_noise_scale: 0.60
+      pitch_decoupling_min_correspondences: 3
+      pitch_decoupling_irls_iterations: 4
+      pitch_polish_dx_anchor_info: 1.0e6
+      consensus_mahalanobis_gate_sigma: 3.2
+      huber_threshold_sigma: 1.8
+      min_inlier_ratio: 0.35
+      min_candidates_for_inlier_ratio_check: 4
+      max_iterations: 12
+      convergence_step_tol: 1.0e-6
+      lm_initial_damping: 1.0e-3
+      lm_min_damping: 1.0e-7
+      lm_max_damping: 1.0e4
+      lm_damping_decrease_factor: 0.5
+      lm_damping_increase_factor: 4.0
+      max_condition_number: 1.0e5
+      weak_condition_number: 2.5e3
+      shared_trans_fraction_sigma: 0.035
+      shared_lateral_step_fraction: 0.25
+      shared_trans_floor_sigma_m: 0.012
+      shared_yaw_floor_sigma_deg: 0.18
+      tentative_track_weight: 0.65
 
 # ------------------------------------------------------------------------------
 # 8. Persistent Global Cone Map
 # ------------------------------------------------------------------------------
 global_mapping:
-  # World-frame Mahalanobis and Euclidean association gates.
-  # Units: sigma (dimless) and meters (m). Impact: Controls matching of local tracks to global landmarks.
-  mahalanobis_gate_sigma: 3.4
-  continuity_mahalanobis_gate_sigma: 4.5
-  max_association_distance_m: 1.85
-  max_continuity_association_distance_m: 3.20
-  ambiguous_mahalanobis_margin_sigma: 0.55
-  min_ambiguous_separation_m: 0.20
-  min_distinct_cone_separation_m: 0.85
-  # Track continuity bonus, Huber fusion threshold, and tentative bias.
-  # Units: dimensionless cost / sigma. Impact: Stabilizes landmark ownership and rejects outlier observations.
-  track_continuity_cost_bonus: 0.55
-  huber_mahalanobis_threshold_sigma: 1.5
-  tentative_landmark_cost_bias: 0.15
-  # Landmark creation and confirmation thresholds.
-  # Units: hits/obs, m^2, m. Impact: Balances fast map building vs ghost-cone rejection.
-  min_track_hits_to_initialize: 2
-  min_observations_to_confirm: 3
-  max_confirmation_variance_m2: 0.45
-  max_initialization_range_m: 18.0
-  max_initialization_variance_m2: 3.5
-  # Clamped Bayesian existence log-odds and 3D projective negative-observability parameters.
-  existence:
-    # Prior, hit/miss log-likelihood increments, saturation bounds, and rejection threshold.
-    # Units: log-odds (nats). Impact: Controls confirmation confidence, 10-lap survival, and stray-cone pruning speed.
-    prior_log_odds: -1.20
-    hit_log_odds: 1.60
-    miss_log_odds: 0.75
-    max_log_odds: 6.00
-    min_log_odds: -3.00
-    far_only_max_log_odds: 2.25
-    confirm_log_odds: 0.0
-    reject_log_odds: -1.50
-    # Tentative miss/expiry limits, close-range per-visit corroboration, and active inter-pass match gate.
-    # Units: frames / m / observations / 1/m / deg / correspondences. Impact: Requires genuine close-range corroboration while preventing drift from eroding map cones.
-    max_tentative_consecutive_misses_frames: 3
-    max_tentative_unseen_frames: 24
-    close_corroboration_max_range_m: 6.5
-    min_close_observations_to_certify_pass: 1
-    min_observations_to_certify_pass: 5
-    same_pass_refutation_approach_margin_m: 0.35
-    max_approach_curvature_inv_m: 0.18
-    max_approach_yaw_difference_deg: 75.0
-    min_inter_pass_matches_for_pruning: 3
-    max_pruning_closure_rms_residual_m: 0.45
-    unexplained_detection_radius_m: 1.35
-    unexplained_pose_sigma_scale: 2.0
-    # Camera frustum, close-range verification window, and unmasked ROI margin.
-    # Units: meters (m), degrees (deg), pixels (px). Impact: Restricts negative evidence to high-recall unmasked view.
-    min_visibility_x_m: 1.5
-    tentative_max_visibility_range_m: 14.0
-    confirmed_verification_min_range_m: 3.5
-    confirmed_verification_max_range_m: 9.2
-    visibility_fov_margin_deg: -4.0
-    roi_border_margin_px: 6
-    # 3D cone-on-cone pixel occlusion & NMS shadow margins.
-    # Units: meters (m), dimensionless ratios, pixels (px). Impact: Protects cones occluded behind closer cones.
-    occlusion_min_depth_gap_m: 0.40
-    occlusion_width_padding_ratio: 0.30
-    occlusion_height_padding_ratio: 0.20
-    occlusion_min_padding_px: 3.0
-    # Physical ego-chassis footprint where no standing cone can physically exist without collision.
-    # Units: meters (m). Impact: Sweeps phantom cones lying directly under the car's trajectory.
-    chassis_footprint_min_x_m: -0.50
-    chassis_footprint_max_x_m: 6.50
-    chassis_footprint_half_width_m: 1.25
-    # Pass-by hygiene for depth-unverified far-only hypotheses never corroborated within far_only_min_range_m.
-    # Units: meters (m), observations. Impact: Prunes peripheral far-field ghosts once passed abeam.
-    far_only_min_range_m: 9.5
-    far_only_well_supported_min_obs: 5
-    far_only_wide_pass_lat_limit_m: 12.0
-    far_only_tight_pass_lat_limit_m: 6.5
-    far_only_pass_x_threshold_m: 1.0
-  # Covariance conditioning and per-frame drift propagation.
-  # Units: dimless, m, deg, frames. Impact: Prevents narrow-baseline ray-triangulation overshoot.
-  cross_ray_variance_fraction: 0.045
-  cone_base_sigma_floor_m: 0.03
-  max_local_pose_trans_sigma_m: 0.35
-  max_local_pose_yaw_sigma_deg: 3.0
-  drift_sigma_per_missed_frame_m: 0.04
-  max_drift_missed_frames: 25
-  # Multi-pass re-observation and corridor constraints.
-  # Units: m^2, sigma, deg, m. Impact: Prevents spawning duplicate cones when re-traversing mapped track.
-  max_reobservation_fusion_variance_m2: 1.5
-  reobservation_continuity_mahalanobis_gate_sigma: 1.5
-  max_reobservation_yaw_difference_deg: 22.0
-  max_reobservation_association_range_m: 9.0
-  corridor_max_initialization_range_m: 9.0
-  corridor_min_distinct_separation_m: 1.60
-  inter_pass_handoff_max_distance_m: 1.45
-  post_lap_new_landmark_min_matches: 2
-  # Converged duplicate landmark merging.
-  # Units: m, sigma, ratio. Impact: Merges split landmarks without fusing distinct nearby cones.
-  duplicate_merge_max_distance_m: 0.65
-  duplicate_merge_mahalanobis_gate_sigma: 3.0
-  dedup_max_frame_overlap_ratio: 0.5
-  dedup_overlapping_mahalanobis_gate_sigma: 1.0
+  # --- Engineering Knobs ---
+  knobs:
+    mahalanobis_gate_sigma: 3.4
+    max_association_distance_m: 1.85
+    min_distinct_cone_separation_m: 0.85
+    min_track_hits_to_initialize: 2
+    min_observations_to_confirm: 3
+    max_initialization_range_m: 18.0
+    duplicate_merge_max_distance_m: 0.65
+
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    continuity_mahalanobis_gate_sigma: 4.5
+    max_continuity_association_distance_m: 3.20
+    ambiguous_mahalanobis_margin_sigma: 0.55
+    min_ambiguous_separation_m: 0.20
+    track_continuity_cost_bonus: 0.55
+    huber_mahalanobis_threshold_sigma: 1.5
+    tentative_landmark_cost_bias: 0.15
+    max_confirmation_variance_m2: 0.45
+    max_initialization_variance_m2: 3.5
+
+    # Clamped Bayesian existence log-odds and 3D projective negative-observability parameters.
+    existence:
+      prior_log_odds: -1.20
+      hit_log_odds: 1.60
+      miss_log_odds: 0.75
+      max_log_odds: 6.00
+      min_log_odds: -3.00
+      far_only_max_log_odds: 2.25
+      confirm_log_odds: 0.0
+      reject_log_odds: -1.50
+      max_tentative_consecutive_misses_frames: 3
+      max_tentative_unseen_frames: 24
+      close_corroboration_max_range_m: 6.5
+      min_close_observations_to_certify_pass: 1
+      min_observations_to_certify_pass: 5
+      same_pass_refutation_approach_margin_m: 0.35
+      max_approach_curvature_inv_m: 0.18
+      max_approach_yaw_difference_deg: 75.0
+      min_inter_pass_matches_for_pruning: 3
+      max_pruning_closure_rms_residual_m: 0.45
+      unexplained_detection_radius_m: 1.35
+      unexplained_pose_sigma_scale: 2.0
+      min_visibility_x_m: 1.5
+      tentative_max_visibility_range_m: 14.0
+      confirmed_verification_min_range_m: 3.5
+      confirmed_verification_max_range_m: 9.2
+      visibility_fov_margin_deg: -4.0
+      roi_border_margin_px: 6
+      occlusion_min_depth_gap_m: 0.40
+      occlusion_width_padding_ratio: 0.30
+      occlusion_height_padding_ratio: 0.20
+      occlusion_min_padding_px: 3.0
+      chassis_footprint_min_x_m: -0.50
+      chassis_footprint_max_x_m: 6.50
+      chassis_footprint_half_width_m: 1.25
+      far_only_min_range_m: 9.5
+      far_only_well_supported_min_obs: 5
+      far_only_wide_pass_lat_limit_m: 12.0
+      far_only_tight_pass_lat_limit_m: 6.5
+      far_only_pass_x_threshold_m: 1.0
+
+    # Covariance conditioning and per-frame drift propagation.
+    cross_ray_variance_fraction: 0.045
+    cone_base_sigma_floor_m: 0.03
+    max_local_pose_trans_sigma_m: 0.35
+    max_local_pose_yaw_sigma_deg: 3.0
+    drift_sigma_per_missed_frame_m: 0.04
+    max_drift_missed_frames: 25
+
+    # Multi-pass re-observation, corridor constraints, and deduplication gates.
+    max_reobservation_fusion_variance_m2: 1.5
+    reobservation_continuity_mahalanobis_gate_sigma: 1.5
+    max_reobservation_yaw_difference_deg: 22.0
+    max_reobservation_association_range_m: 9.0
+    corridor_max_initialization_range_m: 9.0
+    corridor_min_distinct_separation_m: 1.60
+    inter_pass_handoff_max_distance_m: 1.45
+    post_lap_new_landmark_min_matches: 2
+    duplicate_merge_mahalanobis_gate_sigma: 3.0
+    dedup_max_frame_overlap_ratio: 0.5
+    dedup_overlapping_mahalanobis_gate_sigma: 1.0
 
 # ------------------------------------------------------------------------------
 # 9. Loop Closure & Global Relocalization
 # ------------------------------------------------------------------------------
 loop_closure:
-  # Query track filtering and historical landmark search neighborhood.
-  # Units: hits, m, m^2, count. Impact: Controls which local cones and historical landmarks enter matching.
-  min_query_track_hits: 2
-  max_query_cone_range_m: 15.0
-  max_query_cone_variance_m2: 3.5
-  candidate_search_radius_m: 22.0
-  min_constellation_landmarks: 4
-  min_sparse_map_landmarks: 8
-  corridor_min_historical_landmarks: 3
-  # Pairwise baseline hypothesis generation, clustering, and drift-scaled search bounds.
-  # Units: m, deg, count, m/m, deg/m, ratio. Impact: Controls local loop-closure capture range and drift tolerance.
-  min_pair_baseline_m: 1.50
-  max_pair_distance_mismatch_m: 0.55
-  max_pose_translation_correction_m: 7.50
-  max_pose_yaw_correction_deg: 10.0
-  max_track_lock_translation_correction_m: 6.00
-  hypothesis_cluster_radius_m: 0.75
-  hypothesis_cluster_yaw_deg: 6.0
-  max_published_candidates: 6
-  open_loop_trans_drift_per_m: 0.035
-  open_loop_yaw_drift_deg_per_m: 0.045
-  max_drift_search_radius_fraction: 0.65
-  closed_loop_base_trans_inlier_scale: 2.5
-  track_lock_anchor_consistency_inlier_scale: 2.0
-  # Global full-map relocalization (active post-lap only when local tracking loses lock).
-  # Units: count, m, deg, ratio, frames. Impact: Requires multi-frame temporal confirmation to prevent false snaps.
-  global_reloc_min_inliers: 5
-  global_reloc_max_rms_residual_m: 0.35
-  global_reloc_max_pair_distance_mismatch_m: 0.40
-  global_reloc_ambiguous_cost_ratio_margin: 1.50
-  global_reloc_max_query_cones: 6
-  global_reloc_max_clusters: 6
-  global_max_pre_score_clusters: 16
-  global_nominal_lookup_range_m: 6.0
-  global_local_range_margin_m: 3.0
-  global_reloc_min_consistent_frames: 3
-  global_reloc_min_confirmation_travel_m: 2.00
-  global_reloc_min_unique_landmarks: 6
-  global_reloc_max_consecutive_misses_frames: 2
-  global_reloc_temporal_max_frame_gap_frames: 5
-  global_reloc_temporal_trans_tol_m: 1.00
-  global_reloc_temporal_yaw_tol_deg: 10.0
-  global_reloc_local_refine_trans_limit_m: 1.50
-  global_reloc_local_refine_yaw_limit_deg: 12.0
-  # Geometric verification and repeated-pattern ambiguity rejection.
-  # Units: m, sigma, deg, count, ratio. Impact: Rejects aliased straight/slalom matches.
-  verification_inlier_radius_m: 0.65
-  verification_mahalanobis_gate_sigma: 3.8
-  max_verification_heading_diff_deg: 20.0
-  min_verified_inliers: 4
-  min_inlier_numerator: 3
-  min_inlier_denominator: 5
-  min_constellation_spread_m: 0.75
-  min_lateral_span_m: 1.10
-  max_verified_rms_residual_m: 0.45
-  distinct_hypothesis_separation_m: 1.20
-  ambiguous_cost_ratio_margin: 1.35
-  min_competing_candidate_cost: 0.02
-  competing_candidate_min_overlap_ratio: 0.5
-  competing_candidate_inlier_margin: 1
-  min_competing_candidate_inliers: 3
-  # Correspondence cost weighting, color evidence penalties, and Kabsch conditioning.
-  # Units: cost, m^2, m^2/sigma, count, ratio. Impact: Balances geometric residual vs color evidence and monocular yaw observability.
-  unknown_color_evidence_penalty: 0.15
-  uninformative_color_mismatch_penalty: 0.10
-  max_color_cosine_penalty: 0.25
-  correspondence_cov_diagonal_floor_m2: 0.01
-  correspondence_mahalanobis_weight: 0.05
-  correspondence_max_color_cost_allowance: 0.50
-  kabsch_min_point_variance_m2: 0.02
-  min_track_lock_kabsch_spread_m2: 2.0
-  min_track_lock_full_bearing_cones: 3
-  min_track_lock_lon_spread_ratio: 0.5
-  # Lap completion gate criteria.
-  # Units: frames, m, deg, count, ratio. Impact: Certifies full-lap return to start/finish zone.
-  start_zone_max_frame: 60
-  start_zone_landmark_radius_m: 18.0
-  min_lap_arc_length_m: 20.0
-  min_lap_excursion_distance_m: 8.0
-  min_lap_frames: 90
-  start_finish_gate_radius_m: 12.0
-  max_start_heading_diff_deg: 35.0
-  min_lap_completion_landmarks: 2
-  max_valid_odometry_step_m: 5.0
-  start_departure_min_arc_fraction: 0.5
-  reloc_jump_arc_skip_threshold_m: 0.5
+  # --- Engineering Knobs ---
+  knobs:
+    max_query_cone_range_m: 15.0
+    candidate_search_radius_m: 22.0
+    max_pose_translation_correction_m: 7.50
+    max_pose_yaw_correction_deg: 10.0
+    min_verified_inliers: 4
+    max_verified_rms_residual_m: 0.45
+    min_lap_arc_length_m: 20.0
+    min_lap_excursion_distance_m: 8.0
+    min_lap_frames: 90
+    start_finish_gate_radius_m: 12.0
+    max_start_heading_diff_deg: 35.0
+
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    min_query_track_hits: 2
+    max_query_cone_variance_m2: 3.5
+    min_constellation_landmarks: 4
+    min_sparse_map_landmarks: 8
+    corridor_min_historical_landmarks: 3
+    min_pair_baseline_m: 1.50
+    max_pair_distance_mismatch_m: 0.55
+    max_track_lock_translation_correction_m: 6.00
+    hypothesis_cluster_radius_m: 0.75
+    hypothesis_cluster_yaw_deg: 6.0
+    max_published_candidates: 6
+    open_loop_trans_drift_per_m: 0.035
+    open_loop_yaw_drift_deg_per_m: 0.045
+    max_drift_search_radius_fraction: 0.65
+    closed_loop_base_trans_inlier_scale: 2.5
+    track_lock_anchor_consistency_inlier_scale: 2.0
+    global_reloc_min_inliers: 5
+    global_reloc_max_rms_residual_m: 0.35
+    global_reloc_max_pair_distance_mismatch_m: 0.40
+    global_reloc_ambiguous_cost_ratio_margin: 1.50
+    global_reloc_max_query_cones: 6
+    global_reloc_max_clusters: 6
+    global_max_pre_score_clusters: 16
+    global_nominal_lookup_range_m: 6.0
+    global_local_range_margin_m: 3.0
+    global_reloc_min_consistent_frames: 3
+    global_reloc_min_confirmation_travel_m: 2.00
+    global_reloc_min_unique_landmarks: 6
+    global_reloc_max_consecutive_misses_frames: 2
+    global_reloc_temporal_max_frame_gap_frames: 5
+    global_reloc_temporal_trans_tol_m: 1.00
+    global_reloc_temporal_yaw_tol_deg: 10.0
+    global_reloc_local_refine_trans_limit_m: 1.50
+    global_reloc_local_refine_yaw_limit_deg: 12.0
+    verification_inlier_radius_m: 0.65
+    verification_mahalanobis_gate_sigma: 3.8
+    max_verification_heading_diff_deg: 20.0
+    min_inlier_numerator: 3
+    min_inlier_denominator: 5
+    min_constellation_spread_m: 0.75
+    min_lateral_span_m: 1.10
+    distinct_hypothesis_separation_m: 1.20
+    ambiguous_cost_ratio_margin: 1.35
+    min_competing_candidate_cost: 0.02
+    competing_candidate_min_overlap_ratio: 0.5
+    competing_candidate_inlier_margin: 1
+    min_competing_candidate_inliers: 3
+    unknown_color_evidence_penalty: 0.15
+    uninformative_color_mismatch_penalty: 0.10
+    max_color_cosine_penalty: 0.25
+    correspondence_cov_diagonal_floor_m2: 0.01
+    correspondence_mahalanobis_weight: 0.05
+    correspondence_max_color_cost_allowance: 0.50
+    kabsch_min_point_variance_m2: 0.02
+    min_track_lock_kabsch_spread_m2: 2.0
+    min_track_lock_full_bearing_cones: 3
+    min_track_lock_lon_spread_ratio: 0.5
+    start_zone_max_frame: 60
+    start_zone_landmark_radius_m: 18.0
+    min_lap_completion_landmarks: 2
+    max_valid_odometry_step_m: 5.0
+    start_departure_min_arc_fraction: 0.5
+    reloc_jump_arc_skip_threshold_m: 0.5
 
 # ------------------------------------------------------------------------------
 # 10. Factor-Graph SLAM Backend & Nonlinear Optimizer
 # ------------------------------------------------------------------------------
 slam_backend:
-  optimizer:
-    # Solver method: "LevenbergMarquardt" or "GaussNewton".
-    # Units: enum string. Impact: LM provides trust-region globalization for large loop closures.
-    method: "LevenbergMarquardt"
-    # Online per-solve outer iteration budget and inner LM trial limit.
-    # Units: iterations / trials. Impact: Higher improves convergence accuracy at higher CPU cost.
-    max_iterations: 8
-    max_lm_trials: 10
-    # Convergence tolerances on gradient infinity norm, tangent step norm, and relative cost decrease.
-    # Units: whitened grad, tangent norm, dimless. Impact: Tighter runs more iterations before stopping.
-    gradient_inf_tol: 1.0e-7
-    step_norm_tol: 1.0e-4
-    relative_cost_tol: 1.0e-4
-    # Levenberg-Marquardt damping bounds and Nielsen update parameters.
-    # Units: dimensionless / Hessian units. Impact: Controls trust-region expansion and backoff.
-    initial_lambda: 1.0e-3
-    min_lambda: 1.0e-9
-    max_lambda: 1.0e7
-    diagonal_damping_floor: 1.0e-6
-    gauss_newton_reg_floor: 1.0e-10
-    lm_initial_nu: 2.0
-    lm_nu_growth_factor: 2.0
-    lm_min_shrink_factor: 0.3333333333333333
-    lm_inflated_lambda_factor: 100.0
+  # --- Engineering Knobs ---
+  knobs:
+    # Relative-pose backbone mode (or specify unified `backbone_mode: "DifferentialBackbone"`).
+    relative_pose_policy: "UnconstrainedPosesOnly"
+    use_differential_backbone: true
+    optimize_every_n_frames: 3
+    closure_reopt_cooldown_frames: 24
+    loop_closure_max_iterations: 20
+    max_full_rate_pose_window: 360
+    open_loop_sliding_pose_window: 180
+    closed_loop_sliding_pose_window: 90
+    historical_keyframe_stride: 6
+    max_historical_keyframes: 90
+    huber_cone_threshold_sigma: 2.2
+    multipass_huber_threshold_sigma: 25.0
+    huber_relative_pose_threshold_sigma: 3.0
 
-  # Relative-pose factor policy: "Never", "UnconstrainedPosesOnly", or "Always".
-  # Units: enum string. Impact: Controls when odometry edges supplement cone observation factors.
-  relative_pose_policy: "UnconstrainedPosesOnly"
-  # Online optimization cadence, loop-closure cooldown, and closure iteration budget.
-  # Units: frames / iterations. Impact: Trades compute budget against pose/map update latency.
-  optimize_every_n_frames: 3
-  closure_reopt_cooldown_frames: 24
-  loop_closure_max_iterations: 20
-  # Sliding-window and historical keyframe striding bounds (keeps multi-lap solves real-time).
-  # Units: poses / frames / observations. Impact: Smaller windows run faster; larger preserve longer history.
-  max_full_rate_pose_window: 360
-  open_loop_sliding_pose_window: 180
-  min_open_loop_window_floor: 32
-  closed_loop_sliding_pose_window: 90
-  historical_keyframe_stride: 6
-  max_historical_keyframes: 90
-  max_historical_obs_per_landmark: 8
-  min_active_pass1_obs_per_landmark: 2
-  anchored_gauge_min_landmarks: 2
-  # Post-lap anchored sliding-window priors and relocalization window-reset triggers.
-  # Units: m, rad^2, deg. Impact: Anchors Lap-1 map while preventing abrupt reloc discontinuities.
-  anchored_landmark_prior_sigma_m: 0.05
-  anchored_reobs_sigma_floor_m: 0.15
-  closed_loop_max_yaw_var_rad2: 2.5e-4
-  closed_loop_window_prior_trans_sigma_m: 1.5
-  closed_loop_window_prior_yaw_sigma_deg: 15.0
-  relocalization_reset_trans_threshold_m: 0.75
-  relocalization_reset_yaw_threshold_deg: 4.0
-  relocalization_anchor_min_matches: 2
-  # Huber-gated trailing window for synchronizing SLAM-optimized velocity & yaw rate.
-  # Units: m/s, rad/s, frames, s. Impact: Smoothly transfers SLAM trajectory corrections to speed telemetry.
-  max_kinematic_sync_dv_mps: 3.5
-  max_kinematic_sync_dw_radps: 1.5
-  kinematic_sync_window_frames: 6
-  kinematic_sync_huber_dv_mps: 0.60
-  kinematic_sync_huber_dw_radps: 0.25
-  kinematic_sync_min_dt_s: 1.0e-5
-  kinematic_sync_max_dt_s: 1.0
-  # Multi-view pose observability gate for UnconstrainedPosesOnly policy.
-  # Units: landmarks, meters (m). Impact: Adds relative-pose edge when shared cone geometry is weak.
-  min_shared_multiview_landmarks: 2
-  min_multiview_spatial_spread_m: 0.60
-  # Robust Huber loss scales on factor residuals.
-  # Units: sigma (dimless). Impact: Wide multipass Huber pulls large loop closures together without clipping.
-  huber_cone_threshold_sigma: 2.2
-  multipass_huber_threshold_sigma: 25.0
-  huber_relative_pose_threshold_sigma: 3.0
-  # Re-observation heading gate and excess-range/depth-discount weighting.
-  # Units: frames, m, m^-2, dimless. Impact: Downweights far-field depth bias so close passes dominate map shape.
-  min_inter_pass_yaw_gate_frames: 60
-  excess_range_margin_m: 2.5
-  excess_range_weight_quad_scale_inv_m2: 2.0
-  single_pass_depth_discount_weight: 16.0
-  multi_pass_depth_discount_weight: 0.25
-  # Differential relative-pose backbone (preserves local odometry shape alongside discounted cones).
-  # Units: bool, m^2, rad^2. Impact: Prevents single-pass depth drift from bending corners.
-  use_differential_backbone: true
-  differential_backbone_min_trans_var_m2: 0.0064
-  differential_backbone_min_yaw_var_rad2: 1.0e-6
-  differential_backbone_max_yaw_var_rad2: 4.0e-6
-  # Gauge-fixing anchor prior on the first active pose.
-  # Units: m, rad. Impact: Removes global SE(2) gauge freedom.
-  anchor_prior_trans_sigma_m: 1.0e-4
-  anchor_prior_yaw_sigma_rad: 1.0e-4
-  # Kinematic motion priors (planar arc & constant-velocity second-difference smoothness).
-  # Units: m, deg. Impact: <= 0 disables the respective motion factor.
-  planar_arc_lateral_sigma_m: 0.005
-  constant_velocity_lon_sigma_m: 0.03
-  constant_velocity_yaw_sigma_deg: 1.2
-  # Longitudinal depth equicorrelation across consecutive frames.
-  # Units: dimless [0, 1], frames. Impact: Inflates longitudinal depth variance to model shared chassis pitch.
-  depth_correlation_rho: 1.0
-  max_correlated_depth_frames: 12
-  # Diagonal Tikhonov regularization for marginal covariance extraction.
-  # Units: Hessian units. Impact: Stabilizes sparse Cholesky inversion.
-  marginal_diagonal_reg: 1.0e-9
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    optimizer:
+      # Solver method: "LevenbergMarquardt" or "GaussNewton".
+      method: "LevenbergMarquardt"
+      max_iterations: 8
+      max_lm_trials: 10
+      gradient_inf_tol: 1.0e-7
+      step_norm_tol: 1.0e-4
+      relative_cost_tol: 1.0e-4
+      initial_lambda: 1.0e-3
+      min_lambda: 1.0e-9
+      max_lambda: 1.0e7
+      diagonal_damping_floor: 1.0e-6
+      gauss_newton_reg_floor: 1.0e-10
+      lm_initial_nu: 2.0
+      lm_nu_growth_factor: 2.0
+      lm_min_shrink_factor: 0.3333333333333333
+      lm_inflated_lambda_factor: 100.0
+
+    min_open_loop_window_floor: 32
+    max_historical_obs_per_landmark: 8
+    min_active_pass1_obs_per_landmark: 2
+    anchored_gauge_min_landmarks: 2
+    anchored_landmark_prior_sigma_m: 0.05
+    anchored_reobs_sigma_floor_m: 0.15
+    closed_loop_max_yaw_var_rad2: 2.5e-4
+    closed_loop_window_prior_trans_sigma_m: 1.5
+    closed_loop_window_prior_yaw_sigma_deg: 15.0
+    relocalization_reset_trans_threshold_m: 0.75
+    relocalization_reset_yaw_threshold_deg: 4.0
+    relocalization_anchor_min_matches: 2
+    max_kinematic_sync_dv_mps: 3.5
+    max_kinematic_sync_dw_radps: 1.5
+    kinematic_sync_window_frames: 6
+    kinematic_sync_huber_dv_mps: 0.60
+    kinematic_sync_huber_dw_radps: 0.25
+    kinematic_sync_min_dt_s: 1.0e-5
+    kinematic_sync_max_dt_s: 1.0
+    min_shared_multiview_landmarks: 2
+    min_multiview_spatial_spread_m: 0.60
+    min_inter_pass_yaw_gate_frames: 60
+    excess_range_margin_m: 2.5
+    excess_range_weight_quad_scale_inv_m2: 2.0
+    single_pass_depth_discount_weight: 16.0
+    multi_pass_depth_discount_weight: 0.25
+    differential_backbone_min_trans_var_m2: 0.0064
+    differential_backbone_min_yaw_var_rad2: 1.0e-6
+    differential_backbone_max_yaw_var_rad2: 4.0e-6
+    anchor_prior_trans_sigma_m: 1.0e-4
+    anchor_prior_yaw_sigma_rad: 1.0e-4
+    planar_arc_lateral_sigma_m: 0.005
+    constant_velocity_lon_sigma_m: 0.03
+    constant_velocity_yaw_sigma_deg: 1.2
+    depth_correlation_rho: 1.0
+    max_correlated_depth_frames: 12
+    marginal_diagonal_reg: 1.0e-9
 
 # ------------------------------------------------------------------------------
 # 11. Track Reconstruction, Boundary Classification & Spline Planning
 # ------------------------------------------------------------------------------
 planning:
-  # Top-level boundary probability fusion weights and thresholds.
-  # Units: pseudo-count, prob, m, dimless, frames. Impact: Balances color, trajectory lateral side, and 2D rail geometry.
-  color_dirichlet_prior: 0.25
-  default_color_confidence: 0.88
-  trajectory_lateral_scale_m: 0.85
-  max_trajectory_association_dist_m: 8.0
-  color_logit_weight: 1.15
-  position_logit_weight: 1.10
-  neighborhood_logit_weight: 1.35
-  confident_side_probability_threshold: 0.55
-  max_reliable_longitudinal_range_m: 4.50
-  pass1_entry_window_frames: 90
+  # --- Engineering Knobs ---
+  knobs:
+    # Plausible cross-track gate width bounds and cross-leg frame separation.
+    track_width:
+      min_track_width_m: 1.80
+      nominal_track_width_m: 3.50
+      max_track_width_m: 6.80
+      track_width_sigma_m: 1.10
+      max_cross_leg_frame_gap_frames: 120
+      max_segment_projection_frame_gap_frames: 140
 
-  # Plausible cross-track gate width bounds and cross-leg frame separation.
-  # Units: m, frames. Impact: Rejects same-rail or cross-leg Delaunay edges.
-  track_width:
-    min_track_width_m: 1.80
-    nominal_track_width_m: 3.50
-    max_track_width_m: 6.80
-    track_width_sigma_m: 1.10
-    max_cross_leg_frame_gap_frames: 120
-    max_segment_projection_frame_gap_frames: 140
+    spline_sample_step_m: 0.25
+    min_knot_spacing_m: 0.85
+    midpoint_smoothing_alpha: 0.38
+    midpoint_smoothing_passes: 2
+    beam_width: 12
+    max_candidate_paths: 8
+    min_closed_loop_gates: 6
+    min_closed_loop_arc_length_m: 18.0
+    min_closed_loop_excursion_m: 5.5
+    max_loop_closure_gate_gap_m: 7.5
+    max_loop_closure_heading_diff_deg: 50.0
 
-  # Centerline transition graph & beam-search top-level parameters.
-  # Units: m, deg, count. Impact: Controls candidate centerline smoothness and search breadth.
-  min_gate_step_length_m: 0.35
-  nominal_gate_step_length_m: 2.80
-  max_gate_step_length_m: 9.00
-  max_corridor_gate_distance_m: 4.80
-  max_step_heading_change_deg: 68.0
-  max_gate_normal_misalignment_deg: 68.0
-  beam_width: 12
-  max_candidate_paths: 8
+    # Ephemeral local cone lookahead extension (active on open/partial tracks only).
+    local_cone_extension:
+      enable: true
+      max_range_m: 26.0
+      min_x_m: 0.30
+      dedup_radius_m: 1.15
+      min_hits: 2
 
-  # Candidate total-score component weights (should sum to ~1.0).
-  # Units: dimensionless weights. Impact: Controls trade-off between geometry, turn smoothness, width, and color.
-  geometry_score_weight: 0.32
-  continuity_score_weight: 0.26
-  track_width_score_weight: 0.22
-  color_score_weight: 0.20
+  # --- Internal Algorithmic Parameters ---
+  internal:
+    color_dirichlet_prior: 0.25
+    default_color_confidence: 0.88
+    trajectory_lateral_scale_m: 0.85
+    max_trajectory_association_dist_m: 8.0
+    color_logit_weight: 1.15
+    position_logit_weight: 1.10
+    neighborhood_logit_weight: 1.35
+    confident_side_probability_threshold: 0.55
+    max_reliable_longitudinal_range_m: 4.50
+    pass1_entry_window_frames: 90
+    min_gate_step_length_m: 0.35
+    nominal_gate_step_length_m: 2.80
+    max_gate_step_length_m: 9.00
+    max_corridor_gate_distance_m: 4.80
+    max_step_heading_change_deg: 68.0
+    max_gate_normal_misalignment_deg: 68.0
+    geometry_score_weight: 0.32
+    continuity_score_weight: 0.26
+    track_width_score_weight: 0.22
+    color_score_weight: 0.20
 
-  # Closed-loop track certification criteria.
-  # Units: count, m, deg. Impact: Prevents premature periodic-spline closure on partial tracks.
-  min_closed_loop_gates: 6
-  min_closed_loop_arc_length_m: 18.0
-  min_closed_loop_excursion_m: 5.5
-  max_loop_closure_gate_gap_m: 7.5
-  max_loop_closure_heading_diff_deg: 50.0
+    # Fine-grained boundary classifier & rail-neighborhood geometry heuristics.
+    classifier:
+      abeam_max_x_m: 2.5
+      abeam_longitudinal_weight: 2.0
+      abeam_lateral_weight: 0.5
+      pre_abeam_min_x_m: 0.2
+      pre_abeam_distance_decay: 0.35
+      pre_abeam_position_weight_scale: 0.5
+      neighborhood_min_dist_m: 0.75
+      neighborhood_prior_color_weight: 0.6
+      neighborhood_prior_pos_weight: 0.6
+      neighborhood_interior_max_dist_m: 5.5
+      neighborhood_endpoint_min_step_m: 0.8
+      neighborhood_endpoint_max_dist_m: 4.8
+      neighborhood_min_collinear_cos: 0.72
+      neighborhood_opposite_min_width_m: 2.0
+      neighborhood_opposite_max_width_m: 5.8
+      neighborhood_max_along_fraction: 0.78
+      neighborhood_along_weight_decay: 0.5
+      neighborhood_perp_quality_offset: 0.3
+      neighborhood_contrast_quality_offset: 0.35
+      neighborhood_min_contrast: 0.14
+      neighborhood_same_rail_blend: 0.62
+      neighborhood_prob_clamp_min: 0.08
+      neighborhood_prob_clamp_max: 0.92
+      nominal_width_min_cross_prob: 0.58
+      nominal_width_min_edges: 3
+      nominal_width_clamp_min_m: 2.50
+      nominal_width_clamp_max_m: 4.80
+      min_confirmed_landmarks_before_fallback: 4
+      confident_raw_color_upper: 0.70
+      confident_raw_color_lower: 0.30
+      pos_corroboration_upper: 0.55
+      pos_corroboration_lower: 0.45
+      strong_conflict_neigh_lower: 0.25
+      strong_conflict_neigh_upper: 0.75
+      strong_conflict_color_weight: 0.25
+      strong_conflict_neigh_boost: 1.85
+      gate_resolved_unknown_probability: 0.78
+      cold_start_min_confirmed_landmarks: 4
 
-  # Centerline knot spacing, Laplacian midpoint relaxation, and spline sampling.
-  # Units: m, dimless, passes. Impact: Smooths staggered gate zig-zags before cubic spline fitting.
-  min_knot_spacing_m: 0.85
-  midpoint_smoothing_alpha: 0.38
-  midpoint_smoothing_passes: 2
-  spline_sample_step_m: 0.25
+    # Fine-grained candidate path scoring sub-weights and normalization constants.
+    scoring:
+      single_gate_fallback_score: 0.5
+      single_gate_total_penalty: 0.15
+      step_regularization_sigma_scale: 1.4
+      crossing_rail_penalty: 0.25
+      geom_align0_weight: 0.42
+      geom_align1_weight: 0.42
+      geom_step_reg_weight: 0.16
+      width_continuity_variance_m2: 1.2
+      two_gate_continuity_fallback: 0.85
+      turn_continuity_decay: 0.85
+      width_score_proximity_weight: 0.65
+      coverage_saturation_gates: 5.0
+      closed_loop_score_bonus: 1.06
+      trajectory_candidate_geom_bonus: 0.08
+      trajectory_candidate_total_bonus: 0.12
+      min_relative_coverage_scale: 0.15
 
-  # Ephemeral local cone lookahead extension (active on open/partial tracks only).
-  # Units: bool, m, hits. Impact: Extends partial spline ahead of global map using active local tracks.
-  local_cone_extension:
-    enable: true
-    max_range_m: 26.0
-    min_x_m: 0.30
-    dedup_radius_m: 1.15
-    min_hits: 2
+    # Fine-grained beam-search, trajectory-corridor, and loop-certification heuristics.
+    search:
+      transition_delaunay_bonus: 0.35
+      transition_align_weight: 0.35
+      transition_quality_weight: 0.30
+      transition_distance_penalty_per_m: 0.08
+      max_transitions_per_gate: 5
+      seed_max_start_distance_m: 12.0
+      seed_min_dir_align: 0.10
+      seed_color_weight: 0.45
+      seed_width_weight: 0.35
+      seed_align_weight: 0.30
+      seed_distance_penalty_per_m: 0.06
+      reduced_beam_pose_threshold: 25
+      reduced_beam_width: 4
+      max_beam_depth: 256
+      lookahead_min_forward_range_m: 16.0
+      lookahead_max_lateral_offset_m: 10.0
+      lookahead_bend_blend_min_fwd_m: 2.5
+      lookahead_heading_blend_weight: 0.45
+      lookahead_min_align_cos: 0.45
+      lookahead_min_lr_projection_m: 0.35
+      corridor_min_lr_projection_m: 0.75
+      corridor_max_cone_intrusion_m: 0.35
+      corridor_max_midpoint_lateral_m: 2.40
+      lookahead_min_color_score: 0.35
+      min_station_advance_ratio: 0.65
+      local_kink_window_ds_m: 4.0
+      local_kink_window_dist_m: 5.5
+      backward_step_dot_threshold_m: -0.10
+      sharp_kink_min_cos: 0.20
+      adjacent_crossover_max_dist_m: 8.0
+      max_forward_delaunay_steps: 6
+      forward_ext_min_ahead_dot_m: -0.5
+      forward_ext_min_smooth_cos: 0.78
+      closed_lap_trim_max_gap_m: 16.0
+      closed_lap_trim_dot_threshold_m: 0.45
+      slam_closed_max_gate_gap_m: 18.0
+      slam_closed_max_heading_diff_deg: 68.0
+      slam_closed_min_close_dot: -0.15
+      map_only_min_close_dot: 0.15
+      smoothing_max_offset_width_fraction: 0.38
 
-  # Fine-grained boundary classifier & rail-neighborhood geometry heuristics.
-  classifier:
-    # Abeam and pre-abeam vehicle-frame position evidence parameters.
-    # Units: m, dimless, m^-2. Impact: Isolates curvature-immune abeam passes from curved forward lookahead.
-    abeam_max_x_m: 2.5
-    abeam_longitudinal_weight: 2.0
-    abeam_lateral_weight: 0.5
-    pre_abeam_min_x_m: 0.2
-    pre_abeam_distance_decay: 0.35
-    pre_abeam_position_weight_scale: 0.5
-    # Local 2D collinear-rail and opposite-rail neighborhood classifier.
-    # Units: m, cos/dimless, prob. Impact: Resolves Unknown/Orange cones and detects miscolored cones.
-    neighborhood_min_dist_m: 0.75
-    neighborhood_prior_color_weight: 0.6
-    neighborhood_prior_pos_weight: 0.6
-    neighborhood_interior_max_dist_m: 5.5
-    neighborhood_endpoint_min_step_m: 0.8
-    neighborhood_endpoint_max_dist_m: 4.8
-    neighborhood_min_collinear_cos: 0.72
-    neighborhood_opposite_min_width_m: 2.0
-    neighborhood_opposite_max_width_m: 5.8
-    neighborhood_max_along_fraction: 0.78
-    neighborhood_along_weight_decay: 0.5
-    neighborhood_perp_quality_offset: 0.3
-    neighborhood_contrast_quality_offset: 0.35
-    neighborhood_min_contrast: 0.14
-    neighborhood_same_rail_blend: 0.62
-    neighborhood_prob_clamp_min: 0.08
-    neighborhood_prob_clamp_max: 0.92
-    # Median nominal track width estimator thresholds.
-    # Units: prob, count, m. Impact: Clamps auto-estimated nominal track width to physical FSAE bounds.
-    nominal_width_min_cross_prob: 0.58
-    nominal_width_min_edges: 3
-    nominal_width_clamp_min_m: 2.50
-    nominal_width_clamp_max_m: 4.80
-    # Color-conflict reclassification and cold-start bootstrap thresholds.
-    # Units: count, prob, dimless. Impact: Controls when geometry overrides raw cone color.
-    min_confirmed_landmarks_before_fallback: 4
-    confident_raw_color_upper: 0.70
-    confident_raw_color_lower: 0.30
-    pos_corroboration_upper: 0.55
-    pos_corroboration_lower: 0.45
-    strong_conflict_neigh_lower: 0.25
-    strong_conflict_neigh_upper: 0.75
-    strong_conflict_color_weight: 0.25
-    strong_conflict_neigh_boost: 1.85
-    gate_resolved_unknown_probability: 0.78
-    cold_start_min_confirmed_landmarks: 4
+    # Fine-grained interior and forward virtual-bridge parameters for missing-cone gaps.
+    virtual_bridge:
+      min_cone_dist_m: 0.5
+      max_cone_dist_m: 5.2
+      min_gap_length_floor_m: 4.0
+      min_gap_width_multiplier: 1.15
+      interior_proj_t_min: 0.12
+      interior_proj_t_max: 0.88
+      inward_offset_blend_weight: 0.65
+      merge_spacing_m: 1.8
+      tail_heading_blend_max_dist_m: 12.0
+      tail_heading_blend_min_cos: 0.25
+      max_forward_steps: 6
+      fwd_min_station_m: 0.50
+      fwd_max_station_m: 8.5
+      fwd_max_dist_m: 9.0
+      fwd_min_lateral_m: 0.25
+      fwd_max_lateral_m: 5.0
+      fwd_rail_min_step_m: 0.85
+      fwd_rail_max_step_m: 8.0
+      fwd_rail_min_cos: 0.78
+      fwd_virt_min_step_m: 0.80
+      fwd_virt_max_step_m: 8.0
+      fwd_virt_min_cos: 0.82
+      fwd_pair_max_stagger_m: 2.8
+      fwd_pair_tan_blend_old: 0.4
 
-  # Fine-grained candidate path scoring sub-weights and normalization constants.
-  scoring:
-    # Fallback score and penalty for degenerate 1-gate candidates.
-    # Units: dimensionless. Impact: Keeps 1-gate fragments below multi-gate paths.
-    single_gate_fallback_score: 0.5
-    single_gate_total_penalty: 0.15
-    # Gaussian step-length regularization width multiplier and crossing-rail penalty.
-    # Units: dimensionless. Impact: Penalizes jagged steps and crossing left/right rails.
-    step_regularization_sigma_scale: 1.4
-    crossing_rail_penalty: 0.25
-    # Sub-weights inside geometry_score (align0, align1, step_reg).
-    # Units: dimensionless. Impact: Balances gate orthogonality vs uniform gate spacing.
-    geom_align0_weight: 0.42
-    geom_align1_weight: 0.42
-    geom_step_reg_weight: 0.16
-    # Width continuity Gaussian variance, 2-gate continuity fallback, and turn decay rate.
-    # Units: m^2, dimless. Impact: Penalizes sudden track-width jumps and sharp turns.
-    width_continuity_variance_m2: 1.2
-    two_gate_continuity_fallback: 0.85
-    turn_continuity_decay: 0.85
-    # Blend between width proximity and width continuity inside track_width_score.
-    # Units: dimensionless [0, 1]. Impact: Higher favors matching nominal width over local smoothness.
-    width_score_proximity_weight: 0.65
-    # Exponential coverage saturation constant, closed-loop bonus, trajectory bonus, and relative coverage floor.
-    # Units: gates, dimensionless. Impact: Rewards full-track paths and verified closed loops.
-    coverage_saturation_gates: 5.0
-    closed_loop_score_bonus: 1.06
-    trajectory_candidate_geom_bonus: 0.08
-    trajectory_candidate_total_bonus: 0.12
-    min_relative_coverage_scale: 0.15
-
-  # Fine-grained beam-search, trajectory-corridor, and loop-certification heuristics.
-  search:
-    # Outgoing transition priority heuristic weights and top-K cap.
-    # Units: dimless, 1/m, count. Impact: Ranks candidate next gates in the Delaunay transition graph.
-    transition_delaunay_bonus: 0.35
-    transition_align_weight: 0.35
-    transition_quality_weight: 0.30
-    transition_distance_penalty_per_m: 0.08
-    max_transitions_per_gate: 5
-    # Beam-search seed selection and runtime caps.
-    # Units: m, dimless, 1/m, count. Impact: Controls initial gate seeding and online search runtime.
-    seed_max_start_distance_m: 12.0
-    seed_min_dir_align: 0.10
-    seed_color_weight: 0.45
-    seed_width_weight: 0.35
-    seed_align_weight: 0.30
-    seed_distance_penalty_per_m: 0.06
-    reduced_beam_pose_threshold: 25
-    reduced_beam_width: 4
-    max_beam_depth: 256
-    # Trajectory-guided corridor matching, forward lookahead, and kink/crossover filtering.
-    # Units: m, dimless, deg, count. Impact: Orders gates cleanly along the driven corridor without hairpin kinks.
-    lookahead_min_forward_range_m: 16.0
-    lookahead_max_lateral_offset_m: 10.0
-    lookahead_bend_blend_min_fwd_m: 2.5
-    lookahead_heading_blend_weight: 0.45
-    lookahead_min_align_cos: 0.45
-    lookahead_min_lr_projection_m: 0.35
-    corridor_min_lr_projection_m: 0.75
-    corridor_max_cone_intrusion_m: 0.35
-    corridor_max_midpoint_lateral_m: 2.40
-    lookahead_min_color_score: 0.35
-    min_station_advance_ratio: 0.65
-    local_kink_window_ds_m: 4.0
-    local_kink_window_dist_m: 5.5
-    backward_step_dot_threshold_m: -0.10
-    sharp_kink_min_cos: 0.20
-    adjacent_crossover_max_dist_m: 8.0
-    max_forward_delaunay_steps: 6
-    forward_ext_min_ahead_dot_m: -0.5
-    forward_ext_min_smooth_cos: 0.78
-    # Closed-lap wrap trimming, SLAM-confirmed relaxed loop closure bounds, and smoothing offset cap.
-    # Units: m, deg, dimless. Impact: Cleanly seals the start/finish seam once SLAM completes a lap.
-    closed_lap_trim_max_gap_m: 16.0
-    closed_lap_trim_dot_threshold_m: 0.45
-    slam_closed_max_gate_gap_m: 18.0
-    slam_closed_max_heading_diff_deg: 68.0
-    slam_closed_min_close_dot: -0.15
-    map_only_min_close_dot: 0.15
-    smoothing_max_offset_width_fraction: 0.38
-
-  # Fine-grained interior and forward virtual-bridge parameters for missing-cone gaps.
-  virtual_bridge:
-    # Interior gap bridging along sparse centerline segments.
-    # Units: m, dimless. Impact: Inserts synthetic midpoints from unmatched single-side cones across missing-cone gaps.
-    min_cone_dist_m: 0.5
-    max_cone_dist_m: 5.2
-    min_gap_length_floor_m: 4.0
-    min_gap_width_multiplier: 1.15
-    interior_proj_t_min: 0.12
-    interior_proj_t_max: 0.88
-    inward_offset_blend_weight: 0.65
-    merge_spacing_m: 1.8
-    # Forward partial-track extension beyond last real gate.
-    # Units: m, cos/dimless, count. Impact: Projects centerline ahead when only one rail is visible far down-track.
-    tail_heading_blend_max_dist_m: 12.0
-    tail_heading_blend_min_cos: 0.25
-    max_forward_steps: 6
-    fwd_min_station_m: 0.50
-    fwd_max_station_m: 8.5
-    fwd_max_dist_m: 9.0
-    fwd_min_lateral_m: 0.25
-    fwd_max_lateral_m: 5.0
-    fwd_rail_min_step_m: 0.85
-    fwd_rail_max_step_m: 8.0
-    fwd_rail_min_cos: 0.78
-    fwd_virt_min_step_m: 0.80
-    fwd_virt_max_step_m: 8.0
-    fwd_virt_min_cos: 0.82
-    fwd_pair_max_stagger_m: 2.8
-    fwd_pair_tan_blend_old: 0.4
-
-  # Frenet-coupled 1D smoothing boundary splines, Huber-IRLS outlier rejection, and non-cusping bounds.
-  boundary_corridor:
-    # 1D half-width spline knot spacing, knot count bounds, and regularization weights.
-    # Units: m, count, dimless. Impact: Higher smoothness_weight produces smoother rails; prior_weight bridges gaps.
-    knot_spacing_m: 3.0
-    min_knots: 4
-    max_knots: 64
-    smoothness_weight: 4.5
-    prior_weight: 0.05
-    # Huber-IRLS outlier rejection and physical half-width bounds.
-    # Units: m, iterations. Impact: Rejects interior/misplaced cones without distorting true track width.
-    huber_delta_m: 0.35
-    outlier_residual_threshold_m: 0.75
-    min_interior_clearance_m: 0.55
-    min_half_width_m: 0.85
-    max_half_width_m: 3.80
-    irls_iterations: 2
-    # Non-cusping curvature clearance (1 - sigma*kappa*w >= ratio) and Lipschitz slope envelope.
-    # Units: dimensionless ratio, m/m. Impact: Prevents inner-hairpin boundary self-intersections and V-notches.
-    min_curvature_clearance_ratio: 0.25
-    max_width_slope: 0.35
-    # Missing-cone gap detection threshold and cone-to-centerline projection tolerances.
-    # Units: m, dimless, samples. Impact: Marks unsupported rail spans and downweights reclassified/ephemeral cones.
-    gap_bridge_support_threshold_m: 5.5
-    max_endpoint_longitudinal_overshoot_m: 1.25
-    duplicate_reclassified_radius_m: 1.20
-    min_corridor_association_half_width_m: 3.8
-    corridor_association_width_scale: 0.95
-    unknown_cone_resolved_probability: 0.72
-    reclassified_cone_fit_weight: 0.55
-    local_extension_fit_weight: 0.65
-    wrong_side_lateral_threshold_m: 0.15
-    projection_hint_window_m: 1.5
-    closing_seam_sample_margin_samples: 6
+    # Frenet-coupled 1D smoothing boundary splines, Huber-IRLS outlier rejection, and non-cusping bounds.
+    boundary_corridor:
+      knot_spacing_m: 3.0
+      min_knots: 4
+      max_knots: 64
+      smoothness_weight: 4.5
+      prior_weight: 0.05
+      huber_delta_m: 0.35
+      outlier_residual_threshold_m: 0.75
+      min_interior_clearance_m: 0.55
+      min_half_width_m: 0.85
+      max_half_width_m: 3.80
+      irls_iterations: 2
+      min_curvature_clearance_ratio: 0.25
+      max_width_slope: 0.35
+      gap_bridge_support_threshold_m: 5.5
+      max_endpoint_longitudinal_overshoot_m: 1.25
+      duplicate_reclassified_radius_m: 1.20
+      min_corridor_association_half_width_m: 3.8
+      corridor_association_width_scale: 0.95
+      unknown_cone_resolved_probability: 0.72
+      reclassified_cone_fit_weight: 0.55
+      local_extension_fit_weight: 0.65
+      wrong_side_lateral_threshold_m: 0.15
+      projection_hint_window_m: 1.5
+      closing_seam_sample_margin_samples: 6
 
 # ------------------------------------------------------------------------------
 # 12. UI & Physical Visualization Settings
 # ------------------------------------------------------------------------------
 ui:
-  # Initial GLFW window dimensions.
-  # Units: pixels (px). Impact: Sets startup application window size.
-  window_width_px: 1520
-  window_height_px: 1020
-  # Shared domain display parameters (eliminates per-panel duplication).
-  # Units: frames, sigma, m/s, m. Impact: Controls coasting display cutoff, ellipse confidence, speed color scale, and chord break.
-  max_coasting_frames: 2
-  ellipse_sigma: 2.0
-  max_color_speed_mps: 15.0
-  max_rail_segment_length_m: 11.0
+  # --- Engineering Knobs ---
+  knobs:
+    window_width_px: 1520
+    window_height_px: 1020
+    max_coasting_frames: 2
+    ellipse_sigma: 2.0
+    max_color_speed_mps: 15.0
+    max_rail_segment_length_m: 11.0
 
-  local_map:
-    # Top-down 2D local vehicle-frame viewport bounds and grid spacing.
-    # Units: meters (m). Impact: Controls visible range ahead/behind and left/right of ego car.
-    min_x_m: -2.0
-    max_x_m: 30.0
-    half_y_m: 16.0
-    grid_step_m: 5.0
+  # --- Internal Algorithmic / Viewport Parameters ---
+  internal:
+    local_map:
+      min_x_m: -2.0
+      max_x_m: 30.0
+      half_y_m: 16.0
+      grid_step_m: 5.0
 
-  global_map:
-    # Top-down 2D world-frame auto-framing bounds and transient overlay durations.
-    # Units: meters (m), frames. Impact: Controls minimum zoom span, margin, and loop-closure shift overlay lifetime.
-    min_span_m: 24.0
-    margin_m: 6.0
-    closure_overlay_display_frames: 90
-    recent_rejection_display_frames: 30
-    min_visible_shift_m: 0.15
+    global_map:
+      min_span_m: 24.0
+      margin_m: 6.0
+      closure_overlay_display_frames: 90
+      recent_rejection_display_frames: 30
+      min_visible_shift_m: 0.15
 
-  track_3d:
-    # 3rd-person rigid follow camera pose and pinhole intrinsics in vehicle frame.
-    # Units: m, deg. Impact: Controls 3D track viewing perspective and frustum clipping.
-    chase_camera:
-      mount_x_m: -4.2
-      mount_y_m: 0.0
-      mount_z_m: 2.1
-      roll_deg: 0.0
-      pitch_deg: 18.0
-      yaw_deg: 0.0
-      hfov_deg: 70.0
-      near_clip_z_m: 0.25
-      far_clip_z_m: 72.0
-    # World metric grid, visual cone exaggeration, and ID label culling depth.
-    # Units: m, dimensionless scale. Impact: Improves 3D depth legibility.
-    grid_step_m: 2.0
-    grid_half_span_m: 36.0
-    cone_visual_scale: 1.35
-    label_max_depth_m: 28.0
+    track_3d:
+      chase_camera:
+        mount_x_m: -4.2
+        mount_y_m: 0.0
+        mount_z_m: 2.1
+        roll_deg: 0.0
+        pitch_deg: 18.0
+        yaw_deg: 0.0
+        hfov_deg: 70.0
+        near_clip_z_m: 0.25
+        far_clip_z_m: 72.0
+      grid_step_m: 2.0
+      grid_half_span_m: 36.0
+      cone_visual_scale: 1.35
+      label_max_depth_m: 28.0
 
-  camera_overlay:
-    # 1st-person calibrated AR overlay frustum clipping, cone taper, culling, and ground Z-lift.
-    # Units: m, ratio, px. Impact: Prevents Z-fighting and controls AR frustum depth range.
-    near_clip_z_m: 0.20
-    far_clip_z_m: 60.0
-    cone_top_radius_ratio: 0.22
-    screen_cull_margin_px: 140.0
-    track_boundary_z_offset_m: 0.0
-    track_spline_z_offset_m: 0.01
+    camera_overlay:
+      near_clip_z_m: 0.20
+      far_clip_z_m: 60.0
+      cone_top_radius_ratio: 0.22
+      screen_cull_margin_px: 140.0
+      track_boundary_z_offset_m: 0.0
+      track_spline_z_offset_m: 0.01

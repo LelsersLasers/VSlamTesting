@@ -214,7 +214,13 @@ target_link_libraries(vslam_pipeline PUBLIC
 
 # 13. Unified top-level YAML system configuration loader.
 add_library(vslam_config STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/frontend_config_io.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/mapping_config_io.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/perception_config_io.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/planning_config_io.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/slam_config_io.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config/system_config.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config/ui_config_io.cpp"
 )
 target_include_directories(vslam_config PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_config PRIVATE ${VSLAM_WARN_FLAGS})

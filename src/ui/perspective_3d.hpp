@@ -190,7 +190,8 @@ void draw_track_boundaries_3d(
     float width_px = 2.4f,
     bool draw_dark_outline = false,
     bool use_spline_boundaries = true,
-    bool show_raw_cone_chords = false
+    bool show_raw_cone_chords = false,
+    utils::Length max_rail_segment_length = utils::length(11.0)
 );
 
 // Renders the fitted smooth centerline cubic spline and 3D directional heading chevrons on the ground plane.

@@ -395,9 +395,9 @@ void draw_track_boundaries_3d(
     float width_px,
     bool draw_dark_outline,
     bool use_spline_boundaries,
-    bool show_raw_cone_chords
+    bool show_raw_cone_chords,
+    utils::Length max_rail_segment_length
 ) {
-    constexpr utils::Length max_rail_segment_length = utils::length(11.0);
     const bool render_splines = use_spline_boundaries && recon.has_valid_boundary_corridor();
 
     auto draw_raw_rail = [&](const std::vector<planning::BoundaryCone>& boundary,

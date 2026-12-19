@@ -1,38 +1,32 @@
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <print>
 #include <stdexcept>
 #include <string>
 
 #include <yaml-cpp/yaml.h>
 
+#include "config/camera_config_io.hpp"
 #include "config/system_config.hpp"
+#include "test_harness.hpp"
 #include "utils/quantities.hpp"
 
 namespace {
 
-int g_failures = 0;
-
 void expect_true(bool cond, const char* msg) {
-    if (!cond) {
-        std::println(stderr, "[FAIL] {}", msg);
-        ++g_failures;
-    }
+    test_harness::record_check(cond, msg);
 }
 
 void expect_near(double a, double b, double tol, const char* msg) {
-    if (!std::isfinite(a) || !std::isfinite(b) || std::abs(a - b) > tol) {
-        std::println(stderr, "[FAIL] {} (got {:.9g}, expected {:.9g})", msg, a, b);
-        ++g_failures;
-    }
+    test_harness::record_near(a, b, tol, msg, "expected");
 }
 
 template <typename Fn>
 void expect_throws(Fn&& fn, const char* msg) {
     try {
         fn();
-        std::println(stderr, "[FAIL] expected exception: {}", msg);
-        ++g_failures;
+        test_harness::record_check(false, msg);
     } catch (const std::exception&) {
         // Expected.
     }
@@ -69,8 +63,13 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "big_orange_height_m"
     );
 
-    // Perception & local mapping
+    // Perception & local mapping (both knobs & internal)
     expect_true(loaded.yolo_detector.input_size == def.yolo_detector.input_size, "yolo.input_size");
+    expect_true(
+        loaded.yolo_detector.letterbox_fill_gray == def.yolo_detector.letterbox_fill_gray &&
+            loaded.yolo_detector.yellow_class_id == def.yolo_detector.yellow_class_id,
+        "yolo internal defaults"
+    );
     expect_near(
         loaded.yolo_detector.confidence_threshold,
         def.yolo_detector.confidence_threshold,
@@ -79,15 +78,23 @@ void test_top_level_yaml_strict_and_matches_defaults() {
     );
     expect_true(
         loaded.classic_detector.hsv_blue.h_min == def.classic_detector.hsv_blue.h_min &&
+            loaded.classic_detector.min_stripe_vertical_overlap_px ==
+                def.classic_detector.min_stripe_vertical_overlap_px &&
             loaded.classic_detector.morph_close_kernel_height_px ==
                 def.classic_detector.morph_close_kernel_height_px,
-        "classic HSV and morph kernel defaults"
+        "classic HSV, stripe overlap, and morph kernel defaults"
     );
     expect_near(
         utils::degValue(loaded.local_mapper.dynamic_pitch_sigma),
         utils::degValue(def.local_mapper.dynamic_pitch_sigma),
         1e-9,
         "local_mapper.dynamic_pitch_sigma"
+    );
+    expect_near(
+        loaded.local_mapper.horizon_ray_z_cutoff,
+        def.local_mapper.horizon_ray_z_cutoff,
+        1e-12,
+        "local_mapper.horizon_ray_z_cutoff"
     );
 
     // Tracking & odometry
@@ -139,8 +146,21 @@ void test_top_level_yaml_strict_and_matches_defaults() {
             loaded.global_map.existence.min_close_observations_to_certify_pass ==
                 def.global_map.existence.min_close_observations_to_certify_pass &&
             loaded.global_map.post_lap_new_landmark_min_matches ==
-                def.global_map.post_lap_new_landmark_min_matches,
-        "global_map existence and post-lap match counts"
+                def.global_map.post_lap_new_landmark_min_matches &&
+            loaded.global_map.max_drift_missed_frames == def.global_map.max_drift_missed_frames,
+        "global_map existence, drift, and post-lap match counts"
+    );
+    expect_near(
+        loaded.global_map.cross_ray_variance_fraction,
+        def.global_map.cross_ray_variance_fraction,
+        1e-12,
+        "global_map.cross_ray_variance_fraction"
+    );
+    expect_near(
+        utils::degValue(loaded.global_map.existence.visibility_fov_margin),
+        utils::degValue(def.global_map.existence.visibility_fov_margin),
+        1e-9,
+        "global_map.existence.visibility_fov_margin"
     );
     expect_near(
         utils::siValue(loaded.global_map.existence.unexplained_detection_radius),
@@ -198,6 +218,10 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "loop_closure.track_lock_anchor_consistency_inlier_scale"
     );
     expect_true(
+        loaded.slam_backend.backbone.mode == def.slam_backend.backbone.mode,
+        "slam_backend.backbone.mode matches default"
+    );
+    expect_true(
         loaded.slam_backend.relocalization.anchor_min_matches ==
             def.slam_backend.relocalization.anchor_min_matches,
         "slam_backend.relocalization.anchor_min_matches"
@@ -237,9 +261,21 @@ void test_top_level_yaml_strict_and_matches_defaults() {
             loaded.ui.max_coasting_frames == def.ui.max_coasting_frames,
         "ui defaults"
     );
+    expect_near(
+        utils::siValue(loaded.ui.max_color_speed),
+        utils::siValue(def.ui.max_color_speed),
+        1e-12,
+        "ui.max_color_speed"
+    );
+    expect_near(
+        utils::siValue(loaded.ui.max_rail_segment_length),
+        utils::siValue(def.ui.max_rail_segment_length),
+        1e-12,
+        "ui.max_rail_segment_length"
+    );
 }
 
-// 2. Verifies shared and physical_constants overrides propagate to all consuming subsystems.
+// 2. Verifies shared, knobs, and internal overrides propagate cleanly to all consuming subsystems.
 void test_shared_override_propagation() {
     const YAML::Node override_yaml = YAML::Load(R"(
 physical_constants:
@@ -256,9 +292,17 @@ shared:
   fallback_relative_pose:
     trans_sigma_m: 0.40
 slam_backend:
-  optimizer:
-    method: "GaussNewton"
-    max_iterations: 15
+  knobs:
+    backbone_mode: "AlwaysRaw"
+    optimize_every_n_frames: 5
+  internal:
+    optimizer:
+      method: "GaussNewton"
+      max_iterations: 15
+ui:
+  knobs:
+    max_color_speed_mps: 22.0
+    max_rail_segment_length_m: 9.5
 )");
 
     const config::SystemConfig cfg =
@@ -284,11 +328,15 @@ slam_backend:
     expect_near(utils::siValue(cfg.odometry.coasting_trans_sigma_per_frame), 0.40, 1e-12, "fallback trans -> odometry");
     expect_near(utils::siValue(cfg.slam_backend.backbone.fallback_rel_trans_sigma), 0.40, 1e-12, "fallback trans -> slam_backend");
 
+    expect_true(cfg.slam_backend.backbone.mode == estimator::BackboneMode::AlwaysRaw, "unified backbone_mode override");
+    expect_true(cfg.slam_backend.cadence.optimize_every_n_frames == 5, "knobs optimize_every_n_frames override");
     expect_true(cfg.slam_backend.optimizer.method == slam::SolverMethod::GaussNewton, "solver method override");
     expect_true(cfg.slam_backend.optimizer.max_iterations == 15, "optimizer max_iterations override");
+    expect_near(utils::siValue(cfg.ui.max_color_speed), 22.0, 1e-12, "ui.knobs.max_color_speed_mps override");
+    expect_near(utils::siValue(cfg.ui.max_rail_segment_length), 9.5, 1e-12, "ui.knobs.max_rail_segment_length_m override");
 }
 
-// 3. Verifies strict validation rejects unknown keys, missing keys (Strict), bad enums, and bad ranges.
+// 3. Verifies strict validation rejects unknown keys, missing keys, NaN/Inf, bad enums, and bad ranges.
 void test_validation_and_error_handling() {
     expect_throws(
         [] {
@@ -300,10 +348,18 @@ void test_validation_and_error_handling() {
 
     expect_throws(
         [] {
-            const YAML::Node bad = YAML::Load("tracking:\n  typo_gate: 3.5\n");
+            const YAML::Node bad = YAML::Load("tracking:\n  knobs:\n    typo_gate: 3.5\n");
             (void)config::load_system_config(bad, config::ConfigLoadMode::AllowDefaults);
         },
-        "unknown nested key rejected"
+        "unknown key inside knobs rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad = YAML::Load("tracking:\n  internal:\n    typo_inner: 1.0\n");
+            (void)config::load_system_config(bad, config::ConfigLoadMode::AllowDefaults);
+        },
+        "unknown key inside internal rejected"
     );
 
     expect_throws(
@@ -316,8 +372,38 @@ void test_validation_and_error_handling() {
 
     expect_throws(
         [] {
+            const YAML::Node bad_nan = YAML::Load(
+                "local_mapping:\n  knobs:\n    max_range_m: .nan\n"
+            );
+            (void)config::load_system_config(bad_nan, config::ConfigLoadMode::AllowDefaults);
+        },
+        "NaN floating-point value rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_inf = YAML::Load(
+                "local_mapping:\n  knobs:\n    max_range_m: .inf\n"
+            );
+            (void)config::load_system_config(bad_inf, config::ConfigLoadMode::AllowDefaults);
+        },
+        "Inf floating-point value rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_neg = YAML::Load(
+                "local_mapping:\n  knobs:\n    dynamic_pitch_sigma_deg: -0.5\n"
+            );
+            (void)config::load_system_config(bad_neg, config::ConfigLoadMode::AllowDefaults);
+        },
+        "negative sigma rejected"
+    );
+
+    expect_throws(
+        [] {
             const YAML::Node bad_enum = YAML::Load(
-                "slam_backend:\n  optimizer:\n    method: \"InvalidSolver\"\n"
+                "slam_backend:\n  internal:\n    optimizer:\n      method: \"InvalidSolver\"\n"
             );
             (void)config::load_system_config(bad_enum, config::ConfigLoadMode::AllowDefaults);
         },
@@ -327,7 +413,7 @@ void test_validation_and_error_handling() {
     expect_throws(
         [] {
             const YAML::Node bad_range = YAML::Load(
-                "planning:\n  track_width:\n    min_track_width_m: 10.0\n    max_track_width_m: 2.0\n"
+                "planning:\n  knobs:\n    track_width:\n      min_track_width_m: 10.0\n      max_track_width_m: 2.0\n"
             );
             (void)config::load_system_config(bad_range, config::ConfigLoadMode::AllowDefaults);
         },
@@ -337,17 +423,17 @@ void test_validation_and_error_handling() {
     expect_throws(
         [] {
             const YAML::Node bad_tau = YAML::Load(
-                "tracking:\n  maneuver_correlation_time_s: 0.0\n"
+                "tracking:\n  internal:\n    maneuver_correlation_time_s: 0.0\n"
             );
             (void)config::load_system_config(bad_tau, config::ConfigLoadMode::AllowDefaults);
         },
-        "non-positive tracking.maneuver_correlation_time_s rejected"
+        "non-positive tracking.internal.maneuver_correlation_time_s rejected"
     );
 
     expect_throws(
         [] {
             const YAML::Node bad_log_odds = YAML::Load(
-                "global_mapping:\n  existence:\n    reject_log_odds: 0.5\n    confirm_log_odds: 0.0\n"
+                "global_mapping:\n  internal:\n    existence:\n      reject_log_odds: 0.5\n      confirm_log_odds: 0.0\n"
             );
             (void)config::load_system_config(bad_log_odds, config::ConfigLoadMode::AllowDefaults);
         },
@@ -357,13 +443,71 @@ void test_validation_and_error_handling() {
     expect_throws(
         [] {
             const YAML::Node bad_verify = YAML::Load(
-                "global_mapping:\n  existence:\n"
-                "    confirmed_verification_min_range_m: 10.0\n"
-                "    confirmed_verification_max_range_m: 5.0\n"
+                "global_mapping:\n  internal:\n    existence:\n"
+                "      confirmed_verification_min_range_m: 10.0\n"
+                "      confirmed_verification_max_range_m: 5.0\n"
             );
             (void)config::load_system_config(bad_verify, config::ConfigLoadMode::AllowDefaults);
         },
         "inverted existence confirmed_verification range rejected"
+    );
+}
+
+// 4. Verifies every checked-in dataset camera_config.yaml loads and validates cleanly, and
+//    rejects malformed camera/ROI fields.
+void test_all_dataset_camera_configs() {
+    namespace fs = std::filesystem;
+    size_t checked = 0;
+    const fs::path input_root{"input"};
+    expect_true(fs::exists(input_root) && fs::is_directory(input_root), "input/ directory exists");
+
+    for (const auto& entry : fs::directory_iterator(input_root)) {
+        if (!entry.is_directory()) {
+            continue;
+        }
+        const fs::path cfg_path = entry.path() / "camera_config.yaml";
+        if (!fs::exists(cfg_path)) {
+            continue;
+        }
+        const auto calib = config::load_camera_calibration(cfg_path.string());
+        const auto roi = config::load_roi_config(cfg_path.string());
+        expect_true(calib.has_observable_metric_scale(), "camera has observable metric scale");
+        expect_true(calib.fx_px > 0.0 && calib.fy_px > 0.0, "camera focal lengths > 0");
+        expect_true(roi.horizon_y >= 0, "roi horizon_y >= 0");
+        ++checked;
+    }
+    expect_true(checked >= 10, "validated at least 10 dataset camera_config.yaml files");
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_cam = YAML::Load(R"(
+image_size: [1920, 1080]
+intrinsics:
+  fx: 1000.0
+  fy: 1000.0
+  cx: 960.0
+  cy: 540.0
+extrinsics:
+  mount_position_m: [1.0, 0.0, 1.0]
+  roll_deg: .nan
+  pitch_deg: 5.0
+  yaw_deg: 0.0
+)");
+            (void)config::load_camera_calibration(bad_cam);
+        },
+        "non-finite roll_deg rejected in camera_config_io"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_roi = YAML::Load(R"(
+image_size: [1920, 1080]
+roi:
+  horizon_y: 2500
+)");
+            (void)config::load_roi_config(bad_roi);
+        },
+        "out-of-bounds roi.horizon_y rejected in camera_config_io"
     );
 }
 
@@ -373,9 +517,9 @@ int main() {
     test_top_level_yaml_strict_and_matches_defaults();
     test_shared_override_propagation();
     test_validation_and_error_handling();
-
-    if (g_failures > 0) {
-        std::println(stderr, "system_config_test: {} check(s) failed.", g_failures);
+    test_all_dataset_camera_configs();
+    if (test_harness::failure_count() > 0) {
+        std::println(stderr, "system_config_test: {} check(s) failed.", test_harness::failure_count());
         return 1;
     }
     std::println("system_config_test: all checks passed.");

@@ -396,7 +396,8 @@ void draw_camera_overlay_panel(
                         2.4f,
                         true,
                         options.spline_boundaries,
-                        false
+                        false,
+                        ui_config.max_rail_segment_length
                     );
                 }
                 if (options.show_spline) {

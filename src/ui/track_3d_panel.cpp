@@ -309,7 +309,8 @@ void draw_all_uncertainty_ellipses(
 void draw_3d_trajectories(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
-    const SlamSnapshot& slam_snapshot
+    const SlamSnapshot& slam_snapshot,
+    const UiConfig& ui_config
 ) {
     // 1. Faint raw dead-reckoned odometry path on $Z_w = 0$.
     if (slam_snapshot.raw_odometry_positions.size() >= 2) {
@@ -344,7 +345,7 @@ void draw_3d_trajectories(
             );
             if (seg_speed.has_value()) {
                 const ImU32 speed_col = curr.pose_observable
-                    ? speed_to_color(curr.smoothed_speed, 235)
+                    ? speed_to_color(curr.smoothed_speed, 235, ui_config.max_color_speed)
                     : IM_COL32(155, 165, 180, 150);
                 draw_list->AddLine(
                     seg_speed->first,
@@ -394,7 +395,8 @@ void draw_3d_reconstructed_track(
     ImDrawList* draw_list,
     const PerspectiveViewport& viewport,
     const SlamSnapshot& slam_snapshot,
-    const Track3dDisplayOptions& options
+    const Track3dDisplayOptions& options,
+    const UiConfig& ui_config
 ) {
     const planning::TrackReconstructionResult& recon = slam_snapshot.track_reconstruction;
     if (!options.show_track) {
@@ -429,7 +431,8 @@ void draw_3d_reconstructed_track(
         2.4f,
         false,
         options.spline_boundaries,
-        false
+        false,
+        ui_config.max_rail_segment_length
     );
 
     // 3. Discrete centerline polyline on $Z_w = 0.018\text{ m}$.
@@ -972,9 +975,10 @@ void draw_track_3d_panel(
                 draw_list,
                 viewport,
                 slam_snapshot,
-                options
+                options,
+                ui_config
             );
-            draw_3d_trajectories(draw_list, viewport, slam_snapshot);
+            draw_3d_trajectories(draw_list, viewport, slam_snapshot, ui_config);
             draw_3d_cones_and_car(
                 draw_list,
                 viewport,
