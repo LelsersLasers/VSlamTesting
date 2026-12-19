@@ -481,7 +481,20 @@ void draw_speed_color_legend(
     );
 }
 
-TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot) {
+namespace {
+
+struct WorkspaceTelemetryLines {
+    ImVec4 state_color{0.75f, 0.75f, 0.75f, 1.0f};
+    std::string state_line{};
+    std::string pose_line{};
+    std::string graph_line{};
+    std::string closure_line{};
+    std::string track_line{};
+};
+
+[[nodiscard]] WorkspaceTelemetryLines format_workspace_telemetry_lines(
+    const SlamFrameData& snapshot
+) {
     const UiTelemetrySummary& tel = snapshot.telemetry;
     const char* approx_prefix = tel.scale_is_approx ? "~" : "";
 
@@ -500,7 +513,7 @@ TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot
 
     std::string yaw_rate_str;
     if (!tel.smoothed_yaw_rate.has_value()) {
-        yaw_rate_str = "N/A (Unobservable)";
+        yaw_rate_str = "N/A";
     } else {
         yaw_rate_str = std::format(
             "{:+.2f} rad/s ({:+.1f} deg/s, +/-{:.2f})",
@@ -528,7 +541,7 @@ TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot
           )
         : std::format("In Progress ({:.1f}m)", utils::siValue(tel.current_lap_distance));
 
-    TelemetryFooterLines lines;
+    WorkspaceTelemetryLines lines;
     lines.state_color = estimator_state_color(tel.estimator_state);
     lines.state_line = std::format(
         "State: {} ({}) | Speed: {} | Yaw Rate: {}",
@@ -538,7 +551,7 @@ TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot
         yaw_rate_str
     );
     lines.pose_line = std::format(
-        "Pose: ({}{:.1f}m, {}{:.1f}m, {:+.1f} deg) +/- ({:.2f}m, {:.2f}m, {:.1f} deg) | Inliers: {}/{} (RMS {:.2f}m) | Odo/Map/SLAM: {:.2f} ms",
+        "Pose: ({}{:.1f}m, {}{:.1f}m, {:+.1f} deg) +/- ({:.2f}m, {:.2f}m, {:.1f} deg) | Inliers: {}/{} (RMS {:.2f}m)",
         approx_prefix,
         pose_x_m,
         approx_prefix,
@@ -549,8 +562,19 @@ TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot
         sig_yaw_deg,
         tel.inlier_count,
         tel.candidate_count,
-        utils::siValue(tel.rms_residual),
-        snapshot.compute_ms
+        utils::siValue(tel.rms_residual)
+    );
+    lines.graph_line = std::format(
+        "Graph: {} poses, {}C/{}T/{}R | {}+{} factors, cost {:.1f}->{:.1f} ({})",
+        snapshot.optimized_trajectory.size(),
+        tel.confirmed_landmarks,
+        tel.tentative_landmarks,
+        tel.rejected_landmarks,
+        tel.slam_cone_factors,
+        tel.slam_relative_pose_factors,
+        tel.slam_initial_cost,
+        tel.slam_final_cost,
+        tel.slam_status_label
     );
     lines.closure_line = std::format(
         "Loop Closure: {} ({} inliers, {} verified) | Correction: {:.2f}m / {:.1f} deg | Lap: {}",
@@ -576,58 +600,98 @@ TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot
     return lines;
 }
 
-float compute_telemetry_footer_height(
-    const TelemetryFooterLines& lines,
-    float wrap_width
+} // namespace
+
+float compute_workspace_telemetry_bar_height(
+    const SlamFrameData& snapshot,
+    bool expanded,
+    float bar_width
 ) noexcept {
-    const float w = std::max(80.0f, wrap_width);
     const float item_sp = ImGui::GetStyle().ItemSpacing.y;
-    const float h1 = ImGui::CalcTextSize(lines.state_line.c_str(), nullptr, false, w).y;
-    const float h2 = ImGui::CalcTextSize(lines.pose_line.c_str(), nullptr, false, w).y;
-    const float h3 = ImGui::CalcTextSize(lines.closure_line.c_str(), nullptr, false, w).y;
-    const float h4 = ImGui::CalcTextSize(lines.track_line.c_str(), nullptr, false, w).y;
-    return h1 + h2 + h3 + h4 + 4.0f * item_sp + 6.0f;
+    const float header_h = ImGui::GetFrameHeight() + item_sp + 4.0f;
+    if (!expanded) {
+        return header_h;
+    }
+
+    const WorkspaceTelemetryLines lines = format_workspace_telemetry_lines(snapshot);
+    const float col_w = std::max(120.0f, 0.5f * bar_width - 16.0f);
+    const float left_h =
+        ImGui::CalcTextSize(lines.state_line.c_str(), nullptr, false, col_w).y +
+        ImGui::CalcTextSize(lines.pose_line.c_str(), nullptr, false, col_w).y +
+        ImGui::CalcTextSize(lines.graph_line.c_str(), nullptr, false, col_w).y +
+        2.0f * item_sp;
+    const float right_h =
+        ImGui::CalcTextSize(lines.closure_line.c_str(), nullptr, false, col_w).y +
+        ImGui::CalcTextSize(lines.track_line.c_str(), nullptr, false, col_w).y +
+        item_sp;
+    return header_h + std::max(left_h, right_h) + item_sp + 4.0f;
 }
 
-void draw_telemetry_footer(const TelemetryFooterLines& lines) {
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, lines.state_color);
-    ImGui::TextUnformatted(lines.state_line.c_str());
-    ImGui::PopStyleColor();
-    ImGui::TextUnformatted(lines.pose_line.c_str());
-    ImGui::TextUnformatted(lines.closure_line.c_str());
-    ImGui::TextUnformatted(lines.track_line.c_str());
-    ImGui::PopTextWrapPos();
-}
-
-float compute_compact_telemetry_bar_height() noexcept {
-    return ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y + 6.0f;
-}
-
-void draw_compact_telemetry_bar(const SlamFrameData& snapshot) {
+void draw_workspace_telemetry_bar(
+    const SlamFrameData& snapshot,
+    bool& expanded
+) {
     const UiTelemetrySummary& tel = snapshot.telemetry;
     const std::string speed_str = (!tel.smoothed_speed.has_value() || tel.scale_is_unavailable)
         ? std::string("N/A")
         : std::format("{:.1f} m/s", utils::siValue(*tel.smoothed_speed));
+    const std::string yaw_str = !tel.smoothed_yaw_rate.has_value()
+        ? std::string("N/A")
+        : std::format("{:+.1f} deg/s", utils::degPerSecValue(*tel.smoothed_yaw_rate));
     const std::string lap_str = tel.lap_completed
         ? std::format("Lap #{} ({:.0f}m)", tel.completed_lap_count, utils::siValue(tel.total_distance))
         : std::format("Lap 1 ({:.0f}m)", utils::siValue(tel.current_lap_distance));
 
+    if (ImGui::SmallButton(expanded ? "Telemetry -" : "Telemetry +")) {
+        expanded = !expanded;
+    }
+    ImGui::SameLine(0.0f, 10.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, estimator_state_color(tel.estimator_state));
     ImGui::TextUnformatted(tel.estimator_state_label.c_str());
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, 8.0f);
     ImGui::Text(
-        "| %s | Pose (%.1f, %.1f, %+.0f deg) | Cones %zuC/%zuT | %s | Track %.0fm",
+        "| Speed %s | Yaw %s | Pose (%.1f, %.1f, %+.0f deg) | Cones %zuC/%zuT | %s | Closures %zu | Track %.0fm | Graph %zu poses",
         speed_str.c_str(),
+        yaw_str.c_str(),
         utils::siValue(snapshot.current_pose.x()),
         utils::siValue(snapshot.current_pose.y()),
         utils::degValue(snapshot.current_pose.yaw),
         tel.confirmed_landmarks,
         tel.tentative_landmarks,
         lap_str.c_str(),
-        utils::siValue(tel.spline_arc_length)
+        tel.total_closures_verified,
+        utils::siValue(tel.spline_arc_length),
+        snapshot.optimized_trajectory.size()
     );
+
+    if (!expanded) {
+        return;
+    }
+
+    const WorkspaceTelemetryLines lines = format_workspace_telemetry_lines(snapshot);
+    constexpr ImGuiTableFlags tbl_flags =
+        ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame;
+    if (ImGui::BeginTable("##WorkspaceTelemetryDetails", 2, tbl_flags)) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, lines.state_color);
+        ImGui::TextUnformatted(lines.state_line.c_str());
+        ImGui::PopStyleColor();
+        ImGui::TextUnformatted(lines.pose_line.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.78f, 0.86f, 1.0f));
+        ImGui::TextUnformatted(lines.graph_line.c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+
+        ImGui::TableSetColumnIndex(1);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(lines.closure_line.c_str());
+        ImGui::TextUnformatted(lines.track_line.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTable();
+    }
 }
 
 } // namespace ui

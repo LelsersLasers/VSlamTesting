@@ -733,8 +733,6 @@ void draw_global_map_panel(
     const UiConfig& ui_config
 ) {
     if (ImGui::BeginChild(panel_id, panel_size, ImGuiChildFlags_Borders)) {
-        const UiTelemetrySummary& tel = slam_snapshot.telemetry;
-
         ImGui::TextUnformatted(title);
         ImGui::SameLine(0.0f, 10.0f);
         if (ImGui::SmallButton(options.manual_view ? "Fit*" : "Fit")) {
@@ -756,33 +754,9 @@ void draw_global_map_panel(
         draw_wrapping_checkbox("IDs", &options.show_labels, 8.0f);
         draw_wrapping_checkbox("RawChords", &options.show_raw_chords, 8.0f);
         draw_wrapping_checkbox("Details", &options.show_details, 8.0f);
-
-        if (options.show_details) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.78f, 0.86f, 1.0f));
-            ImGui::TextWrapped(
-                "Graph: %zu poses, %zuC/%zuT/%zuR | %zu+%zu factors, cost %.1f->%.1f (%s)",
-                slam_snapshot.optimized_trajectory.size(),
-                tel.confirmed_landmarks,
-                tel.tentative_landmarks,
-                tel.rejected_landmarks,
-                tel.slam_cone_factors,
-                tel.slam_relative_pose_factors,
-                tel.slam_initial_cost,
-                tel.slam_final_cost,
-                tel.slam_status_label.c_str()
-            );
-            ImGui::PopStyleColor();
-        }
         ImGui::Separator();
 
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        TelemetryFooterLines footer_lines{};
-        float footer_height = compute_compact_telemetry_bar_height();
-        if (options.show_details) {
-            footer_lines = format_telemetry_footer_lines(slam_snapshot);
-            footer_height = compute_telemetry_footer_height(footer_lines, avail.x);
-        }
-        const ImVec2 map_size(avail.x, std::max(10.0f, avail.y - footer_height));
+        const ImVec2 map_size = ImGui::GetContentRegionAvail();
 
         if (map_size.x > 10.0f && map_size.y > 10.0f) {
             const ImVec2 canvas_min = ImGui::GetCursorScreenPos();
@@ -893,13 +867,6 @@ void draw_global_map_panel(
             }
 
             draw_list->PopClipRect();
-        }
-
-        ImGui::Separator();
-        if (options.show_details) {
-            draw_telemetry_footer(footer_lines);
-        } else {
-            draw_compact_telemetry_bar(slam_snapshot);
         }
     }
     ImGui::EndChild();

@@ -13,6 +13,7 @@
 #include <imgui_impl_opengl3.h>
 
 #include "ui/camera_overlay_panel.hpp"
+#include "ui/global_map_overlays.hpp"
 #include "ui/global_map_panel.hpp"
 #include "ui/ground_bev_projector.hpp"
 #include "ui/local_map_panel.hpp"
@@ -61,7 +62,8 @@ void draw_workspace(
     CameraOverlayOptions& camera_overlay_options,
     LocalMapDisplayOptions& local_map_options,
     GlobalMapDisplayOptions& global_map_options,
-    Track3dDisplayOptions& track_3d_options
+    Track3dDisplayOptions& track_3d_options,
+    bool& telemetry_expanded
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -110,7 +112,13 @@ void draw_workspace(
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
-        const float row_height = std::max(0.0f, (avail.y - spacing_y) * 0.5f);
+        const float bottom_bar_height = compute_workspace_telemetry_bar_height(
+            slam_snapshot,
+            telemetry_expanded,
+            avail.x
+        );
+        const float panels_height = std::max(0.0f, avail.y - bottom_bar_height - spacing_y);
+        const float row_height = std::max(0.0f, (panels_height - spacing_y) * 0.5f);
         const float top_col_width = std::max(0.0f, (avail.x - 2.0f * spacing_x) / 3.0f);
         const float bottom_col_width = std::max(0.0f, (avail.x - spacing_x) * 0.5f);
 
@@ -149,7 +157,7 @@ void draw_workspace(
             "GlobalMapPanel",
             "4. Factor-Graph SLAM Global Map & Optimized Trajectory",
             slam_snapshot,
-            ImVec2(bottom_col_width, 0.0f),
+            ImVec2(bottom_col_width, row_height),
             global_map_options,
             ui_config
         );
@@ -159,10 +167,13 @@ void draw_workspace(
             "5. 3D Track View (Rigid Follow Camera)",
             vision_snapshot,
             slam_snapshot,
-            ImVec2(0.0f, 0.0f),
+            ImVec2(0.0f, row_height),
             track_3d_options,
             ui_config
         );
+
+        ImGui::Separator();
+        draw_workspace_telemetry_bar(slam_snapshot, telemetry_expanded);
     }
     ImGui::End();
 }
@@ -287,6 +298,7 @@ bool Viewer::run() {
     LocalMapDisplayOptions local_map_options{};
     GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
+    bool telemetry_expanded = false;
 
     while (!this->stop_requested.load(std::memory_order_relaxed) &&
            !glfwWindowShouldClose(window)) {
@@ -323,7 +335,8 @@ bool Viewer::run() {
             camera_overlay_options,
             local_map_options,
             global_map_options,
-            track_3d_options
+            track_3d_options,
+            telemetry_expanded
         );
         present_frame(window);
     }

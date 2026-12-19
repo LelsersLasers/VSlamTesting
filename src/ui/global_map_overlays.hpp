@@ -12,16 +12,6 @@
 
 namespace ui {
 
-// Pre-formatted telemetry lines for the bottom footer of the global map panel,
-// allowing exact wrapped height calculation before laying out the canvas.
-struct TelemetryFooterLines {
-    ImVec4 state_color{0.75f, 0.75f, 0.75f, 1.0f};
-    std::string state_line{};
-    std::string pose_line{};
-    std::string closure_line{};
-    std::string track_line{};
-};
-
 // Returns true when the transient before/after loop-closure overlay is within its display window.
 [[nodiscard]] bool is_closure_correction_overlay_active(
     const SlamFrameData& snapshot,
@@ -72,22 +62,17 @@ void draw_speed_color_legend(
     utils::Speed max_color_speed
 );
 
-// Formats all global map telemetry footer lines once per frame.
-[[nodiscard]] TelemetryFooterLines format_telemetry_footer_lines(const SlamFrameData& snapshot);
-
-// Computes exact wrapped vertical height of the telemetry footer for the given panel width.
-[[nodiscard]] float compute_telemetry_footer_height(
-    const TelemetryFooterLines& lines,
-    float wrap_width
+// Computes vertical height of the full-width workspace bottom telemetry bar (compact or expanded).
+[[nodiscard]] float compute_workspace_telemetry_bar_height(
+    const SlamFrameData& snapshot,
+    bool expanded,
+    float bar_width
 ) noexcept;
 
-// Renders the wrapped bottom telemetry strip without horizontal clipping.
-void draw_telemetry_footer(const TelemetryFooterLines& lines);
-
-// Computes vertical height of the compact 1-line bottom status strip.
-[[nodiscard]] float compute_compact_telemetry_bar_height() noexcept;
-
-// Renders a compact 1-line bottom status strip maximizing map canvas space.
-void draw_compact_telemetry_bar(const SlamFrameData& snapshot);
+// Renders the full-width workspace bottom telemetry bar with an expand/collapse toggle.
+void draw_workspace_telemetry_bar(
+    const SlamFrameData& snapshot,
+    bool& expanded
+);
 
 } // namespace ui
