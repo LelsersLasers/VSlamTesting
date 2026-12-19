@@ -16,6 +16,7 @@
 #include "perception/detection_projector.hpp"
 #include "perception/cone_detector.hpp"
 #include "ui/ground_bev_projector.hpp"
+#include "ui/map_canvas.hpp"
 #include "ui/perspective_viewport.hpp"
 #include "utils/quantities.hpp"
 
@@ -317,6 +318,44 @@ bool test_ground_bev_projector_alignment_and_masking() {
     return true;
 }
 
+bool test_map_viewport_orientations_and_inverse() {
+    const utils::Position2d pt = utils::pos2d(14.5, -7.25);
+
+    const ui::MapViewport portrait_vp{
+        .origin_px = ImVec2(320.0f, 410.0f),
+        .px_per_m = 8.5f,
+        .x_right_y_up = false
+    };
+    const ImVec2 portrait_px = portrait_vp.to_screen(pt);
+    const utils::Position2d portrait_rt = portrait_vp.to_world(portrait_px);
+    if (!approx_eq(utils::siValue(utils::x(portrait_rt)), 14.5, 1.0e-4) ||
+        !approx_eq(utils::siValue(utils::y(portrait_rt)), -7.25, 1.0e-4)) {
+        std::println(stderr, "Portrait MapViewport round-trip failed");
+        return false;
+    }
+
+    const ui::MapViewport landscape_vp{
+        .origin_px = ImVec2(320.0f, 240.0f),
+        .px_per_m = 6.25f,
+        .x_right_y_up = true
+    };
+    const ImVec2 landscape_px = landscape_vp.to_screen(pt);
+    // +X right -> u > origin_x; -Y down -> v > origin_y
+    if (!(landscape_px.x > landscape_vp.origin_px.x) ||
+        !(landscape_px.y > landscape_vp.origin_px.y)) {
+        std::println(stderr, "Landscape MapViewport axis direction mismatch");
+        return false;
+    }
+    const utils::Position2d landscape_rt = landscape_vp.to_world(landscape_px);
+    if (!approx_eq(utils::siValue(utils::x(landscape_rt)), 14.5, 1.0e-4) ||
+        !approx_eq(utils::siValue(utils::y(landscape_rt)), -7.25, 1.0e-4)) {
+        std::println(stderr, "Landscape MapViewport round-trip failed");
+        return false;
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -330,6 +369,9 @@ int main() {
         return EXIT_FAILURE;
     }
     if (!test_ground_bev_projector_alignment_and_masking()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_map_viewport_orientations_and_inverse()) {
         return EXIT_FAILURE;
     }
 

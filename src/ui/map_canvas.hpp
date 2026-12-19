@@ -16,13 +16,19 @@ namespace ui {
 inline constexpr int32_t DEFAULT_ELLIPSE_SEGMENTS = 32;
 inline constexpr utils::Speed DEFAULT_MAX_COLOR_SPEED = utils::speed(15.0);
 
-// Uniform scale and screen-space origin mapping 2D ISO 8855 coordinates ($+X$ up, $+Y$ left) to ImGui screen pixels.
+// Uniform scale and screen-space origin mapping 2D ISO 8855 coordinates to ImGui screen pixels.
+// Default (x_right_y_up = false): $+X$ up, $+Y$ left.
+// Landscape (x_right_y_up = true): $+X$ right, $+Y$ up (90 deg CW right-handed rotation).
 struct MapViewport {
     ImVec2 origin_px{0.0f, 0.0f};
     float px_per_m{1.0f};
+    bool x_right_y_up{false};
 
-    // Maps a 2D ISO 8855 position $(X, Y)$ to screen coordinates $(u_s, v_s) = (u_0 - s Y,\; v_0 - s X)$.
+    // Maps a 2D ISO 8855 position $(X, Y)$ to ImGui screen coordinates.
     [[nodiscard]] ImVec2 to_screen(const utils::Position2d& pos) const noexcept;
+
+    // Inverse-maps an ImGui screen coordinate back to 2D ISO 8855 world/vehicle coordinates $(X, Y)$.
+    [[nodiscard]] utils::Position2d to_world(ImVec2 screen_px) const noexcept;
 };
 
 // Converts a ConeColor enum value to a packed ImGui RGBA color using the shared RGB palette.

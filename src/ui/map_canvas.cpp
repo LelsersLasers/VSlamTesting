@@ -13,10 +13,26 @@ namespace ui {
 ImVec2 MapViewport::to_screen(const utils::Position2d& pos) const noexcept {
     const double x_m = utils::siValue(utils::x(pos));
     const double y_m = utils::siValue(utils::y(pos));
+    if (this->x_right_y_up) {
+        return ImVec2(
+            this->origin_px.x + static_cast<float>(x_m) * this->px_per_m,
+            this->origin_px.y - static_cast<float>(y_m) * this->px_per_m
+        );
+    }
     return ImVec2(
         this->origin_px.x - static_cast<float>(y_m) * this->px_per_m,
         this->origin_px.y - static_cast<float>(x_m) * this->px_per_m
     );
+}
+
+utils::Position2d MapViewport::to_world(ImVec2 screen_px) const noexcept {
+    const double inv_scale = 1.0 / std::max(1.0e-6, static_cast<double>(this->px_per_m));
+    const double du = static_cast<double>(screen_px.x - this->origin_px.x);
+    const double dv = static_cast<double>(screen_px.y - this->origin_px.y);
+    if (this->x_right_y_up) {
+        return utils::pos2d(du * inv_scale, -dv * inv_scale);
+    }
+    return utils::pos2d(-dv * inv_scale, -du * inv_scale);
 }
 
 ImU32 cone_color_to_imgui(
