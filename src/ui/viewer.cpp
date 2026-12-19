@@ -180,18 +180,12 @@ Viewer::Viewer(
 )
     : detector_names(std::move(detector_names)),
       calibration(calibration),
-      ui_config(ui_config),
-      render_thread([this](std::stop_token stop_token) { this->render_loop(stop_token); }) {}
-
-Viewer::~Viewer() {
-    this->stop();
-}
+      ui_config(ui_config) {}
 
 void Viewer::publish_frame_snapshots(
     std::shared_ptr<const VisionFrameData> vision_snapshot,
     std::shared_ptr<const SlamFrameData> slam_snapshot
 ) {
-    // Pointer swap only under lock — all allocation happens on the caller thread before locking.
     std::scoped_lock lock(this->snapshot_mutex);
     if (vision_snapshot && !vision_snapshot->original_bgr.empty() &&
         !vision_snapshot->detections_bgr.empty()) {
@@ -204,6 +198,11 @@ void Viewer::publish_frame_snapshots(
     }
 }
 
+void Viewer::request_stop() noexcept {
+    this->stop_requested.store(true, std::memory_order_relaxed);
+    this->running.store(false, std::memory_order_relaxed);
+}
+
 size_t Viewer::active_detector_index() const noexcept {
     return this->detector_index.load(std::memory_order_relaxed);
 }
@@ -214,14 +213,6 @@ bool Viewer::is_paused() const noexcept {
 
 bool Viewer::is_running() const noexcept {
     return this->running.load(std::memory_order_relaxed);
-}
-
-void Viewer::stop() {
-    this->running.store(false, std::memory_order_relaxed);
-    if (this->render_thread.joinable()) {
-        this->render_thread.request_stop();
-        this->render_thread.join();
-    }
 }
 
 void Viewer::sync_snapshots(
@@ -256,7 +247,7 @@ void Viewer::sync_snapshots(
     }
 }
 
-void Viewer::render_loop(std::stop_token stop_token) {
+bool Viewer::run() {
     GLFWwindow* window = init_window(
         this->ui_config.window_width_px,
         this->ui_config.window_height_px,
@@ -264,7 +255,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
     );
     if (window == nullptr) {
         this->running.store(false, std::memory_order_relaxed);
-        return;
+        return false;
     }
 
     init_imgui(window);
@@ -280,7 +271,8 @@ void Viewer::render_loop(std::stop_token stop_token) {
     GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
 
-    while (!stop_token.stop_requested() && !glfwWindowShouldClose(window)) {
+    while (!this->stop_requested.load(std::memory_order_relaxed) &&
+           !glfwWindowShouldClose(window)) {
         glfwPollEvents();
         this->sync_snapshots(
             original_tex,
@@ -309,6 +301,7 @@ void Viewer::render_loop(std::stop_token stop_token) {
 
     this->running.store(false, std::memory_order_relaxed);
     shutdown_ui(window, original_tex, detections_tex);
+    return true;
 }
 
 } // namespace ui

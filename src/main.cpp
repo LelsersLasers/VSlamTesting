@@ -4,8 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <print>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -26,57 +29,133 @@
 #include "ui/viewer.hpp"
 #include "utils/quantities.hpp"
 
-// Entrypoint running perception, local mapping, temporal tracking, monocular odometry, and factor-graph SLAM.
-int main(int argc, char** argv) {
-    // Parse optional CLI overrides:
-    //   vslam [video_path] [camera_config_path] [system_config_path]
-    //   or --config <system_config_path> anywhere on the command line.
-    std::string system_config_path = "vslam_config.yaml";
-    std::vector<std::string> positional_args;
+namespace {
+
+struct CliOptions {
+    std::string system_config_path{"vslam_config.yaml"};
+    std::vector<std::string> positional_args{};
+    bool headless{false};
+    std::optional<uint64_t> max_frames{};
+    bool show_help{false};
+};
+
+[[nodiscard]] std::optional<CliOptions> parse_cli(int argc, char** argv) {
+    CliOptions opts{};
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            std::println(
-                "Usage: vslam [video_path] [camera_config_path] [system_config_path] [--config <path>]"
-            );
-            return 0;
+            opts.show_help = true;
+            return opts;
         }
         if (arg == "--config") {
             if (i + 1 >= argc) {
                 std::println(stderr, "Missing path argument after --config");
-                return 1;
+                return std::nullopt;
             }
-            system_config_path = argv[++i];
+            opts.system_config_path = argv[++i];
+        } else if (arg == "--headless") {
+            opts.headless = true;
+        } else if (arg == "--max-frames") {
+            if (i + 1 >= argc) {
+                std::println(stderr, "Missing integer argument after --max-frames");
+                return std::nullopt;
+            }
+            try {
+                opts.max_frames = std::stoull(argv[++i]);
+            } catch (const std::exception&) {
+                std::println(stderr, "Invalid integer for --max-frames");
+                return std::nullopt;
+            }
         } else if (arg.starts_with("--")) {
             std::println(stderr, "Unknown CLI option: {}", arg);
-            return 1;
+            return std::nullopt;
         } else {
-            positional_args.push_back(arg);
+            opts.positional_args.push_back(arg);
         }
     }
-    if (positional_args.size() > 2) {
-        system_config_path = positional_args[2];
+    if (opts.positional_args.size() > 2) {
+        opts.system_config_path = opts.positional_args[2];
+    }
+    return opts;
+}
+
+int run_headless(
+    cv::VideoCapture& cap,
+    utils::Duration frame_dt,
+    pipeline::VslamPipeline& vslam_pipeline,
+    perception::IConeDetector& detector,
+    std::optional<uint64_t> max_frames
+) {
+    cv::Mat frame;
+    uint64_t frames_processed = 0;
+    double sum_vision_ms = 0.0;
+    double sum_slam_ms = 0.0;
+    double max_slam_ms = 0.0;
+    pipeline::PipelineStepResult last_step{};
+
+    while ((!max_frames.has_value() || frames_processed < *max_frames) && cap.read(frame)) {
+        const utils::FrameIndex frame_idx{++frames_processed};
+        last_step = vslam_pipeline.step(frame, frame_idx, frame_dt, detector);
+        sum_vision_ms += last_step.vision_ms;
+        sum_slam_ms += last_step.slam_ms;
+        max_slam_ms = std::max(max_slam_ms, last_step.slam_ms);
+    }
+
+    const double denom = std::max(1.0, static_cast<double>(frames_processed));
+    const geometry::Pose2d& end_pose = last_step.slam.current_pose;
+    std::println(
+        "Headless summary | frames: {} | confirmed_landmarks: {} | verified_closures: {} | lap_completed: {} | end_pose: ({:.2f}m, {:.2f}m, {:+.1f} deg) | avg vision: {:.2f} ms | avg/max Odo+Map+SLAM: {:.2f}/{:.2f} ms",
+        frames_processed,
+        last_step.map.diagnostics.confirmed_landmarks,
+        last_step.loop_closure.diagnostics.total_closures_verified,
+        last_step.loop_closure.diagnostics.lap_completed ? "true" : "false",
+        utils::siValue(end_pose.x()),
+        utils::siValue(end_pose.y()),
+        utils::degValue(end_pose.yaw),
+        sum_vision_ms / denom,
+        sum_slam_ms / denom,
+        max_slam_ms
+    );
+    return 0;
+}
+
+} // namespace
+
+// Entrypoint running perception, local mapping, temporal tracking, monocular odometry, and factor-graph SLAM.
+// In GUI mode, GLFW/OpenGL/ImGui owns the main thread while VslamPipeline runs on a background worker thread.
+int main(int argc, char** argv) {
+    const auto opts_opt = parse_cli(argc, argv);
+    if (!opts_opt.has_value()) {
+        return 1;
+    }
+    const CliOptions& opts = *opts_opt;
+    if (opts.show_help) {
+        std::println(
+            "Usage: vslam [video_path] [camera_config_path] [system_config_path] "
+            "[--config <path>] [--headless] [--max-frames <N>]"
+        );
+        return 0;
     }
 
     // Load top-level system configuration YAML (strictly validated).
     config::SystemConfig sys_cfg;
     try {
-        sys_cfg = config::load_system_config(system_config_path, config::ConfigLoadMode::Strict);
+        sys_cfg = config::load_system_config(opts.system_config_path, config::ConfigLoadMode::Strict);
     } catch (const std::exception& ex) {
         std::println(
             stderr,
             "Failed to load system configuration ({}): {}",
-            system_config_path,
+            opts.system_config_path,
             ex.what()
         );
         return 1;
     }
 
-    const std::string video_path = !positional_args.empty()
-        ? positional_args[0]
+    const std::string video_path = !opts.positional_args.empty()
+        ? opts.positional_args[0]
         : sys_cfg.runtime.default_video_path;
-    const std::string config_path = (positional_args.size() > 1)
-        ? positional_args[1]
+    const std::string config_path = (opts.positional_args.size() > 1)
+        ? opts.positional_args[1]
         : sys_cfg.runtime.default_camera_config_path;
 
     // Parse per-dataset camera configuration YAML once for ROI masking and camera projection.
@@ -108,12 +187,6 @@ int main(int argc, char** argv) {
     };
     pipeline::VslamPipeline vslam_pipeline(camera_cal, roi_config, pipeline_cfg);
 
-    std::vector<std::string> detector_names;
-    detector_names.reserve(detectors.size());
-    for (const auto& det : detectors) {
-        detector_names.emplace_back(det->name());
-    }
-
     // Open input video stream.
     cv::VideoCapture cap(video_path);
     if (!cap.isOpened()) {
@@ -130,106 +203,121 @@ int main(int argc, char** argv) {
     const utils::Duration frame_dt = utils::duration(1.0 / fps);
 
     std::println(
-        "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS) | config: {}",
+        "Opened {} ({:.0f}x{:.0f} @ {:.3f} FPS) | config: {}{}",
         video_path,
         cap.get(cv::CAP_PROP_FRAME_WIDTH),
         cap.get(cv::CAP_PROP_FRAME_HEIGHT),
         fps,
-        system_config_path
+        opts.system_config_path,
+        opts.headless ? " [headless]" : ""
     );
 
-    // Start the dedicated UI viewer thread.
-    ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
-
-    uint64_t frame_counter = 0;
-    pipeline::UiSnapshotBuilder snapshot_builder;
-    auto reset_pipeline = [&]() {
-        frame_counter = 0;
-        vslam_pipeline.reset();
-        snapshot_builder.reset();
-    };
-
-    cv::Mat frame;
-    size_t last_det_idx = detectors.size();
-    bool video_eof = false;
-    auto next_frame_time = std::chrono::steady_clock::now();
-
-    // Process video frames in real time and keep the UI open at EOF until the user closes the window.
-    while (viewer.is_running()) {
-        const bool paused = viewer.is_paused();
-        const size_t det_idx = std::min(
-            viewer.active_detector_index(),
-            detectors.size() - 1
-        );
-
-        const auto frame_start = std::chrono::steady_clock::now();
-        bool should_process = false;
-        if (!video_eof && (!paused || frame.empty())) {
-            cv::Mat next_frame;
-            if (cap.read(next_frame)) {
-                frame = std::move(next_frame);
-                if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
-                    reset_pipeline();
-                }
-                should_process = true;
-            } else {
-                video_eof = true;
-                if (frame.empty()) {
-                    break;
-                }
-            }
-        } else if (!frame.empty() && det_idx != last_det_idx) {
-            // Reset temporal tracker, odometry, global map, and SLAM backend when switching detectors while paused or at EOF.
-            reset_pipeline();
-            should_process = true;
-        }
-
-        if (should_process) {
-            const utils::FrameIndex current_frame_index{++frame_counter};
-            pipeline::PipelineStepResult step_res = vslam_pipeline.step(
-                frame,
-                current_frame_index,
-                frame_dt,
-                *detectors[det_idx]
-            );
-
-            // Draw detected cones, TrackIds, innovation vectors, and ambiguity flags.
-            cv::Mat detections_frame = pipeline::draw_tracking_overlay(
-                step_res.masked_frame,
-                step_res.detections,
-                step_res.tracking,
-                vslam_pipeline.ground_projector(),
-                sys_cfg.ui.max_coasting_frames
-            );
-            const auto frame_end = std::chrono::steady_clock::now();
-            const double total_ms =
-                std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
-
-            // Build immutable UI-only DTO snapshots before locking the viewer mutex.
-            auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
-                frame,
-                std::move(detections_frame),
-                total_ms,
-                step_res,
-                vslam_pipeline,
-                sys_cfg.ui.max_coasting_frames
-            );
-            viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
-            last_det_idx = det_idx;
-        }
-
-        // Advance scheduled frame timestamp without accumulating lag if inference exceeded frame_period.
-        const auto frame_duration =
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
-        const auto now = std::chrono::steady_clock::now();
-        if (paused || video_eof) {
-            next_frame_time = now + frame_duration;
-        } else {
-            next_frame_time = std::max(next_frame_time + frame_duration, now);
-        }
-        std::this_thread::sleep_until(next_frame_time);
+    if (opts.headless) {
+        return run_headless(cap, frame_dt, vslam_pipeline, *detectors[0], opts.max_frames);
     }
 
-    viewer.stop();
-    return 0;
+    std::vector<std::string> detector_names;
+    detector_names.reserve(detectors.size());
+    for (const auto& det : detectors) {
+        detector_names.emplace_back(det->name());
+    }
+
+    ui::Viewer viewer(std::move(detector_names), camera_cal, sys_cfg.ui);
+
+    // Run VslamPipeline on a dedicated background worker thread while GLFW/OpenGL/ImGui owns the main thread.
+    std::jthread pipeline_thread([&](std::stop_token stop_token) {
+        uint64_t frame_counter = 0;
+        pipeline::UiSnapshotBuilder snapshot_builder;
+        auto reset_pipeline = [&]() {
+            frame_counter = 0;
+            vslam_pipeline.reset();
+            snapshot_builder.reset();
+        };
+
+        cv::Mat frame;
+        size_t last_det_idx = detectors.size();
+        bool video_eof = false;
+        auto next_frame_time = std::chrono::steady_clock::now();
+
+        while (!stop_token.stop_requested() && viewer.is_running()) {
+            const bool paused = viewer.is_paused();
+            const size_t det_idx = std::min(
+                viewer.active_detector_index(),
+                detectors.size() - 1
+            );
+
+            const auto frame_start = std::chrono::steady_clock::now();
+            bool should_process = false;
+            const bool reached_limit =
+                opts.max_frames.has_value() && frame_counter >= *opts.max_frames;
+            if (!video_eof && !reached_limit && (!paused || frame.empty())) {
+                cv::Mat next_frame;
+                if (cap.read(next_frame)) {
+                    frame = std::move(next_frame);
+                    if (det_idx != last_det_idx && last_det_idx < detectors.size()) {
+                        reset_pipeline();
+                    }
+                    should_process = true;
+                } else {
+                    video_eof = true;
+                    if (frame.empty()) {
+                        viewer.request_stop();
+                        break;
+                    }
+                }
+            } else if (!frame.empty() && det_idx != last_det_idx) {
+                reset_pipeline();
+                should_process = true;
+            }
+
+            if (should_process) {
+                const utils::FrameIndex current_frame_index{++frame_counter};
+                pipeline::PipelineStepResult step_res = vslam_pipeline.step(
+                    frame,
+                    current_frame_index,
+                    frame_dt,
+                    *detectors[det_idx]
+                );
+
+                cv::Mat detections_frame = pipeline::draw_tracking_overlay(
+                    step_res.masked_frame,
+                    step_res.detections,
+                    step_res.tracking,
+                    vslam_pipeline.ground_projector(),
+                    sys_cfg.ui.max_coasting_frames
+                );
+                const auto frame_end = std::chrono::steady_clock::now();
+                const double total_ms =
+                    std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
+
+                auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
+                    frame,
+                    std::move(detections_frame),
+                    total_ms,
+                    step_res,
+                    vslam_pipeline,
+                    sys_cfg.ui.max_coasting_frames
+                );
+                viewer.publish_frame_snapshots(std::move(vision_snapshot), std::move(slam_snapshot));
+                last_det_idx = det_idx;
+            }
+
+            const auto frame_duration =
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_period);
+            const auto now = std::chrono::steady_clock::now();
+            if (paused || video_eof || reached_limit) {
+                next_frame_time = now + frame_duration;
+            } else {
+                next_frame_time = std::max(next_frame_time + frame_duration, now);
+            }
+            std::this_thread::sleep_until(next_frame_time);
+        }
+    });
+
+    const bool ui_ok = viewer.run();
+    pipeline_thread.request_stop();
+    if (pipeline_thread.joinable()) {
+        pipeline_thread.join();
+    }
+    return ui_ok ? 0 : 1;
 }
