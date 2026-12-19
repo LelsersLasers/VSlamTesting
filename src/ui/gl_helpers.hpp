@@ -35,6 +35,9 @@ void destroy_frame_texture(FrameTexture& tex);
 // Uploads a 3-channel BGR cv::Mat buffer directly into an OpenGL texture using GL_BGR.
 void upload_bgr_to_texture(FrameTexture& tex, const cv::Mat& bgr);
 
+// Uploads a 4-channel BGRA cv::Mat buffer directly into an OpenGL RGBA8 texture using GL_BGRA.
+void upload_bgra_to_texture(FrameTexture& tex, const cv::Mat& bgra);
+
 // Computes the largest 2D size that fits inside avail while preserving aspect ratio:
 // $$ s = \min\left(\frac{W_{\text{avail}}}{W_{\text{tex}}},\; \frac{H_{\text{avail}}}{H_{\text{tex}}}\right), \quad (W', H') = (s\, W_{\text{tex}},\; s\, H_{\text{tex}}) $$
 [[nodiscard]] ImVec2 compute_aspect_fit_size(

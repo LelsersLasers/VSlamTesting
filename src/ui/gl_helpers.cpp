@@ -127,6 +127,50 @@ void upload_bgr_to_texture(FrameTexture& tex, const cv::Mat& bgr) {
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void upload_bgra_to_texture(FrameTexture& tex, const cv::Mat& bgra) {
+    if (bgra.empty() || bgra.type() != CV_8UC4) {
+        return;
+    }
+
+    glBindTexture(GL_TEXTURE_2D, tex.id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(
+        GL_UNPACK_ROW_LENGTH,
+        static_cast<GLint>(bgra.step / bgra.elemSize())
+    );
+
+    if (bgra.cols != tex.width || bgra.rows != tex.height) {
+        tex.width = bgra.cols;
+        tex.height = bgra.rows;
+        glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA8,
+            tex.width,
+            tex.height,
+            0,
+            GL_BGRA,
+            GL_UNSIGNED_BYTE,
+            bgra.data
+        );
+    } else {
+        glTexSubImage2D(
+            GL_TEXTURE_2D,
+            0,
+            0,
+            0,
+            tex.width,
+            tex.height,
+            GL_BGRA,
+            GL_UNSIGNED_BYTE,
+            bgra.data
+        );
+    }
+
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 ImVec2 compute_aspect_fit_size(
     float tex_w,
     float tex_h,
