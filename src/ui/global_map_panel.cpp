@@ -171,22 +171,26 @@ void draw_world_cones(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const std::vector<UiWorldCone>& world_cones,
-    double ellipse_sigma
+    double ellipse_sigma,
+    bool show_ellipses,
+    bool show_labels
 ) {
     for (const UiWorldCone& cone : world_cones) {
-        const uint8_t fill_a = cone.is_registration_inlier ? 45 : 22;
-        const uint8_t stroke_a = cone.is_registration_inlier ? 215 : 120;
+        if (show_ellipses) {
+            const uint8_t fill_a = cone.is_registration_inlier ? 45 : 22;
+            const uint8_t stroke_a = cone.is_registration_inlier ? 215 : 120;
 
-        draw_covariance_ellipse(
-            draw_list,
-            viewport,
-            cone.world_position,
-            utils::siValue(cone.world_covariance),
-            ellipse_sigma,
-            cone_color_to_imgui(cone.color, fill_a),
-            cone_color_to_imgui(cone.color, stroke_a),
-            cone.is_registration_inlier ? 1.5f : 1.0f
-        );
+            draw_covariance_ellipse(
+                draw_list,
+                viewport,
+                cone.world_position,
+                utils::siValue(cone.world_covariance),
+                ellipse_sigma,
+                cone_color_to_imgui(cone.color, fill_a),
+                cone_color_to_imgui(cone.color, stroke_a),
+                cone.is_registration_inlier ? 1.5f : 1.0f
+            );
+        }
 
         const ImVec2 pt_px = viewport.to_screen(cone.world_position);
         draw_list->AddCircleFilled(
@@ -197,12 +201,14 @@ void draw_world_cones(
         );
         draw_list->AddCircle(pt_px, 6.2f, IM_COL32(120, 245, 255, 220), 16, 1.4f);
 
-        const std::string label = std::format("T#{}", cone.track_id);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
-            IM_COL32(235, 242, 252, 235),
-            label.c_str()
-        );
+        if (show_labels) {
+            const std::string label = std::format("T#{}", cone.track_id);
+            draw_list->AddText(
+                ImVec2(pt_px.x + 7.0f, pt_px.y - 7.0f),
+                IM_COL32(235, 242, 252, 235),
+                label.c_str()
+            );
+        }
     }
 }
 
@@ -211,11 +217,12 @@ void draw_rejected_landmark(
     const MapViewport& viewport,
     const UiLandmark& lm,
     uint64_t current_frame,
+    bool show_ellipses,
     const UiConfig& ui_config
 ) {
     const bool recently_rejected =
         (current_frame <= lm.last_observed_frame + ui_config.global_map.recent_rejection_display_frames);
-    if (recently_rejected) {
+    if (show_ellipses && recently_rejected) {
         draw_covariance_ellipse(
             draw_list,
             viewport,
@@ -253,35 +260,41 @@ void draw_tentative_landmark(
     const UiLandmark& lm,
     ImVec2 vehicle_px,
     bool observed_now,
-    double ellipse_sigma
+    double ellipse_sigma,
+    bool show_ellipses,
+    bool show_labels
 ) {
     const ImVec2 pt_px = viewport.to_screen(lm.position);
     if (observed_now) {
         draw_list->AddLine(vehicle_px, pt_px, cone_color_to_imgui(lm.color, 95), 1.2f);
     }
 
-    draw_covariance_ellipse(
-        draw_list,
-        viewport,
-        lm.position,
-        utils::siValue(lm.marginal_covariance),
-        ellipse_sigma,
-        cone_color_to_imgui(lm.color, observed_now ? 32 : 14),
-        cone_color_to_imgui(lm.color, observed_now ? 185 : 100),
-        observed_now ? 1.3f : 1.0f
-    );
+    if (show_ellipses) {
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            lm.position,
+            utils::siValue(lm.marginal_covariance),
+            ellipse_sigma,
+            cone_color_to_imgui(lm.color, observed_now ? 32 : 14),
+            cone_color_to_imgui(lm.color, observed_now ? 185 : 100),
+            observed_now ? 1.3f : 1.0f
+        );
+    }
 
     draw_list->AddCircle(pt_px, 4.6f, cone_color_to_imgui(lm.color, observed_now ? 245 : 145), 16, 1.8f);
     draw_list->AddCircleFilled(pt_px, 1.8f, cone_color_to_imgui(lm.color, observed_now ? 235 : 135), 10);
 
     if (observed_now) {
         draw_list->AddCircle(pt_px, 6.8f, IM_COL32(120, 245, 255, 215), 16, 1.4f);
-        const std::string label = std::format("L#{}? ({})", lm.id, lm.observation_count);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 8.0f, pt_px.y - 7.0f),
-            IM_COL32(235, 215, 155, 235),
-            label.c_str()
-        );
+        if (show_labels) {
+            const std::string label = std::format("L#{}? ({})", lm.id, lm.observation_count);
+            draw_list->AddText(
+                ImVec2(pt_px.x + 8.0f, pt_px.y - 7.0f),
+                IM_COL32(235, 215, 155, 235),
+                label.c_str()
+            );
+        }
     }
 }
 
@@ -291,45 +304,53 @@ void draw_confirmed_landmark(
     const UiLandmark& lm,
     ImVec2 vehicle_px,
     bool observed_now,
-    double ellipse_sigma
+    double ellipse_sigma,
+    bool show_ellipses,
+    bool show_labels
 ) {
     const ImVec2 pt_px = viewport.to_screen(lm.position);
     if (observed_now) {
         draw_list->AddLine(vehicle_px, pt_px, cone_color_to_imgui(lm.color, 110), 1.3f);
+        if (show_ellipses) {
+            draw_covariance_ellipse(
+                draw_list,
+                viewport,
+                lm.position,
+                utils::siValue(lm.latest_observation_covariance),
+                ellipse_sigma,
+                IM_COL32(0, 0, 0, 0),
+                cone_color_to_imgui(lm.color, 75),
+                0.9f
+            );
+        }
+    }
+
+    if (show_ellipses) {
         draw_covariance_ellipse(
             draw_list,
             viewport,
             lm.position,
-            utils::siValue(lm.latest_observation_covariance),
+            utils::siValue(lm.marginal_covariance),
             ellipse_sigma,
-            IM_COL32(0, 0, 0, 0),
-            cone_color_to_imgui(lm.color, 75),
-            0.9f
+            cone_color_to_imgui(lm.color, observed_now ? 55 : 24),
+            cone_color_to_imgui(lm.color, observed_now ? 235 : 135),
+            observed_now ? 1.7f : 1.2f
         );
     }
-
-    draw_covariance_ellipse(
-        draw_list,
-        viewport,
-        lm.position,
-        utils::siValue(lm.marginal_covariance),
-        ellipse_sigma,
-        cone_color_to_imgui(lm.color, observed_now ? 55 : 24),
-        cone_color_to_imgui(lm.color, observed_now ? 235 : 135),
-        observed_now ? 1.7f : 1.2f
-    );
 
     draw_list->AddCircleFilled(pt_px, 4.8f, cone_color_to_imgui(lm.color, observed_now ? 255 : 175), 16);
     draw_list->AddCircle(pt_px, 5.5f, IM_COL32(245, 250, 255, observed_now ? 245 : 130), 16, 1.2f);
 
     if (observed_now) {
         draw_list->AddCircle(pt_px, 7.2f, IM_COL32(120, 245, 255, 230), 16, 1.5f);
-        const std::string label = std::format("L#{}", lm.id);
-        draw_list->AddText(
-            ImVec2(pt_px.x + 8.5f, pt_px.y - 7.0f),
-            IM_COL32(235, 242, 252, 245),
-            label.c_str()
-        );
+        if (show_labels) {
+            const std::string label = std::format("L#{}", lm.id);
+            draw_list->AddText(
+                ImVec2(pt_px.x + 8.5f, pt_px.y - 7.0f),
+                IM_COL32(235, 242, 252, 245),
+                label.c_str()
+            );
+        }
     }
 }
 
@@ -339,10 +360,18 @@ void draw_persistent_landmarks(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const SlamFrameData& snapshot,
+    const GlobalMapDisplayOptions& options,
     const UiConfig& ui_config
 ) {
     if (snapshot.landmarks.empty()) {
-        draw_world_cones(draw_list, viewport, snapshot.current_world_cones, ui_config.ellipse_sigma);
+        draw_world_cones(
+            draw_list,
+            viewport,
+            snapshot.current_world_cones,
+            ui_config.ellipse_sigma,
+            options.show_ellipses,
+            options.show_labels
+        );
         return;
     }
 
@@ -370,19 +399,62 @@ void draw_persistent_landmarks(
 
     const ImVec2 vehicle_px = viewport.to_screen(snapshot.current_pose.translation);
     for (const UiLandmark* lm : buckets[kRejected]) {
-        draw_rejected_landmark(draw_list, viewport, *lm, snapshot.frame_index, ui_config);
+        draw_rejected_landmark(
+            draw_list,
+            viewport,
+            *lm,
+            snapshot.frame_index,
+            options.show_ellipses,
+            ui_config
+        );
     }
     for (const UiLandmark* lm : buckets[kHistTentative]) {
-        draw_tentative_landmark(draw_list, viewport, *lm, vehicle_px, false, ui_config.ellipse_sigma);
+        draw_tentative_landmark(
+            draw_list,
+            viewport,
+            *lm,
+            vehicle_px,
+            false,
+            ui_config.ellipse_sigma,
+            options.show_ellipses,
+            options.show_labels
+        );
     }
     for (const UiLandmark* lm : buckets[kHistConfirmed]) {
-        draw_confirmed_landmark(draw_list, viewport, *lm, vehicle_px, false, ui_config.ellipse_sigma);
+        draw_confirmed_landmark(
+            draw_list,
+            viewport,
+            *lm,
+            vehicle_px,
+            false,
+            ui_config.ellipse_sigma,
+            options.show_ellipses,
+            options.show_labels
+        );
     }
     for (const UiLandmark* lm : buckets[kActiveTentative]) {
-        draw_tentative_landmark(draw_list, viewport, *lm, vehicle_px, true, ui_config.ellipse_sigma);
+        draw_tentative_landmark(
+            draw_list,
+            viewport,
+            *lm,
+            vehicle_px,
+            true,
+            ui_config.ellipse_sigma,
+            options.show_ellipses,
+            options.show_labels
+        );
     }
     for (const UiLandmark* lm : buckets[kActiveConfirmed]) {
-        draw_confirmed_landmark(draw_list, viewport, *lm, vehicle_px, true, ui_config.ellipse_sigma);
+        draw_confirmed_landmark(
+            draw_list,
+            viewport,
+            *lm,
+            vehicle_px,
+            true,
+            ui_config.ellipse_sigma,
+            options.show_ellipses,
+            options.show_labels
+        );
     }
 }
 
@@ -444,18 +516,21 @@ void draw_world_vehicle_pose(
     const MapViewport& viewport,
     const geometry::Pose2d& current_pose,
     const Eigen::Matrix3d& current_pose_cov,
-    double ellipse_sigma
+    double ellipse_sigma,
+    bool show_ellipses
 ) {
-    draw_covariance_ellipse(
-        draw_list,
-        viewport,
-        current_pose.translation,
-        current_pose_cov.topLeftCorner<2, 2>(),
-        ellipse_sigma,
-        IM_COL32(0, 210, 175, 38),
-        IM_COL32(80, 255, 220, 190),
-        1.4f
-    );
+    if (show_ellipses) {
+        draw_covariance_ellipse(
+            draw_list,
+            viewport,
+            current_pose.translation,
+            current_pose_cov.topLeftCorner<2, 2>(),
+            ellipse_sigma,
+            IM_COL32(0, 210, 175, 38),
+            IM_COL32(80, 255, 220, 190),
+            1.4f
+        );
+    }
     draw_vehicle_marker(draw_list, viewport, current_pose);
 }
 
@@ -473,8 +548,15 @@ void draw_global_map_panel(
         const UiTelemetrySummary& tel = slam_snapshot.telemetry;
 
         ImGui::TextUnformatted(title);
-        draw_wrapping_checkbox("SplineEdges", &options.use_spline_boundaries, 12.0f);
+        draw_wrapping_checkbox("Cones", &options.show_landmarks, 12.0f);
+        draw_wrapping_checkbox("Ellipses", &options.show_ellipses, 8.0f);
+        draw_wrapping_checkbox("Edges", &options.show_track_edges, 8.0f);
+        draw_wrapping_checkbox("Smooth", &options.use_spline_boundaries, 8.0f);
         draw_wrapping_checkbox("RawChords", &options.show_raw_chords, 8.0f);
+        draw_wrapping_checkbox("Spline", &options.show_spline, 8.0f);
+        draw_wrapping_checkbox("Path", &options.show_trajectory, 8.0f);
+        draw_wrapping_checkbox("Closures", &options.show_closures, 8.0f);
+        draw_wrapping_checkbox("IDs", &options.show_labels, 8.0f);
 
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.72f, 0.78f, 0.86f, 1.0f));
         ImGui::TextWrapped(
@@ -512,45 +594,63 @@ void draw_global_map_panel(
             draw_list->PushClipRect(canvas_min, canvas_max, true);
 
             draw_world_grid(draw_list, canvas_min, canvas_max, tf);
-            if (is_closure_correction_overlay_active(
-                    slam_snapshot,
-                    ui_config.global_map.closure_overlay_display_frames
-                )) {
+            const bool closure_active = is_closure_correction_overlay_active(
+                slam_snapshot,
+                ui_config.global_map.closure_overlay_display_frames
+            );
+            if (options.show_closures && closure_active) {
                 draw_before_after_closure_correction_2d(
                     draw_list,
                     tf.viewport,
                     slam_snapshot,
                     ui_config.global_map
                 );
-            } else {
+            } else if (options.show_trajectory) {
                 draw_raw_odometry_reference(
                     draw_list,
                     tf.viewport,
                     slam_snapshot.raw_odometry_positions
                 );
             }
-            draw_reconstructed_track_and_spline_2d(
-                draw_list,
-                tf.viewport,
-                slam_snapshot.track,
-                options.use_spline_boundaries,
-                options.show_raw_chords,
-                ui_config.max_rail_segment_length
-            );
-            draw_persistent_landmarks(draw_list, tf.viewport, slam_snapshot, ui_config);
-            draw_loop_closure_overlays_2d(draw_list, tf.viewport, slam_snapshot);
-            draw_speed_colored_trajectory(
-                draw_list,
-                tf.viewport,
-                slam_snapshot.optimized_trajectory,
-                ui_config.max_color_speed
-            );
+            if (options.show_track_edges || options.show_spline) {
+                draw_reconstructed_track_and_spline_2d(
+                    draw_list,
+                    tf.viewport,
+                    slam_snapshot.track,
+                    options.show_track_edges,
+                    options.use_spline_boundaries,
+                    options.show_raw_chords,
+                    options.show_spline,
+                    ui_config.max_rail_segment_length
+                );
+            }
+            if (options.show_landmarks) {
+                draw_persistent_landmarks(
+                    draw_list,
+                    tf.viewport,
+                    slam_snapshot,
+                    options,
+                    ui_config
+                );
+            }
+            if (options.show_closures) {
+                draw_loop_closure_overlays_2d(draw_list, tf.viewport, slam_snapshot);
+            }
+            if (options.show_trajectory) {
+                draw_speed_colored_trajectory(
+                    draw_list,
+                    tf.viewport,
+                    slam_snapshot.optimized_trajectory,
+                    ui_config.max_color_speed
+                );
+            }
             draw_world_vehicle_pose(
                 draw_list,
                 tf.viewport,
                 slam_snapshot.current_pose,
                 slam_snapshot.current_pose_covariance.matrix,
-                ui_config.ellipse_sigma
+                ui_config.ellipse_sigma,
+                options.show_ellipses
             );
             draw_global_map_status_legend(
                 draw_list,
@@ -559,7 +659,9 @@ void draw_global_map_panel(
                 slam_snapshot,
                 ui_config.global_map.closure_overlay_display_frames
             );
-            draw_speed_color_legend(draw_list, canvas_max, ui_config.max_color_speed);
+            if (options.show_trajectory) {
+                draw_speed_color_legend(draw_list, canvas_max, ui_config.max_color_speed);
+            }
 
             draw_list->PopClipRect();
             ImGui::Dummy(map_size);

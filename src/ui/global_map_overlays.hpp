@@ -33,8 +33,10 @@ void draw_reconstructed_track_and_spline_2d(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const UiTrackRenderData& track,
+    bool show_track_edges,
     bool use_spline_boundaries,
     bool show_raw_chords,
+    bool show_spline,
     utils::Length max_rail_segment_length
 );
 

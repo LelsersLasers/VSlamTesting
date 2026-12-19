@@ -47,122 +47,130 @@ void draw_reconstructed_track_and_spline_2d(
     ImDrawList* draw_list,
     const MapViewport& viewport,
     const UiTrackRenderData& track,
+    bool show_track_edges,
     bool use_spline_boundaries,
     bool show_raw_chords,
+    bool show_spline,
     utils::Length max_rail_segment_length
 ) {
-    if (!track.has_valid_spline()) {
+    if ((!show_track_edges && !show_spline) || !track.has_valid_spline()) {
         return;
     }
 
-    const bool render_splines = use_spline_boundaries && track.has_valid_boundary_corridor();
+    if (show_track_edges) {
+        const bool render_splines = use_spline_boundaries && track.has_valid_boundary_corridor();
 
-    if (render_splines && track.corridor_samples.size() >= 2) {
-        const ImU32 corridor_fill = IM_COL32(75, 165, 210, 18);
-        const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
-        for (size_t i = 1; i < cs.size(); ++i) {
-            draw_list->AddQuadFilled(
-                viewport.to_screen(cs[i - 1].left_position),
-                viewport.to_screen(cs[i].left_position),
-                viewport.to_screen(cs[i].right_position),
-                viewport.to_screen(cs[i - 1].right_position),
-                corridor_fill
-            );
-        }
-    }
-
-    const ImU32 gate_col = IM_COL32(125, 155, 195, 58);
-    for (const UiTrackGate& g : track.gates) {
-        draw_list->AddLine(
-            viewport.to_screen(g.left_position),
-            viewport.to_screen(g.right_position),
-            gate_col,
-            1.0f
-        );
-    }
-
-    auto draw_boundary_polyline = [&](const std::vector<utils::Position2d>& boundary,
-                                      ImU32 line_col,
-                                      float width_px) {
-        if (boundary.size() < 2) {
-            return;
-        }
-        for (size_t i = 1; i < boundary.size(); ++i) {
-            if (utils::distance(boundary[i - 1], boundary[i]) > max_rail_segment_length) {
-                continue;
-            }
-            draw_list->AddLine(
-                viewport.to_screen(boundary[i - 1]),
-                viewport.to_screen(boundary[i]),
-                line_col,
-                width_px
-            );
-        }
-        if (track.is_closed_loop &&
-            boundary.size() >= 3 &&
-            utils::distance(boundary.back(), boundary.front()) <= max_rail_segment_length) {
-            draw_list->AddLine(
-                viewport.to_screen(boundary.back()),
-                viewport.to_screen(boundary.front()),
-                line_col,
-                width_px
-            );
-        }
-    };
-
-    if (!render_splines || show_raw_chords) {
-        const uint8_t alpha = render_splines ? 80 : 185;
-        const float width_px = render_splines ? 1.1f : 2.0f;
-        draw_boundary_polyline(
-            track.left_boundary,
-            cone_color_to_imgui(utils::ConeColor::Blue, alpha),
-            width_px
-        );
-        draw_boundary_polyline(
-            track.right_boundary,
-            cone_color_to_imgui(utils::ConeColor::Yellow, alpha),
-            width_px
-        );
-    }
-
-    if (render_splines && track.corridor_samples.size() >= 2) {
-        const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
-        const ImU32 left_solid = cone_color_to_imgui(utils::ConeColor::Blue, 215);
-        const ImU32 left_bridged = cone_color_to_imgui(utils::ConeColor::Blue, 130);
-        const ImU32 right_solid = cone_color_to_imgui(utils::ConeColor::Yellow, 215);
-        const ImU32 right_bridged = cone_color_to_imgui(utils::ConeColor::Yellow, 130);
-
-        for (size_t i = 1; i < cs.size(); ++i) {
-            const bool dash_on = ((i / 2) % 2) == 0;
-            const bool l_gap = cs[i - 1].left_gap_bridged || cs[i].left_gap_bridged;
-            if (!l_gap || dash_on) {
-                draw_list->AddLine(
+        if (render_splines && track.corridor_samples.size() >= 2) {
+            const ImU32 corridor_fill = IM_COL32(75, 165, 210, 18);
+            const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
+            for (size_t i = 1; i < cs.size(); ++i) {
+                draw_list->AddQuadFilled(
                     viewport.to_screen(cs[i - 1].left_position),
                     viewport.to_screen(cs[i].left_position),
-                    l_gap ? left_bridged : left_solid,
-                    l_gap ? 1.6f : 2.2f
-                );
-            }
-            const bool r_gap = cs[i - 1].right_gap_bridged || cs[i].right_gap_bridged;
-            if (!r_gap || dash_on) {
-                draw_list->AddLine(
-                    viewport.to_screen(cs[i - 1].right_position),
                     viewport.to_screen(cs[i].right_position),
-                    r_gap ? right_bridged : right_solid,
-                    r_gap ? 1.6f : 2.2f
+                    viewport.to_screen(cs[i - 1].right_position),
+                    corridor_fill
                 );
             }
         }
+
+        const ImU32 gate_col = IM_COL32(125, 155, 195, 58);
+        for (const UiTrackGate& g : track.gates) {
+            draw_list->AddLine(
+                viewport.to_screen(g.left_position),
+                viewport.to_screen(g.right_position),
+                gate_col,
+                1.0f
+            );
+        }
+
+        auto draw_boundary_polyline = [&](const std::vector<utils::Position2d>& boundary,
+                                          ImU32 line_col,
+                                          float width_px) {
+            if (boundary.size() < 2) {
+                return;
+            }
+            for (size_t i = 1; i < boundary.size(); ++i) {
+                if (utils::distance(boundary[i - 1], boundary[i]) > max_rail_segment_length) {
+                    continue;
+                }
+                draw_list->AddLine(
+                    viewport.to_screen(boundary[i - 1]),
+                    viewport.to_screen(boundary[i]),
+                    line_col,
+                    width_px
+                );
+            }
+            if (track.is_closed_loop &&
+                boundary.size() >= 3 &&
+                utils::distance(boundary.back(), boundary.front()) <= max_rail_segment_length) {
+                draw_list->AddLine(
+                    viewport.to_screen(boundary.back()),
+                    viewport.to_screen(boundary.front()),
+                    line_col,
+                    width_px
+                );
+            }
+        };
+
+        if (!render_splines || show_raw_chords) {
+            const uint8_t alpha = render_splines ? 80 : 185;
+            const float width_px = render_splines ? 1.1f : 2.0f;
+            draw_boundary_polyline(
+                track.left_boundary,
+                cone_color_to_imgui(utils::ConeColor::Blue, alpha),
+                width_px
+            );
+            draw_boundary_polyline(
+                track.right_boundary,
+                cone_color_to_imgui(utils::ConeColor::Yellow, alpha),
+                width_px
+            );
+        }
+
+        if (render_splines && track.corridor_samples.size() >= 2) {
+            const std::vector<UiTrackCorridorSample>& cs = track.corridor_samples;
+            const ImU32 left_solid = cone_color_to_imgui(utils::ConeColor::Blue, 215);
+            const ImU32 left_bridged = cone_color_to_imgui(utils::ConeColor::Blue, 130);
+            const ImU32 right_solid = cone_color_to_imgui(utils::ConeColor::Yellow, 215);
+            const ImU32 right_bridged = cone_color_to_imgui(utils::ConeColor::Yellow, 130);
+
+            for (size_t i = 1; i < cs.size(); ++i) {
+                const bool dash_on = ((i / 2) % 2) == 0;
+                const bool l_gap = cs[i - 1].left_gap_bridged || cs[i].left_gap_bridged;
+                if (!l_gap || dash_on) {
+                    draw_list->AddLine(
+                        viewport.to_screen(cs[i - 1].left_position),
+                        viewport.to_screen(cs[i].left_position),
+                        l_gap ? left_bridged : left_solid,
+                        l_gap ? 1.6f : 2.2f
+                    );
+                }
+                const bool r_gap = cs[i - 1].right_gap_bridged || cs[i].right_gap_bridged;
+                if (!r_gap || dash_on) {
+                    draw_list->AddLine(
+                        viewport.to_screen(cs[i - 1].right_position),
+                        viewport.to_screen(cs[i].right_position),
+                        r_gap ? right_bridged : right_solid,
+                        r_gap ? 1.6f : 2.2f
+                    );
+                }
+            }
+        }
+
+        for (const utils::Position2d& outlier_pos : track.outlier_positions) {
+            draw_list->AddCircle(
+                viewport.to_screen(outlier_pos),
+                8.0f,
+                IM_COL32(255, 135, 55, 200),
+                16,
+                1.6f
+            );
+        }
     }
 
-    for (const utils::Position2d& outlier_pos : track.outlier_positions) {
-        draw_list->AddCircle(
-            viewport.to_screen(outlier_pos),
-            8.0f,
-            IM_COL32(255, 135, 55, 200),
-            16,
-            1.6f
-        );
+    if (!show_spline) {
+        return;
     }
 
     if (track.centerline_points.size() >= 2) {

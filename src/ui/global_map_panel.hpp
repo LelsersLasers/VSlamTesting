@@ -9,8 +9,15 @@ namespace ui {
 
 // Interactive toggle state for the top-down 2D global SLAM map panel.
 struct GlobalMapDisplayOptions {
+    bool show_landmarks{true};
+    bool show_ellipses{true};
+    bool show_track_edges{true};
     bool use_spline_boundaries{true};
     bool show_raw_chords{false};
+    bool show_spline{true};
+    bool show_trajectory{true};
+    bool show_closures{true};
+    bool show_labels{true};
 };
 
 // Renders the top-down 2D global factor-graph SLAM map in the world frame $\mathcal{F}_w$
