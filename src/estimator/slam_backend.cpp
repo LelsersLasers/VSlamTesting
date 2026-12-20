@@ -88,9 +88,10 @@ SlamBackendResult SlamBackend::update(
         return this->latest_result_;
     }
 
-    // Bypass factor-graph optimization while tracking is Lost: keep the last valid pose/map
-    // untouched and append the unobservable node so trajectory indices stay 1-to-1 aligned.
-    if (trajectory.back().estimator_state == odometry::EstimatorState::Lost &&
+    // Bypass factor-graph optimization while relocalizing from post-lap tracking loss: keep the
+    // last valid pose/map untouched and append the unobservable node so indices stay 1-to-1 aligned.
+    if (trajectory.back().odometry_chain_broken &&
+        trajectory.back().estimator_state == odometry::EstimatorState::Lost &&
         !this->latest_result_.optimized_trajectory.empty() &&
         this->latest_result_.optimized_trajectory.size() + 1 == trajectory.size()) {
         odometry::TrajectoryNode lost_node = trajectory.back();

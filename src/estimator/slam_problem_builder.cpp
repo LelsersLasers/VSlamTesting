@@ -21,16 +21,15 @@ namespace estimator {
 
 namespace {
 
-// Returns true when any trajectory step in `(k_prev, k_curr]` crossed a tracking loss or
-// relocalization discontinuity so raw odometry/kinematic factors must not bridge the span.
+// Returns true when any trajectory step in `(k_prev, k_curr]` crossed a relocalization
+// discontinuity so raw odometry/kinematic factors must not bridge the span.
 [[nodiscard]] bool has_odometry_chain_break(
     const std::vector<odometry::TrajectoryNode>& trajectory,
     size_t k_prev,
     size_t k_curr
 ) noexcept {
     for (size_t j = k_prev + 1; j <= k_curr; ++j) {
-        if (trajectory[j].odometry_chain_broken ||
-            trajectory[j].estimator_state == odometry::EstimatorState::Lost) {
+        if (trajectory[j].odometry_chain_broken) {
             return true;
         }
     }

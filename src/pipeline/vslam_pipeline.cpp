@@ -84,11 +84,7 @@ void VslamPipeline::step_odometry_and_map(
     if (result.loop_closure.is_relocalizing) {
         this->monocular_odometry_.mark_latest_node_unlocalized();
         result.predicted_odometry = result.loop_closure.aligned_odometry;
-    } else if (result.loop_closure.relocalized_from_tracking_loss ||
-               (result.loop_closure.aligned_odometry.latest_node.has_value() &&
-                result.loop_closure.aligned_odometry.latest_node->odometry_chain_broken &&
-                result.loop_closure.aligned_odometry.estimator_state !=
-                    odometry::EstimatorState::Lost)) {
+    } else if (result.loop_closure.relocalized_from_tracking_loss) {
         this->monocular_odometry_.apply_relocalized_pose(
             result.loop_closure.aligned_odometry.current_pose,
             result.loop_closure.aligned_odometry.current_pose_covariance

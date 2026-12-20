@@ -23,7 +23,10 @@ public:
         this->pending_.reset();
     }
 
-    // Attempts global relocalization when a full lap has completed and local tracking has lost lock.
+    // Attempts global relocalization when a full lap has completed and local tracking has lost lock
+    // (either from drifted open-loop tracking or from EstimatorState::Lost).
+    // When `use_local_step_delta` is true, pending hypotheses propagate via frame-to-frame
+    // `local_step_delta` so frozen world poses during tracking loss never stall confirmation.
     void evaluate(
         std::span<const QueryCone> query_cones,
         std::span<const mapping::GlobalLandmark> landmarks,
@@ -33,7 +36,10 @@ public:
         LoopClosureResult& result,
         size_t& total_candidates_evaluated,
         size_t& total_closures_verified,
-        size_t& total_ambiguous_rejected
+        size_t& total_ambiguous_rejected,
+        bool use_local_step_delta = false,
+        std::optional<geometry::Pose2d> local_step_delta = std::nullopt,
+        std::optional<uint64_t> min_landmark_age_override = std::nullopt
     );
 
 private:
@@ -41,6 +47,7 @@ private:
         uint64_t last_verified_frame{0};
         geometry::Pose2d last_predicted_pose{geometry::Pose2d::identity()};
         geometry::Pose2d last_candidate_pose{geometry::Pose2d::identity()};
+        geometry::Pose2d pending_local_delta{geometry::Pose2d::identity()};
         double accumulated_travel_m{0.0};
         uint32_t consistent_frames{0};
         uint32_t consecutive_misses{0};

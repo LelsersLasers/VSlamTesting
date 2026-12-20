@@ -13,8 +13,10 @@ namespace {
     const odometry::TrajectoryNode& node,
     size_t pose_index
 ) noexcept {
+    const bool is_unlocalized_reloc_pose =
+        node.odometry_chain_broken && node.estimator_state == odometry::EstimatorState::Lost;
     return slam::pose_variable_id(node.pose_id).is_valid() &&
-           (pose_index == 0 || node.estimator_state != odometry::EstimatorState::Lost);
+           (pose_index == 0 || !is_unlocalized_reloc_pose);
 }
 
 } // namespace

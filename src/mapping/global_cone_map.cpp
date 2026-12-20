@@ -204,8 +204,7 @@ GlobalMapAssociationStep GlobalConeMap::associate_and_fuse(
         current_frame,
         alignment.allow_inter_pass_reobservation,
         verified_closure_target_by_track,
-        this->config_,
-        alignment.allow_tracking_loss_reassociation
+        this->config_
     );
     const double max_valid_cost =
         this->config_.continuity_mahalanobis_gate +
@@ -223,8 +222,7 @@ GlobalMapAssociationStep GlobalConeMap::associate_and_fuse(
             candidate_matches,
             alignment.allow_inter_pass_reobservation,
             alignment.in_mapped_corridor,
-            this->config_,
-            alignment.allow_tracking_loss_reassociation
+            this->config_
         );
 
     // 4. Fuse unambiguous matches and initialize new Tentative landmarks for valid unmatched observations.

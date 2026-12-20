@@ -366,7 +366,7 @@ OdometryResult MonocularOdometry::update(
         .smoothed_yaw_rate = this->velocity_filter.yaw_rate(),
         .pose_observable = step.pose_observable,
         .estimator_state = this->current_state,
-        .odometry_chain_broken = (this->current_state == EstimatorState::Lost),
+        .odometry_chain_broken = false,
         .inlier_count = reg_res.inlier_count
     };
     this->trajectory_nodes.push_back(node);

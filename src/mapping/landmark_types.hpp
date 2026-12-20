@@ -241,7 +241,6 @@ struct GlobalMapDiagnostics {
 struct MapAlignmentContext {
     odometry::OdometryResult aligned_odometry{};
     bool allow_inter_pass_reobservation{true};
-    bool allow_tracking_loss_reassociation{false};
     bool in_mapped_corridor{false};
     bool lap_completed{false};
     bool allow_post_lap_new_landmarks{true};
@@ -341,8 +340,7 @@ struct ProjectedFrameObservation {
     bool is_same_recent_track,
     bool allow_inter_pass_reobs,
     size_t total_landmarks_count,
-    const GlobalMapConfig& config,
-    bool allow_tracking_loss_reassociation = false
+    const GlobalMapConfig& config
 ) noexcept;
 
 // Returns true if current_pass_lm is a single-track later-pass duplicate that can hand off to and merge
