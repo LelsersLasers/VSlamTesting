@@ -105,31 +105,84 @@ struct VerificationThresholds {
     }
 };
 
+// Policy parameterizing landmark age, query track maturity, heading tolerances, and
+// verification thresholds so loop closure and tracking-loss relocalization share one engine.
+struct ConstellationSearchPolicy {
+    uint64_t min_landmark_age_frames{90};
+    uint32_t min_query_track_hits{2};
+    utils::Angle max_candidate_heading_diff{utils::degAngle(35.0)};
+    utils::Angle max_verification_heading_diff{utils::degAngle(20.0)};
+    VerificationThresholds thresholds{};
+
+    [[nodiscard]] static ConstellationSearchPolicy loop_closure_local(
+        const LoopClosureConfig& config
+    ) noexcept {
+        return ConstellationSearchPolicy{
+            .min_landmark_age_frames = config.reobservation_min_frame_gap,
+            .min_query_track_hits = config.min_query_track_hits,
+            .max_candidate_heading_diff = config.max_candidate_heading_diff,
+            .max_verification_heading_diff = config.max_verification_heading_diff,
+            .thresholds = VerificationThresholds::local_from(config)
+        };
+    }
+
+    [[nodiscard]] static ConstellationSearchPolicy loop_closure_global(
+        const LoopClosureConfig& config
+    ) noexcept {
+        return ConstellationSearchPolicy{
+            .min_landmark_age_frames = config.reobservation_min_frame_gap,
+            .min_query_track_hits = config.min_query_track_hits,
+            .max_candidate_heading_diff = config.max_candidate_heading_diff,
+            .max_verification_heading_diff = config.max_verification_heading_diff,
+            .thresholds = VerificationThresholds::global_from(config)
+        };
+    }
+};
+
+// Outcome of a single local or global constellation search (hypothesis clustering + verification).
+struct ConstellationSearchOutcome {
+    LoopClosureStatus status{LoopClosureStatus::RejectedInsufficientInliers};
+    size_t map_landmarks_count{0};
+    size_t raw_hypotheses_count{0};
+    size_t clusters_count{0};
+    std::vector<LoopClosureCandidate> candidates{};
+};
+
 // Wraps an angle difference in radians into $(-\pi, \pi]$ via geometry::wrap_angle.
 [[nodiscard]] inline double wrap_angle_rad(double angle_rad) noexcept {
     return utils::siValue(geometry::wrap_angle(utils::angle(angle_rad)));
 }
 
+// Appends unique landmark IDs from a set of verified correspondences.
+void record_unique_landmark_ids(
+    std::vector<utils::LandmarkId>& unique_ids,
+    std::span<const VerifiedLandmarkCorrespondence> correspondences
+);
+
 // Collects well-localized current-frame local cone tracks for constellation matching.
 [[nodiscard]] std::vector<QueryCone> collect_query_cones(
     std::span<const tracking::ConeTrack> tracks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<uint32_t> min_track_hits_override = std::nullopt
 );
 
-// Collects earlier-pass Confirmed landmarks within candidate_search_radius whose Pass-1 heading is compatible.
+// Collects Confirmed landmarks within search_radius whose Pass-1 heading is compatible with policy.
 [[nodiscard]] std::vector<HistoricalLandmark> collect_candidate_landmarks(
     std::span<const mapping::GlobalLandmark> landmarks,
     uint64_t current_frame,
     const Eigen::Vector2d& predicted_pos_m,
     double predicted_yaw_rad,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Length> search_radius_override = std::nullopt,
+    std::optional<ConstellationSearchPolicy> policy_override = std::nullopt
 );
 
-// Collects ALL earlier-pass Confirmed landmarks across the entire map without pose-prior filtering.
+// Collects ALL Confirmed landmarks across the entire map passing min_landmark_age_frames.
 [[nodiscard]] std::vector<HistoricalLandmark> collect_all_confirmed_map_landmarks(
     std::span<const mapping::GlobalLandmark> landmarks,
     uint64_t current_frame,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<uint64_t> min_landmark_age_override = std::nullopt
 );
 
 // Filters a map landmark pool to those within `radius_m` of `center_pos_m`.
@@ -155,7 +208,8 @@ struct VerificationThresholds {
 [[nodiscard]] std::vector<RawPoseHypothesis> generate_global_pair_hypotheses(
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> all_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Angle> max_heading_diff_override = std::nullopt
 );
 
 // Groups raw SE(2) pose hypotheses into nearby spatial/yaw pose clusters (shared by local & global search).
@@ -170,7 +224,8 @@ void score_pose_cluster(
     PoseCluster& cluster,
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> candidate_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Angle> max_heading_diff_override = std::nullopt
 ) noexcept;
 
 // Sorts scored pose clusters by rough inlier count descending, then truncated cost ascending, then votes descending.
@@ -185,7 +240,8 @@ void sort_pose_clusters(std::vector<PoseCluster>& clusters) noexcept;
     std::span<const HistoricalLandmark> candidate_landmarks,
     const PoseCorrectionBounds& bounds,
     const LoopClosureConfig& config,
-    bool constrain_to_prediction = true
+    bool constrain_to_prediction = true,
+    std::optional<utils::Angle> max_heading_diff_override = std::nullopt
 );
 
 // Sorts refined candidates by inlier count descending, then total cost ascending.
@@ -197,6 +253,49 @@ void sort_refined_candidates(std::vector<LoopClosureCandidate>& candidates) noex
     std::vector<LoopClosureCandidate>& candidates,
     size_t query_cones_count,
     const VerificationThresholds& thresholds,
+    const LoopClosureConfig& config
+) noexcept;
+
+// Runs a bounded local constellation search around `reference_pose` against `candidate_landmarks`.
+[[nodiscard]] ConstellationSearchOutcome run_local_constellation_search(
+    std::span<const QueryCone> query_cones,
+    std::span<const HistoricalLandmark> candidate_landmarks,
+    const geometry::Pose2d& reference_pose,
+    const PoseCorrectionBounds& bounds,
+    const ConstellationSearchPolicy& policy,
+    const LoopClosureConfig& config
+);
+
+// Runs a pose-prior-free full-map constellation search across all confirmed landmarks matching `policy`.
+[[nodiscard]] ConstellationSearchOutcome run_global_constellation_search(
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const geometry::Pose2d& predicted_pose,
+    const ConstellationSearchPolicy& policy,
+    const LoopClosureConfig& config
+);
+
+// Verifies an expected (odometry-propagated) pose directly against nearby confirmed map landmarks.
+[[nodiscard]] std::optional<LoopClosureCandidate> verify_propagated_pose_candidate(
+    const geometry::Pose2d& expected_pose,
+    const geometry::Pose2d& predicted_pose,
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const ConstellationSearchPolicy& policy,
+    utils::Length temporal_trans_tol,
+    utils::Angle temporal_yaw_tol,
+    const LoopClosureConfig& config
+);
+
+// Estimates a linearized $3 \times 3$ world-frame SE(2) pose covariance from verified landmark
+// correspondences via Gauss-Newton Fisher information $(J^\top S^{-1} J + \epsilon I)^{-1}$.
+[[nodiscard]] geometry::WorldPoseCovariance3d estimate_se2_pose_covariance_from_correspondences(
+    const geometry::Pose2d& world_from_vehicle,
+    std::span<const VerifiedLandmarkCorrespondence> correspondences,
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
     const LoopClosureConfig& config
 ) noexcept;
 

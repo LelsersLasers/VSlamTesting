@@ -5,6 +5,8 @@
 #include <limits>
 #include <unordered_set>
 
+#include <Eigen/LU>
+
 #include "geometry/covariance.hpp"
 #include "geometry/kabsch.hpp"
 #include "tracking/hungarian.hpp"
@@ -56,7 +58,8 @@ struct IndexedMapPair {
     const geometry::Pose2d& trial_pose,
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> candidate_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Angle> max_heading_diff_override = std::nullopt
 ) {
     const auto num_q = static_cast<Eigen::Index>(query_cones.size());
     const auto num_l = static_cast<Eigen::Index>(candidate_landmarks.size());
@@ -68,7 +71,9 @@ struct IndexedMapPair {
     const double yaw_rad = utils::siValue(trial_pose.yaw);
     const double max_euclid_m = utils::siValue(config.verification_inlier_radius);
     const double max_maha = config.verification_mahalanobis_gate;
-    const double max_heading_diff_rad = utils::siValue(config.max_verification_heading_diff);
+    const double max_heading_diff_rad = utils::siValue(
+        max_heading_diff_override.value_or(config.max_verification_heading_diff)
+    );
 
     for (size_t i = 0; i < query_cones.size(); ++i) {
         const QueryCone& qc = query_cones[i];
@@ -226,18 +231,31 @@ struct IndexedMapPair {
 
 } // namespace
 
+void record_unique_landmark_ids(
+    std::vector<utils::LandmarkId>& unique_ids,
+    std::span<const VerifiedLandmarkCorrespondence> correspondences
+) {
+    for (const VerifiedLandmarkCorrespondence& c : correspondences) {
+        if (std::ranges::find(unique_ids, c.landmark_id) == unique_ids.end()) {
+            unique_ids.push_back(c.landmark_id);
+        }
+    }
+}
+
 std::vector<QueryCone> collect_query_cones(
     std::span<const tracking::ConeTrack> tracks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<uint32_t> min_track_hits_override
 ) {
     const double max_range_m = utils::siValue(config.max_query_cone_range);
+    const uint32_t min_hits = min_track_hits_override.value_or(config.min_query_track_hits);
     std::vector<QueryCone> query_cones;
     query_cones.reserve(tracks.size());
 
     for (const tracking::ConeTrack& t : tracks) {
         if (t.missed_frames > 0 ||
             !t.matched_detection_id.has_value() ||
-            t.total_hits < config.min_query_track_hits) {
+            t.total_hits < min_hits) {
             continue;
         }
         const Eigen::Vector2d pos_m = utils::siValue(t.latest_observation.position);
@@ -268,10 +286,21 @@ std::vector<HistoricalLandmark> collect_candidate_landmarks(
     uint64_t current_frame,
     const Eigen::Vector2d& predicted_pos_m,
     double predicted_yaw_rad,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Length> search_radius_override,
+    std::optional<ConstellationSearchPolicy> policy_override
 ) {
-    const double max_radius_m = utils::siValue(config.candidate_search_radius);
-    const double max_dyaw_rad = utils::siValue(config.max_candidate_heading_diff);
+    const double max_radius_m = utils::siValue(
+        search_radius_override.value_or(config.candidate_search_radius)
+    );
+    const uint64_t min_age_frames = policy_override.has_value()
+        ? policy_override->min_landmark_age_frames
+        : config.reobservation_min_frame_gap;
+    const double max_dyaw_rad = utils::siValue(
+        policy_override.has_value()
+            ? policy_override->max_candidate_heading_diff
+            : config.max_candidate_heading_diff
+    );
 
     std::vector<HistoricalLandmark> candidates;
     for (const mapping::GlobalLandmark& lm : landmarks) {
@@ -279,7 +308,7 @@ std::vector<HistoricalLandmark> collect_candidate_landmarks(
             lm.observation_history.empty()) {
             continue;
         }
-        if (current_frame < lm.created_frame + config.reobservation_min_frame_gap) {
+        if (current_frame < lm.created_frame + min_age_frames) {
             continue;
         }
         const Eigen::Vector2d pw_m = utils::siValue(lm.position);
@@ -308,8 +337,11 @@ std::vector<HistoricalLandmark> collect_candidate_landmarks(
 std::vector<HistoricalLandmark> collect_all_confirmed_map_landmarks(
     std::span<const mapping::GlobalLandmark> landmarks,
     uint64_t current_frame,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<uint64_t> min_landmark_age_override
 ) {
+    const uint64_t min_age_frames =
+        min_landmark_age_override.value_or(config.reobservation_min_frame_gap);
     std::vector<HistoricalLandmark> all_landmarks;
     all_landmarks.reserve(landmarks.size());
     for (const mapping::GlobalLandmark& lm : landmarks) {
@@ -317,7 +349,7 @@ std::vector<HistoricalLandmark> collect_all_confirmed_map_landmarks(
             lm.observation_history.empty()) {
             continue;
         }
-        if (current_frame < lm.created_frame + config.reobservation_min_frame_gap) {
+        if (current_frame < lm.created_frame + min_age_frames) {
             continue;
         }
         all_landmarks.push_back(HistoricalLandmark{
@@ -424,7 +456,8 @@ std::vector<RawPoseHypothesis> generate_local_pair_hypotheses(
 std::vector<RawPoseHypothesis> generate_global_pair_hypotheses(
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> all_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Angle> max_heading_diff_override
 ) {
     if (query_cones.size() < 2 || all_landmarks.size() < 2) {
         return {};
@@ -447,7 +480,9 @@ std::vector<RawPoseHypothesis> generate_global_pair_hypotheses(
     const double min_baseline_m = utils::siValue(config.min_pair_baseline);
     const double max_dist_mismatch_m =
         utils::siValue(config.global_reloc_max_pair_distance_mismatch);
-    const double max_heading_diff_rad = utils::siValue(config.max_candidate_heading_diff);
+    const double max_heading_diff_rad = utils::siValue(
+        max_heading_diff_override.value_or(config.max_candidate_heading_diff)
+    );
 
     double max_query_pair_dist_m = 0.0;
     for (size_t a = 0; a < q_indices.size(); ++a) {
@@ -593,14 +628,17 @@ void score_pose_cluster(
     PoseCluster& cluster,
     std::span<const QueryCone> query_cones,
     std::span<const HistoricalLandmark> candidate_landmarks,
-    const LoopClosureConfig& config
+    const LoopClosureConfig& config,
+    std::optional<utils::Angle> max_heading_diff_override
 ) noexcept {
     const Eigen::Vector2d cand_t = cluster.mean_translation_m();
     const double cand_yaw = cluster.mean_yaw_rad();
     const Eigen::Matrix2d rot =
         geometry::Pose2d{.yaw = utils::angle(cand_yaw)}.rotation_matrix();
     const double inlier_radius_m = utils::siValue(config.verification_inlier_radius);
-    const double max_heading_diff_rad = utils::siValue(config.max_verification_heading_diff);
+    const double max_heading_diff_rad = utils::siValue(
+        max_heading_diff_override.value_or(config.max_verification_heading_diff)
+    );
 
     size_t inliers = 0;
     double cost = 0.0;
@@ -654,7 +692,8 @@ LoopClosureCandidate evaluate_and_refine_candidate(
     std::span<const HistoricalLandmark> candidate_landmarks,
     const PoseCorrectionBounds& bounds,
     const LoopClosureConfig& config,
-    bool constrain_to_prediction
+    bool constrain_to_prediction,
+    std::optional<utils::Angle> max_heading_diff_override
 ) {
     const geometry::Pose2d seed_pose{
         .translation = utils::pos2d(cluster.mean_translation_m()),
@@ -665,7 +704,8 @@ LoopClosureCandidate evaluate_and_refine_candidate(
             seed_pose,
             query_cones,
             candidate_landmarks,
-            config
+            config,
+            max_heading_diff_override
         );
     const std::optional<geometry::Pose2d> refined_opt = refine_candidate_pose_weighted_se2(
         seed_pose,
@@ -690,7 +730,8 @@ LoopClosureCandidate evaluate_and_refine_candidate(
             refined_pose,
             query_cones,
             candidate_landmarks,
-            config
+            config,
+            max_heading_diff_override
         );
 
     const Eigen::Matrix2d rot = refined_pose.rotation_matrix();
@@ -888,6 +929,328 @@ LoopClosureStatus classify_candidates_and_reject_ambiguity(
     best.accepted = true;
     best.status = LoopClosureStatus::Verified;
     return LoopClosureStatus::Verified;
+}
+
+ConstellationSearchOutcome run_local_constellation_search(
+    std::span<const QueryCone> query_cones,
+    std::span<const HistoricalLandmark> candidate_landmarks,
+    const geometry::Pose2d& reference_pose,
+    const PoseCorrectionBounds& bounds,
+    const ConstellationSearchPolicy& policy,
+    const LoopClosureConfig& config
+) {
+    ConstellationSearchOutcome outcome;
+    outcome.map_landmarks_count = candidate_landmarks.size();
+    if (candidate_landmarks.size() < config.min_constellation_landmarks ||
+        query_cones.size() < policy.thresholds.min_verified_inliers) {
+        return outcome;
+    }
+
+    const Eigen::Vector2d ref_pos_m = utils::siValue(reference_pose.translation);
+    const double ref_yaw_rad = utils::siValue(reference_pose.yaw);
+
+    const std::vector<RawPoseHypothesis> raw_hypotheses = generate_local_pair_hypotheses(
+        query_cones,
+        candidate_landmarks,
+        ref_pos_m,
+        ref_yaw_rad,
+        bounds,
+        config
+    );
+    outcome.raw_hypotheses_count = raw_hypotheses.size();
+    if (raw_hypotheses.empty()) {
+        return outcome;
+    }
+
+    std::vector<PoseCluster> clusters = cluster_raw_hypotheses(
+        raw_hypotheses,
+        config.hypothesis_cluster_radius,
+        config.hypothesis_cluster_yaw
+    );
+    for (PoseCluster& cl : clusters) {
+        score_pose_cluster(
+            cl,
+            query_cones,
+            candidate_landmarks,
+            config,
+            policy.max_verification_heading_diff
+        );
+    }
+    sort_pose_clusters(clusters);
+    outcome.clusters_count = clusters.size();
+
+    const size_t max_eval =
+        std::min(clusters.size(), std::max<size_t>(2, config.max_published_candidates));
+    outcome.candidates.reserve(max_eval);
+    for (size_t i = 0; i < max_eval; ++i) {
+        outcome.candidates.push_back(evaluate_and_refine_candidate(
+            clusters[i],
+            reference_pose,
+            query_cones,
+            candidate_landmarks,
+            bounds,
+            config,
+            true,
+            policy.max_verification_heading_diff
+        ));
+    }
+
+    sort_refined_candidates(outcome.candidates);
+    outcome.status = classify_candidates_and_reject_ambiguity(
+        outcome.candidates,
+        query_cones.size(),
+        policy.thresholds,
+        config
+    );
+    return outcome;
+}
+
+ConstellationSearchOutcome run_global_constellation_search(
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const geometry::Pose2d& predicted_pose,
+    const ConstellationSearchPolicy& policy,
+    const LoopClosureConfig& config
+) {
+    ConstellationSearchOutcome outcome;
+    const std::vector<HistoricalLandmark> all_landmarks = collect_all_confirmed_map_landmarks(
+        landmarks,
+        current_frame,
+        config,
+        policy.min_landmark_age_frames
+    );
+    outcome.map_landmarks_count = all_landmarks.size();
+    if (all_landmarks.size() < config.min_constellation_landmarks) {
+        return outcome;
+    }
+
+    const std::vector<RawPoseHypothesis> raw_hypotheses = generate_global_pair_hypotheses(
+        query_cones,
+        all_landmarks,
+        config,
+        policy.max_candidate_heading_diff
+    );
+    outcome.raw_hypotheses_count = raw_hypotheses.size();
+    if (raw_hypotheses.empty()) {
+        return outcome;
+    }
+
+    std::vector<PoseCluster> clusters = cluster_raw_hypotheses(
+        raw_hypotheses,
+        config.hypothesis_cluster_radius,
+        config.hypothesis_cluster_yaw
+    );
+
+    // Pre-rank by hypothesis vote count before scoring the top clusters against local map neighborhoods.
+    const size_t max_pre_score_clusters = std::max<size_t>(1, config.global_max_pre_score_clusters);
+    if (clusters.size() > max_pre_score_clusters) {
+        std::ranges::partial_sort(
+            clusters,
+            clusters.begin() + static_cast<std::ptrdiff_t>(max_pre_score_clusters),
+            [](const PoseCluster& a, const PoseCluster& b) { return a.count > b.count; }
+        );
+        clusters.resize(max_pre_score_clusters);
+    }
+
+    const double local_eval_radius_m =
+        utils::siValue(config.max_query_cone_range + config.global_local_range_margin);
+    for (PoseCluster& cl : clusters) {
+        const std::vector<HistoricalLandmark> nearby =
+            filter_landmarks_near_pose(all_landmarks, cl.mean_translation_m(), local_eval_radius_m);
+        score_pose_cluster(
+            cl,
+            query_cones,
+            nearby,
+            config,
+            policy.max_verification_heading_diff
+        );
+    }
+    sort_pose_clusters(clusters);
+
+    outcome.clusters_count = clusters.size();
+    const size_t max_eval =
+        std::min(clusters.size(), std::max<size_t>(2, config.global_reloc_max_clusters));
+    outcome.candidates.reserve(max_eval);
+    const PoseCorrectionBounds default_bounds{
+        .max_translation = config.max_pose_translation_correction,
+        .max_yaw = config.max_pose_yaw_correction
+    };
+    for (size_t i = 0; i < max_eval; ++i) {
+        const std::vector<HistoricalLandmark> nearby = filter_landmarks_near_pose(
+            all_landmarks,
+            clusters[i].mean_translation_m(),
+            local_eval_radius_m
+        );
+        outcome.candidates.push_back(evaluate_and_refine_candidate(
+            clusters[i],
+            predicted_pose,
+            query_cones,
+            nearby,
+            default_bounds,
+            config,
+            false,
+            policy.max_verification_heading_diff
+        ));
+    }
+
+    sort_refined_candidates(outcome.candidates);
+    outcome.status = classify_candidates_and_reject_ambiguity(
+        outcome.candidates,
+        query_cones.size(),
+        policy.thresholds,
+        config
+    );
+    return outcome;
+}
+
+std::optional<LoopClosureCandidate> verify_propagated_pose_candidate(
+    const geometry::Pose2d& expected_pose,
+    const geometry::Pose2d& predicted_pose,
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    uint64_t current_frame,
+    const ConstellationSearchPolicy& policy,
+    utils::Length temporal_trans_tol,
+    utils::Angle temporal_yaw_tol,
+    const LoopClosureConfig& config
+) {
+    const std::vector<HistoricalLandmark> all_landmarks = collect_all_confirmed_map_landmarks(
+        landmarks,
+        current_frame,
+        config,
+        policy.min_landmark_age_frames
+    );
+    const double local_eval_radius_m =
+        utils::siValue(config.max_query_cone_range + config.global_local_range_margin);
+    const std::vector<HistoricalLandmark> nearby = filter_landmarks_near_pose(
+        all_landmarks,
+        utils::siValue(expected_pose.translation),
+        local_eval_radius_m
+    );
+    if (nearby.size() < config.min_constellation_landmarks) {
+        return std::nullopt;
+    }
+
+    const double exp_yaw_rad = utils::siValue(expected_pose.yaw);
+    const PoseCluster seed_cluster{
+        .sum_translation_m = utils::siValue(expected_pose.translation),
+        .sum_cos_yaw = std::cos(exp_yaw_rad),
+        .sum_sin_yaw = std::sin(exp_yaw_rad),
+        .count = 1
+    };
+    const PoseCorrectionBounds default_bounds{
+        .max_translation = config.max_pose_translation_correction,
+        .max_yaw = config.max_pose_yaw_correction
+    };
+    LoopClosureCandidate cand = evaluate_and_refine_candidate(
+        seed_cluster,
+        predicted_pose,
+        query_cones,
+        nearby,
+        default_bounds,
+        config,
+        false,
+        policy.max_verification_heading_diff
+    );
+
+    const size_t den = std::max<size_t>(1, config.min_inlier_denominator);
+    const size_t min_req_inliers = std::max(
+        policy.thresholds.min_verified_inliers,
+        (query_cones.size() * config.min_inlier_numerator + den - 1) / den
+    );
+    if (cand.inlier_count < min_req_inliers ||
+        !cand.has_cross_track_diversity ||
+        cand.spatial_spread < config.min_constellation_spread ||
+        cand.lateral_span < config.min_lateral_span ||
+        cand.rms_residual > policy.thresholds.max_verified_rms_residual) {
+        return std::nullopt;
+    }
+
+    const utils::Length trans_err =
+        utils::distance(cand.candidate_pose.translation, expected_pose.translation);
+    const utils::Angle yaw_err = utils::abs(
+        geometry::wrap_angle(cand.candidate_pose.yaw - expected_pose.yaw)
+    );
+    if (trans_err > temporal_trans_tol || yaw_err > temporal_yaw_tol) {
+        return std::nullopt;
+    }
+
+    cand.accepted = true;
+    cand.status = LoopClosureStatus::Verified;
+    return cand;
+}
+
+geometry::WorldPoseCovariance3d estimate_se2_pose_covariance_from_correspondences(
+    const geometry::Pose2d& world_from_vehicle,
+    std::span<const VerifiedLandmarkCorrespondence> correspondences,
+    std::span<const QueryCone> query_cones,
+    std::span<const mapping::GlobalLandmark> landmarks,
+    const LoopClosureConfig& config
+) noexcept {
+    constexpr double kDefaultPosVarM2 = 0.25;
+    constexpr double kDefaultYawVarRad2 = 0.01;
+    Eigen::Matrix3d fallback = Eigen::Matrix3d::Zero();
+    fallback(0, 0) = kDefaultPosVarM2;
+    fallback(1, 1) = kDefaultPosVarM2;
+    fallback(2, 2) = kDefaultYawVarRad2;
+
+    if (correspondences.size() < 2) {
+        return geometry::WorldPoseCovariance3d{fallback};
+    }
+
+    const Eigen::Matrix2d rot = world_from_vehicle.rotation_matrix();
+    Eigen::Matrix3d info = Eigen::Matrix3d::Zero();
+    size_t used_count = 0;
+
+    for (const VerifiedLandmarkCorrespondence& corr : correspondences) {
+        Eigen::Matrix2d local_cov = config.kabsch_min_point_variance_m2 * Eigen::Matrix2d::Identity();
+        for (const QueryCone& qc : query_cones) {
+            if (qc.track_id == corr.track_id) {
+                local_cov = qc.local_cov_m2;
+                break;
+            }
+        }
+        Eigen::Matrix2d world_lm_cov = config.kabsch_min_point_variance_m2 * Eigen::Matrix2d::Identity();
+        for (const mapping::GlobalLandmark& lm : landmarks) {
+            if (lm.id == corr.landmark_id) {
+                world_lm_cov = utils::siValue(lm.marginal_covariance);
+                break;
+            }
+        }
+
+        Eigen::Matrix2d s_cov = world_lm_cov + rot * local_cov * rot.transpose();
+        s_cov.diagonal().array() += config.correspondence_cov_diagonal_floor_m2;
+        const Eigen::Matrix2d s_inv = geometry::invert_2x2_spd(s_cov);
+        if (!s_inv.allFinite()) {
+            continue;
+        }
+
+        const Eigen::Vector2d r_p = rot * utils::siValue(corr.local_position);
+        Eigen::Matrix<double, 2, 3> jac;
+        jac << 1.0, 0.0, -r_p.y(),
+               0.0, 1.0,  r_p.x();
+        info.noalias() += jac.transpose() * s_inv * jac;
+        ++used_count;
+    }
+
+    if (used_count < 2) {
+        return geometry::WorldPoseCovariance3d{fallback};
+    }
+
+    constexpr double kInfoReg = 1.0e-4;
+    info.diagonal().array() += kInfoReg;
+    const double det = info.determinant();
+    if (!std::isfinite(det) || det <= 1.0e-12) {
+        return geometry::WorldPoseCovariance3d{fallback};
+    }
+
+    Eigen::Matrix3d cov = info.inverse();
+    if (!cov.allFinite()) {
+        return geometry::WorldPoseCovariance3d{fallback};
+    }
+    cov = 0.5 * (cov + cov.transpose());
+    return geometry::WorldPoseCovariance3d{cov};
 }
 
 void populate_accepted_closure_result(
