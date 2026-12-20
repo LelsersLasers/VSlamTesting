@@ -33,6 +33,10 @@ runtime:
   default_camera_config_path: "input/chalmers_fsg24_trackdrive/camera_config.yaml"
   # Fallback frame rate if video container metadata reports <= 0 FPS.
   fallback_fps_hz: 24.0
+  # Rolling sample window size for online stage latency statistics (mean/p50/p95/max).
+  latency_window_frames: 120
+  # Fraction of the target frame period above which end-to-end latency shows a warning.
+  latency_budget_warning_ratio: 0.80
 
 # ------------------------------------------------------------------------------
 # 2. Physical Constants (Formula Student FSG/FSS Track Hardware)

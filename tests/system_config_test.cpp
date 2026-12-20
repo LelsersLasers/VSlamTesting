@@ -44,6 +44,23 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "runtime.default_video_path matches default"
     );
     expect_near(loaded.runtime.fallback_fps_hz, def.runtime.fallback_fps_hz, 1e-12, "fallback_fps_hz");
+    expect_true(
+        loaded.runtime.latency_window_frames == def.runtime.latency_window_frames &&
+            loaded.ui.latency_window_frames == def.ui.latency_window_frames,
+        "latency_window_frames matches default"
+    );
+    expect_near(
+        loaded.runtime.latency_budget_warning_ratio,
+        def.runtime.latency_budget_warning_ratio,
+        1e-12,
+        "latency_budget_warning_ratio"
+    );
+    expect_near(
+        loaded.ui.latency_budget_warning_ratio,
+        def.ui.latency_budget_warning_ratio,
+        1e-12,
+        "ui.latency_budget_warning_ratio"
+    );
     expect_near(
         utils::siValue(loaded.cone_geometry.small_height),
         utils::siValue(def.cone_geometry.small_height),
@@ -462,6 +479,22 @@ void test_validation_and_error_handling() {
             (void)config::load_system_config(bad_verify, config::ConfigLoadMode::AllowDefaults);
         },
         "inverted existence confirmed_verification range rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_win = YAML::Load("runtime:\n  latency_window_frames: 0\n");
+            (void)config::load_system_config(bad_win, config::ConfigLoadMode::AllowDefaults);
+        },
+        "zero runtime.latency_window_frames rejected"
+    );
+
+    expect_throws(
+        [] {
+            const YAML::Node bad_ratio = YAML::Load("runtime:\n  latency_budget_warning_ratio: 1.5\n");
+            (void)config::load_system_config(bad_ratio, config::ConfigLoadMode::AllowDefaults);
+        },
+        "out-of-range runtime.latency_budget_warning_ratio rejected"
     );
 }
 

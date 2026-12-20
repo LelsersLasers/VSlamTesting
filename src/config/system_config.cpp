@@ -55,7 +55,16 @@ SystemConfig load_system_config(const YAML::Node& root, ConfigLoadMode mode) {
         r.read_scalar("default_video_path", cfg.runtime.default_video_path);
         r.read_scalar("default_camera_config_path", cfg.runtime.default_camera_config_path);
         r.read_scalar_gt("fallback_fps_hz", cfg.runtime.fallback_fps_hz, 0.0);
+        r.read_scalar_gt("latency_window_frames", cfg.runtime.latency_window_frames, size_t{0});
+        r.read_scalar_range(
+            "latency_budget_warning_ratio",
+            cfg.runtime.latency_budget_warning_ratio,
+            0.05,
+            1.0
+        );
     });
+    cfg.ui.latency_window_frames = cfg.runtime.latency_window_frames;
+    cfg.ui.latency_budget_warning_ratio = cfg.runtime.latency_budget_warning_ratio;
 
     // 2. Physical Constants
     top.read_section("physical_constants", [&](detail::MapReader& r) {
