@@ -496,7 +496,7 @@ void test_degeneracy_and_observability_policies() {
             }
             EXPECT_TRUE(ores.latest_node.has_value());
             const ui::SlamFrameData snap =
-                pipeline::build_slam_frame_data(ores.frame_index.value, 0.5, ores, tr.tracks);
+                pipeline::build_slam_frame_data(ores.frame_index.value, ores, tr.tracks);
             EXPECT_TRUE(snap.current_world_cones.size() == 4);
         }
     }

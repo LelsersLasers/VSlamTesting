@@ -347,7 +347,6 @@ void test_landmark_initialization_and_separate_track_landmark_ids() {
 
     const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         7,
-        0.8,
         odom_f7,
         {new_track},
         global_map.landmarks(),

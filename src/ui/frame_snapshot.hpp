@@ -13,6 +13,7 @@
 #include "geometry/frames.hpp"
 #include "utils/cone_types.hpp"
 #include "utils/ids.hpp"
+#include "utils/latency_stats.hpp"
 #include "utils/quantities.hpp"
 
 namespace ui {
@@ -220,12 +221,45 @@ struct UiTelemetrySummary {
     utils::Curvature max_abs_curvature{utils::curvature(0.0)};
 };
 
+// Rolling-window and cumulative pipeline latency telemetry published to the UI.
+struct UiLatencySnapshot {
+    utils::LatencyStats detection{};
+    utils::LatencyStats tracking_association{};
+    utils::LatencyStats map_association{};
+    utils::LatencyStats association{};
+    utils::LatencyStats odometry{};
+    utils::LatencyStats optimization_all{};
+    utils::LatencyStats optimization_solve{};
+    utils::LatencyStats planning{};
+    utils::LatencyStats pipeline_e2e{};
+
+    double overlay_and_snapshot_ms{0.0};
+    double frame_budget_ms{0.0};
+    bool optimized_this_frame{false};
+    bool reconstructed_track_this_frame{false};
+    uint64_t total_frames{0};
+    size_t window_frames{0};
+    uint64_t window_overrun_count{0};
+    uint64_t total_overrun_count{0};
+    uint64_t latest_optimized_frame{0};
+    uint64_t latest_planned_frame{0};
+
+    [[nodiscard]] constexpr double effective_fps() const noexcept {
+        if (this->pipeline_e2e.window_mean_ms <= 0.0) {
+            return 0.0;
+        }
+        return 1000.0 / this->pipeline_e2e.window_mean_ms;
+    }
+};
+
 // Immutable, versioned per-frame snapshot of video frames and local tracks published to the UI.
 struct VisionFrameData {
     uint64_t sequence{0};
     uint64_t frame_index{0};
-    double compute_ms{0.0};
-    double total_ms{0.0};
+    utils::SteadyTimePoint frame_captured_at{};
+    utils::SteadyTimePoint published_at{};
+    double worker_end_to_end_ms{0.0};
+    bool has_capture_timestamp{false};
 
     cv::Mat original_bgr{};
     cv::Mat detections_bgr{};
@@ -243,7 +277,7 @@ struct VisionFrameData {
 struct SlamFrameData {
     uint64_t sequence{0};
     uint64_t frame_index{0};
-    double compute_ms{0.0};
+    UiLatencySnapshot latency{};
 
     geometry::Pose2d current_pose{geometry::Pose2d::identity()};
     geometry::WorldPoseCovariance3d current_pose_covariance{

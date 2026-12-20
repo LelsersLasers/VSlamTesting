@@ -81,17 +81,19 @@ void draw_workspace(
         }
         ImGui::SameLine(0.0f, 16.0f);
 
+        const UiLatencySnapshot& lat = slam_snapshot.latency;
         ImGui::Text(
-            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Vision: %.2f ms | Odo/Map/SLAM: %.2f ms | Total: %.2f ms",
+            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Det: %.2f ms | Assoc: %.2f ms | Opt: %.2f ms | E2E: %.2f ms",
             static_cast<unsigned long long>(vision_snapshot.frame_index),
             vision_snapshot.confirmed_tracks,
             vision_snapshot.tentative_tracks,
             vision_snapshot.coasting_count,
             vision_snapshot.matched_count,
             vision_snapshot.ambiguous_count,
-            vision_snapshot.compute_ms,
-            slam_snapshot.compute_ms,
-            vision_snapshot.total_ms
+            lat.detection.latest_ms,
+            lat.association.latest_ms,
+            lat.optimization_solve.latest_ms,
+            vision_snapshot.worker_end_to_end_ms
         );
         ImGui::Separator();
 

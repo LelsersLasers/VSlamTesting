@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -13,9 +14,11 @@
 #include "odometry/monocular_odometry.hpp"
 #include "perception/roi_mask.hpp"
 #include "perception/yolo_cone_detector.hpp"
+#include "pipeline/latency_monitor.hpp"
 #include "planning/track_reconstructor.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "utils/ids.hpp"
+#include "utils/latency_stats.hpp"
 #include "utils/quantities.hpp"
 
 namespace pipeline {
@@ -30,13 +33,13 @@ struct VslamPipelineConfig {
     loop_closure::LoopClosureConfig loop_closure{};
     estimator::SlamBackendConfig slam_backend{};
     planning::TrackReconstructorConfig track_reconstructor{};
+    size_t latency_window_frames{120};
 };
 
 // Complete per-frame output produced by a single VslamPipeline step.
 struct PipelineStepResult {
     utils::FrameIndex frame_index{};
-    double vision_ms{0.0};
-    double slam_ms{0.0};
+    FrameTimings timings{};
 
     cv::Mat masked_frame{};
     std::vector<camera::ConeDetection2d> detections{};
@@ -113,6 +116,14 @@ public:
         return this->track_reconstructor_;
     }
 
+    [[nodiscard]] const PipelineLatencyMonitor& latency_monitor() const noexcept {
+        return this->latency_monitor_;
+    }
+
+    [[nodiscard]] PipelineLatencySummary latency_summary() const {
+        return this->latency_monitor_.summary();
+    }
+
 private:
     struct NoDetectorTag {};
 
@@ -123,10 +134,26 @@ private:
         NoDetectorTag
     );
 
-    void step_slam_and_planning(
+    void step_odometry_and_map(
+        utils::FrameIndex frame_index,
+        utils::Duration dt,
+        utils::StageClock& clock,
+        PipelineStepResult& result
+    );
+
+    void step_optimization(utils::StageClock& clock, PipelineStepResult& result);
+
+    void step_track_planning(
+        bool reconstruct_track,
+        utils::StageClock& clock,
+        PipelineStepResult& result
+    );
+
+    void step_backend_and_record_latency(
         utils::FrameIndex frame_index,
         utils::Duration dt,
         bool reconstruct_track,
+        utils::StageClock& clock,
         PipelineStepResult& result
     );
 
@@ -140,6 +167,7 @@ private:
     estimator::SlamBackend slam_backend_;
     planning::TrackReconstructor track_reconstructor_;
     planning::TrackReconstructionResult latest_track_reconstruction_{};
+    PipelineLatencyMonitor latency_monitor_;
 };
 
 } // namespace pipeline

@@ -1933,7 +1933,6 @@ void test_slam_snapshot_retroactive_publication() {
 
     const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         2,
-        3.5,
         odom_res,
         {active_track},
         map_landmarks,
@@ -1986,7 +1985,6 @@ void test_slam_snapshot_retroactive_publication() {
     // Cold-start fallback (no global landmarks yet): active local track must project from the optimized pose.
     const ui::SlamFrameData cold_snap = pipeline::build_slam_frame_data(
         2,
-        3.5,
         odom_res,
         {active_track},
         {},

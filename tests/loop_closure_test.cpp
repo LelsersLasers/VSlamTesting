@@ -565,7 +565,6 @@ void test_closed_loop_reoptimization_and_before_after_correction_snapshot() {
 
     const ui::SlamFrameData snap = pipeline::build_slam_frame_data(
         112,
-        2.5,
         backend.predict_odometry(make_test_odom(112, final_slam_res.current_pose)),
         {},
         global_map.landmarks(),

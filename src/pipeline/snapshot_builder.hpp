@@ -9,13 +9,13 @@
 
 #include "pipeline/vslam_pipeline.hpp"
 #include "ui/frame_snapshot.hpp"
+#include "utils/latency_stats.hpp"
 
 namespace pipeline {
 
 // Stateless helper converting domain odometry/map/loop-closure/SLAM/planning results into a pure UI SlamFrameData DTO.
 [[nodiscard]] ui::SlamFrameData build_slam_frame_data(
     uint64_t frame_index,
-    double compute_ms,
     const odometry::OdometryResult& odom_in,
     const std::vector<tracking::ConeTrack>& tracks,
     std::span<const mapping::GlobalLandmark> landmarks = {},
@@ -25,7 +25,8 @@ namespace pipeline {
     const std::vector<odometry::TrajectoryNode>& raw_trajectory = {},
     const planning::TrackReconstructionResult& track_reconstruction = {},
     uint32_t max_coasting_frames = 2,
-    std::shared_ptr<const ui::UiClosureCorrection> cached_closure = nullptr
+    std::shared_ptr<const ui::UiClosureCorrection> cached_closure = nullptr,
+    ui::UiLatencySnapshot latency = {}
 );
 
 // Stateful converter translating domain PipelineStepResult + VslamPipeline state into pure UI DTO snapshots,
@@ -43,7 +44,8 @@ public:
     build(
         const cv::Mat& original_bgr,
         cv::Mat detections_bgr,
-        double total_ms,
+        utils::SteadyTimePoint frame_captured_at,
+        double overlay_ms,
         const PipelineStepResult& step_res,
         const VslamPipeline& pipeline,
         uint32_t max_coasting_frames

@@ -1,6 +1,7 @@
 #include "pipeline/snapshot_builder.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -142,11 +143,37 @@ namespace {
     return converted;
 }
 
+[[nodiscard]] ui::UiLatencySnapshot convert_latency_summary(
+    const PipelineLatencySummary& summary,
+    double overlay_and_snapshot_ms
+) noexcept {
+    return ui::UiLatencySnapshot{
+        .detection = summary.detection,
+        .tracking_association = summary.tracking_association,
+        .map_association = summary.map_association,
+        .association = summary.association,
+        .odometry = summary.odometry,
+        .optimization_all = summary.optimization_all,
+        .optimization_solve = summary.optimization_solve,
+        .planning = summary.planning,
+        .pipeline_e2e = summary.end_to_end,
+        .overlay_and_snapshot_ms = std::max(0.0, overlay_and_snapshot_ms),
+        .frame_budget_ms = summary.latest_frame_budget_ms,
+        .optimized_this_frame = summary.optimized_latest_frame,
+        .reconstructed_track_this_frame = summary.reconstructed_track_latest_frame,
+        .total_frames = summary.total_frames,
+        .window_frames = summary.window_frames,
+        .window_overrun_count = summary.window_overrun_count,
+        .total_overrun_count = summary.total_overrun_count,
+        .latest_optimized_frame = summary.latest_optimized_frame_index.value,
+        .latest_planned_frame = summary.latest_planned_frame_index.value
+    };
+}
+
 } // namespace
 
 ui::SlamFrameData build_slam_frame_data(
     uint64_t frame_index,
-    double compute_ms,
     const odometry::OdometryResult& odom_in,
     const std::vector<tracking::ConeTrack>& tracks,
     std::span<const mapping::GlobalLandmark> landmarks,
@@ -156,11 +183,12 @@ ui::SlamFrameData build_slam_frame_data(
     const std::vector<odometry::TrajectoryNode>& raw_trajectory,
     const planning::TrackReconstructionResult& track_reconstruction,
     uint32_t max_coasting_frames,
-    std::shared_ptr<const ui::UiClosureCorrection> cached_closure
+    std::shared_ptr<const ui::UiClosureCorrection> cached_closure,
+    ui::UiLatencySnapshot latency
 ) {
     ui::SlamFrameData slam_ui{};
     slam_ui.frame_index = frame_index;
-    slam_ui.compute_ms = compute_ms;
+    slam_ui.latency = std::move(latency);
 
     geometry::Pose2d current_pose = odom_in.current_pose;
     geometry::WorldPoseCovariance3d current_pose_cov = odom_in.current_pose_covariance;
@@ -370,17 +398,17 @@ std::pair<std::shared_ptr<const ui::VisionFrameData>,
 UiSnapshotBuilder::build(
     const cv::Mat& original_bgr,
     cv::Mat detections_bgr,
-    double total_ms,
+    utils::SteadyTimePoint frame_captured_at,
+    double overlay_ms,
     const PipelineStepResult& step_res,
     const VslamPipeline& pipeline,
     uint32_t max_coasting_frames
 ) {
+    const utils::SteadyTimePoint build_start = std::chrono::steady_clock::now();
     const uint64_t frame_index = step_res.frame_index.value;
 
     auto vision = std::make_shared<ui::VisionFrameData>();
     vision->frame_index = frame_index;
-    vision->compute_ms = step_res.vision_ms;
-    vision->total_ms = total_ms;
     vision->original_bgr = original_bgr.clone();
     vision->detections_bgr = std::move(detections_bgr);
 
@@ -425,9 +453,11 @@ UiSnapshotBuilder::build(
         this->cached_closure_ui_ = convert_closure_correction(corr_src);
     }
 
+    ui::UiLatencySnapshot ui_latency =
+        convert_latency_summary(pipeline.latency_summary(), overlay_ms);
+
     auto slam_ui = std::make_shared<ui::SlamFrameData>(build_slam_frame_data(
         frame_index,
-        step_res.slam_ms,
         step_res.predicted_odometry,
         step_res.tracking.tracks,
         pipeline.landmarks(),
@@ -437,8 +467,17 @@ UiSnapshotBuilder::build(
         pipeline.raw_trajectory(),
         step_res.track_reconstruction,
         max_coasting_frames,
-        this->cached_closure_ui_
+        this->cached_closure_ui_,
+        ui_latency
     ));
+
+    const utils::SteadyTimePoint published_at = std::chrono::steady_clock::now();
+    const double snapshot_build_ms = utils::elapsed_ms(build_start, published_at);
+    slam_ui->latency.overlay_and_snapshot_ms = std::max(0.0, overlay_ms) + snapshot_build_ms;
+    vision->frame_captured_at = frame_captured_at;
+    vision->published_at = published_at;
+    vision->worker_end_to_end_ms = utils::elapsed_ms(frame_captured_at, published_at);
+    vision->has_capture_timestamp = true;
 
     return {std::move(vision), std::move(slam_ui)};
 }

@@ -22,6 +22,7 @@
 #include "pipeline/tracking_overlay.hpp"
 #include "pipeline/vslam_pipeline.hpp"
 #include "ui/viewer.hpp"
+#include "utils/latency_stats.hpp"
 #include "utils/quantities.hpp"
 
 namespace {
@@ -74,6 +75,68 @@ struct CliOptions {
     return opts;
 }
 
+void print_headless_latency_report(const pipeline::PipelineLatencySummary& lat) {
+    const double budget_ms = lat.latest_frame_budget_ms;
+    const double overrun_pct = 100.0 * lat.total_overrun_ratio();
+    const double eff_fps = lat.effective_fps();
+
+    std::println(
+        "Latency (ms, win={}, budget={:.2f} ms):",
+        lat.window_frames,
+        budget_ms
+    );
+    std::println(
+        "  Detection    | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f}",
+        lat.detection.run_mean_ms,
+        lat.detection.p50_ms,
+        lat.detection.p95_ms,
+        lat.detection.run_max_ms
+    );
+    std::println(
+        "  Association  | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f} (track: {:.2f}, map/lc: {:.2f})",
+        lat.association.run_mean_ms,
+        lat.association.p50_ms,
+        lat.association.p95_ms,
+        lat.association.run_max_ms,
+        lat.tracking_association.run_mean_ms,
+        lat.map_association.run_mean_ms
+    );
+    std::println(
+        "  Odometry     | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f}",
+        lat.odometry.run_mean_ms,
+        lat.odometry.p50_ms,
+        lat.odometry.p95_ms,
+        lat.odometry.run_max_ms
+    );
+    std::println(
+        "  Optimization | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f} ({} solves; amortized: {:.2f} ms/frame)",
+        lat.optimization_solve.run_mean_ms,
+        lat.optimization_solve.p50_ms,
+        lat.optimization_solve.p95_ms,
+        lat.optimization_solve.run_max_ms,
+        lat.optimization_solve.total_samples,
+        lat.optimization_all.run_mean_ms
+    );
+    std::println(
+        "  Planning     | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f}",
+        lat.planning.run_mean_ms,
+        lat.planning.p50_ms,
+        lat.planning.p95_ms,
+        lat.planning.run_max_ms
+    );
+    std::println(
+        "  End-to-End   | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f} | overruns: {}/{} ({:.1f}%) | rate: {:.1f} Hz",
+        lat.end_to_end.run_mean_ms,
+        lat.end_to_end.p50_ms,
+        lat.end_to_end.p95_ms,
+        lat.end_to_end.run_max_ms,
+        lat.total_overrun_count,
+        lat.total_frames,
+        overrun_pct,
+        eff_fps
+    );
+}
+
 int run_headless(
     cv::VideoCapture& cap,
     utils::Duration frame_dt,
@@ -82,34 +145,25 @@ int run_headless(
 ) {
     cv::Mat frame;
     uint64_t frames_processed = 0;
-    double sum_vision_ms = 0.0;
-    double sum_slam_ms = 0.0;
-    double max_slam_ms = 0.0;
     pipeline::PipelineStepResult last_step{};
 
     while ((!max_frames.has_value() || frames_processed < *max_frames) && cap.read(frame)) {
         const utils::FrameIndex frame_idx{++frames_processed};
         last_step = vslam_pipeline.step(frame, frame_idx, frame_dt);
-        sum_vision_ms += last_step.vision_ms;
-        sum_slam_ms += last_step.slam_ms;
-        max_slam_ms = std::max(max_slam_ms, last_step.slam_ms);
     }
 
-    const double denom = std::max(1.0, static_cast<double>(frames_processed));
     const geometry::Pose2d& end_pose = last_step.slam.current_pose;
     std::println(
-        "Headless summary | frames: {} | confirmed_landmarks: {} | verified_closures: {} | lap_completed: {} | end_pose: ({:.2f}m, {:.2f}m, {:+.1f} deg) | avg vision: {:.2f} ms | avg/max Odo+Map+SLAM: {:.2f}/{:.2f} ms",
+        "Headless summary | frames: {} | confirmed_landmarks: {} | verified_closures: {} | lap_completed: {} | end_pose: ({:.2f}m, {:.2f}m, {:+.1f} deg)",
         frames_processed,
         last_step.map.diagnostics.confirmed_landmarks,
         last_step.loop_closure.diagnostics.total_closures_verified,
         last_step.loop_closure.diagnostics.lap_completed ? "true" : "false",
         utils::siValue(end_pose.x()),
         utils::siValue(end_pose.y()),
-        utils::degValue(end_pose.yaw),
-        sum_vision_ms / denom,
-        sum_slam_ms / denom,
-        max_slam_ms
+        utils::degValue(end_pose.yaw)
     );
+    print_headless_latency_report(vslam_pipeline.latency_summary());
     return 0;
 }
 
@@ -167,7 +221,8 @@ int main(int argc, char** argv) {
             .global_map = sys_cfg.global_map,
             .loop_closure = sys_cfg.loop_closure,
             .slam_backend = sys_cfg.slam_backend,
-            .track_reconstructor = sys_cfg.track_reconstructor
+            .track_reconstructor = sys_cfg.track_reconstructor,
+            .latency_window_frames = sys_cfg.runtime.latency_window_frames
         };
         vslam_pipeline.emplace(camera_cal, roi_config, pipeline_cfg);
     } catch (const std::exception& ex) {
@@ -223,13 +278,16 @@ int main(int argc, char** argv) {
                 opts.max_frames.has_value() && frame_counter >= *opts.max_frames;
 
             if (!video_eof && !reached_limit && (!paused || frame_counter == 0)) {
-                const auto frame_start = std::chrono::steady_clock::now();
                 cv::Mat frame;
                 if (cap.read(frame)) {
+                    const utils::SteadyTimePoint frame_captured_at =
+                        std::chrono::steady_clock::now();
                     const utils::FrameIndex current_frame_index{++frame_counter};
                     pipeline::PipelineStepResult step_res =
                         vslam_pipeline->step(frame, current_frame_index, frame_dt);
 
+                    const utils::SteadyTimePoint overlay_start =
+                        std::chrono::steady_clock::now();
                     cv::Mat detections_frame = pipeline::draw_tracking_overlay(
                         step_res.masked_frame,
                         step_res.detections,
@@ -237,14 +295,14 @@ int main(int argc, char** argv) {
                         vslam_pipeline->ground_projector(),
                         sys_cfg.ui.max_coasting_frames
                     );
-                    const auto frame_end = std::chrono::steady_clock::now();
-                    const double total_ms =
-                        std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
+                    const double overlay_ms =
+                        utils::elapsed_ms(overlay_start, std::chrono::steady_clock::now());
 
                     auto [vision_snapshot, slam_snapshot] = snapshot_builder.build(
                         frame,
                         std::move(detections_frame),
-                        total_ms,
+                        frame_captured_at,
+                        overlay_ms,
                         step_res,
                         *vslam_pipeline,
                         sys_cfg.ui.max_coasting_frames

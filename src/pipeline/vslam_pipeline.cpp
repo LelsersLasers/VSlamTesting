@@ -1,6 +1,6 @@
 #include "pipeline/vslam_pipeline.hpp"
 
-#include <chrono>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -21,7 +21,8 @@ VslamPipeline::VslamPipeline(
       global_cone_map_(calibration, config.global_map, this->roi_mask_),
       loop_closer_(config.loop_closure),
       slam_backend_(config.slam_backend),
-      track_reconstructor_(config.track_reconstructor) {}
+      track_reconstructor_(config.track_reconstructor),
+      latency_monitor_(config.latency_window_frames) {}
 
 VslamPipeline::VslamPipeline(
     const camera::CameraCalibration& calibration,
@@ -37,7 +38,8 @@ VslamPipeline::VslamPipeline(
       global_cone_map_(calibration, config.global_map, this->roi_mask_),
       loop_closer_(config.loop_closure),
       slam_backend_(config.slam_backend),
-      track_reconstructor_(config.track_reconstructor) {}
+      track_reconstructor_(config.track_reconstructor),
+      latency_monitor_(config.latency_window_frames) {}
 
 VslamPipeline VslamPipeline::create_without_detector(
     const camera::CameraCalibration& calibration,
@@ -54,20 +56,20 @@ void VslamPipeline::reset() noexcept {
     this->loop_closer_.reset();
     this->slam_backend_.reset();
     this->latest_track_reconstruction_ = planning::TrackReconstructionResult{};
+    this->latency_monitor_.reset();
 }
 
-void VslamPipeline::step_slam_and_planning(
+void VslamPipeline::step_odometry_and_map(
     utils::FrameIndex frame_index,
     utils::Duration dt,
-    bool reconstruct_track,
+    utils::StageClock& clock,
     PipelineStepResult& result
 ) {
-    const auto slam_start = std::chrono::steady_clock::now();
-
     result.raw_odometry =
         this->monocular_odometry_.update(result.tracking.tracks, frame_index, dt);
     result.predicted_odometry =
         this->slam_backend_.predict_odometry(result.raw_odometry);
+    result.timings.odometry_ms = clock.lap_ms();
 
     loop_closure::MapLoopClosureStepResult map_lc_res =
         loop_closure::step_map_with_loop_closure(
@@ -78,7 +80,10 @@ void VslamPipeline::step_slam_and_planning(
         );
     result.map = std::move(map_lc_res.map);
     result.loop_closure = std::move(map_lc_res.loop_closure);
+    result.timings.map_association_ms = clock.lap_ms();
+}
 
+void VslamPipeline::step_optimization(utils::StageClock& clock, PipelineStepResult& result) {
     result.slam = this->slam_backend_.update(
         this->monocular_odometry_.trajectory(),
         this->global_cone_map_.landmarks(),
@@ -90,44 +95,75 @@ void VslamPipeline::step_slam_and_planning(
             result.slam.optimized_trajectory
         );
     }
+    result.timings.optimized_this_frame = result.slam.diagnostics.optimized_this_frame;
+    result.timings.optimization_ms = clock.lap_ms();
+}
 
-    if (reconstruct_track) {
-        const auto& active_trajectory = !result.slam.optimized_trajectory.empty()
-            ? result.slam.optimized_trajectory
-            : this->monocular_odometry_.trajectory();
-        const geometry::Pose2d current_track_pose = !active_trajectory.empty()
-            ? active_trajectory.back().world_from_vehicle
-            : result.predicted_odometry.current_pose;
-        const bool open_track_with_local_tracks =
-            !result.loop_closure.diagnostics.lap_completed &&
-            !result.tracking.tracks.empty();
-        const bool should_reconstruct_track =
-            result.slam.diagnostics.optimized_this_frame ||
-            result.map.diagnostics.newly_confirmed_count > 0 ||
-            result.map.diagnostics.new_landmarks_count > 0 ||
-            result.map.diagnostics.matched_count > 0 ||
-            open_track_with_local_tracks ||
-            this->latest_track_reconstruction_.boundary_cones.empty();
-
-        if (should_reconstruct_track) {
-            const planning::TrackReconstructionInput planning_input = build_planning_input(
-                this->global_cone_map_.landmarks(),
-                active_trajectory,
-                result.loop_closure,
-                result.tracking.tracks,
-                current_track_pose,
-                this->track_reconstructor_.config()
-            );
-            this->latest_track_reconstruction_ =
-                this->track_reconstructor_.reconstruct(planning_input);
-        }
-        result.track_reconstruction = this->latest_track_reconstruction_;
+void VslamPipeline::step_track_planning(
+    bool reconstruct_track,
+    utils::StageClock& clock,
+    PipelineStepResult& result
+) {
+    if (!reconstruct_track) {
+        result.timings.reconstructed_track_this_frame = false;
+        result.timings.planning_ms = 0.0;
+        (void)clock.lap_ms();
+        return;
     }
 
-    const auto slam_end = std::chrono::steady_clock::now();
-    result.slam_ms =
-        std::chrono::duration<double, std::milli>(slam_end - slam_start).count();
+    const auto& active_trajectory = !result.slam.optimized_trajectory.empty()
+        ? result.slam.optimized_trajectory
+        : this->monocular_odometry_.trajectory();
+    const geometry::Pose2d current_track_pose = !active_trajectory.empty()
+        ? active_trajectory.back().world_from_vehicle
+        : result.predicted_odometry.current_pose;
+    const bool open_track_with_local_tracks =
+        !result.loop_closure.diagnostics.lap_completed &&
+        !result.tracking.tracks.empty();
+    const bool should_reconstruct_track =
+        result.slam.diagnostics.optimized_this_frame ||
+        result.map.diagnostics.newly_confirmed_count > 0 ||
+        result.map.diagnostics.new_landmarks_count > 0 ||
+        result.map.diagnostics.matched_count > 0 ||
+        open_track_with_local_tracks ||
+        this->latest_track_reconstruction_.boundary_cones.empty();
+
+    if (should_reconstruct_track) {
+        const planning::TrackReconstructionInput planning_input = build_planning_input(
+            this->global_cone_map_.landmarks(),
+            active_trajectory,
+            result.loop_closure,
+            result.tracking.tracks,
+            current_track_pose,
+            this->track_reconstructor_.config()
+        );
+        this->latest_track_reconstruction_ =
+            this->track_reconstructor_.reconstruct(planning_input);
+        result.timings.reconstructed_track_this_frame = true;
+        result.timings.planning_ms = clock.lap_ms();
+    } else {
+        result.timings.reconstructed_track_this_frame = false;
+        result.timings.planning_ms = 0.0;
+        (void)clock.lap_ms();
+    }
+    result.track_reconstruction = this->latest_track_reconstruction_;
+}
+
+void VslamPipeline::step_backend_and_record_latency(
+    utils::FrameIndex frame_index,
+    utils::Duration dt,
+    bool reconstruct_track,
+    utils::StageClock& clock,
+    PipelineStepResult& result
+) {
+    this->step_odometry_and_map(frame_index, dt, clock, result);
+    this->step_optimization(clock, result);
+    this->step_track_planning(reconstruct_track, clock, result);
+
     result.frame_index = result.predicted_odometry.frame_index;
+    result.timings.pipeline_ms = clock.total_ms();
+    result.timings.frame_budget_ms = std::max(0.0, utils::siValue(dt) * 1000.0);
+    this->latency_monitor_.record(result.frame_index, result.timings);
 }
 
 PipelineStepResult VslamPipeline::step(
@@ -143,19 +179,18 @@ PipelineStepResult VslamPipeline::step(
     }
 
     PipelineStepResult result;
-    const auto vision_start = std::chrono::steady_clock::now();
+    utils::StageClock clock;
 
     result.masked_frame = this->roi_mask_.apply(frame_bgr);
     result.detections = this->detector_->detect(result.masked_frame);
     result.local_observations = this->ground_projector_.project(result.detections);
+    result.timings.detection_ms = clock.lap_ms();
+
     result.tracking =
         this->cone_tracker_.update(result.local_observations, frame_index, dt);
+    result.timings.tracking_ms = clock.lap_ms();
 
-    const auto vision_end = std::chrono::steady_clock::now();
-    result.vision_ms =
-        std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
-
-    this->step_slam_and_planning(frame_index, dt, reconstruct_track, result);
+    this->step_backend_and_record_latency(frame_index, dt, reconstruct_track, clock, result);
     return result;
 }
 
@@ -166,17 +201,15 @@ PipelineStepResult VslamPipeline::step_with_observations(
     bool reconstruct_track
 ) {
     PipelineStepResult result;
-    const auto vision_start = std::chrono::steady_clock::now();
-
     result.local_observations = local_observations;
+
+    utils::StageClock clock;
+    result.timings.detection_ms = 0.0;
     result.tracking =
         this->cone_tracker_.update(result.local_observations, frame_index, dt);
+    result.timings.tracking_ms = clock.lap_ms();
 
-    const auto vision_end = std::chrono::steady_clock::now();
-    result.vision_ms =
-        std::chrono::duration<double, std::milli>(vision_end - vision_start).count();
-
-    this->step_slam_and_planning(frame_index, dt, reconstruct_track, result);
+    this->step_backend_and_record_latency(frame_index, dt, reconstruct_track, clock, result);
     return result;
 }
 
