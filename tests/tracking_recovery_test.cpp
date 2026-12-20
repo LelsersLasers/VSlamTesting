@@ -36,7 +36,7 @@ camera::CameraCalibration make_test_calibration() {
     return config::load_camera_calibration(yaml_path);
 }
 
-// Parametric non-periodic curved corridor (distinct corner + unique spacing/width modulation).
+// Parametric non-periodic curved corridor for pre-lap / cold-start tests.
 geometry::Pose2d curved_corridor_pose(double s) noexcept {
     const double y = 0.032 * s * s + 1.1 * std::sin(0.19 * s);
     const double dy_ds = 0.064 * s + 0.209 * std::cos(0.19 * s);
@@ -154,166 +154,48 @@ size_t count_confirmed_landmarks(const std::vector<mapping::GlobalLandmark>& lan
     return n;
 }
 
-// 1. Mid-Lap-1 blackout with corner turn: verifies Lost -> RELOCALIZING -> Tier-1 local recovery
-// against recently mapped cones (< 90 frames old) with smooth SLAM gap bridging and zero fake loop closure.
-void test_mid_lap1_blackout_local_relocalization() {
-    const camera::CameraCalibration cal = make_test_calibration();
-    pipeline::VslamPipelineConfig cfg{};
-    cfg.odometry.max_degraded_frames = 3;
-    auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
+struct CompletedLapState {
+    uint64_t frame{0};
+    double theta{0.0};
+    double dtheta{0.0};
+};
 
-    const std::vector<WorldCone> world_cones = make_curved_corridor_cones(3.0, 38.0);
-    const utils::Duration dt = utils::duration(0.05);
+// Drives the closed oval until Lap 1 completes and ClosedLoopAnchored is active on Lap 2.
+CompletedLapState drive_until_lap_completed(
+    pipeline::VslamPipeline& pipe,
+    const std::vector<WorldCone>& world_cones,
+    utils::Duration dt
+) {
+    constexpr int kLapSteps = 160;
+    const double dtheta = 2.0 * std::numbers::pi / static_cast<double>(kLapSteps);
+    CompletedLapState st{.frame = 0, .theta = 0.0, .dtheta = dtheta};
 
-    uint64_t frame = 0;
-    double s = 0.0;
-    const double ds = 0.35;
-
-    // Drive 26 normal frames (s = 0..9.1 m), establishing confirmed landmarks ahead to ~24 m.
-    for (int i = 0; i < 26; ++i) {
-        ++frame;
-        const geometry::Pose2d gt = curved_corridor_pose(s);
+    bool lap_completed = false;
+    for (int i = 0; i < kLapSteps + 30; ++i) {
+        ++st.frame;
         const auto res = pipe.step_with_observations(
-            project_visible_cones(gt, world_cones, frame),
-            utils::FrameIndex{frame},
+            project_visible_cones(closed_oval_pose(st.theta), world_cones, st.frame),
+            utils::FrameIndex{st.frame},
             dt,
             false
         );
-        if (i >= 2) {
-            VSLAM_EXPECT_TRUE(res.predicted_odometry.estimator_state == odometry::EstimatorState::Tracking);
-        }
-        s += ds;
-    }
-
-    const size_t confirmed_before_loss = count_confirmed_landmarks(pipe.landmarks());
-    VSLAM_EXPECT_TRUE(confirmed_before_loss >= 6);
-
-    // Inject an 8-frame total blackout (3 Degraded + 5 Lost) while car advances ~2.8 m into the curve.
-    bool saw_lost = false;
-    bool saw_relocalizing = false;
-    size_t landmarks_created_while_lost = 0;
-    for (int b = 0; b < 8; ++b) {
-        ++frame;
-        const auto res = pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
-        if (res.predicted_odometry.estimator_state == odometry::EstimatorState::Lost) {
-            saw_lost = true;
-            landmarks_created_while_lost += res.map.diagnostics.new_landmarks_count;
-        }
-        if (res.loop_closure.status == loop_closure::LoopClosureStatus::Relocalizing) {
-            saw_relocalizing = true;
-        }
-        s += ds;
-    }
-    VSLAM_EXPECT_TRUE(saw_lost);
-    VSLAM_EXPECT_TRUE(saw_relocalizing);
-    VSLAM_EXPECT_TRUE(landmarks_created_while_lost == 0);
-
-    // Restore observations and verify clean Tier-1 recovery within 3 frames.
-    bool recovered = false;
-    uint64_t recovery_frames_elapsed = 0;
-    double recovery_trans_err_m = 1e9;
-    double recovery_yaw_err_deg = 1e9;
-    double post_recovery_speed_mps = 0.0;
-
-    const geometry::Pose2d gt_origin = curved_corridor_pose(0.0);
-    for (int r = 0; r < 14; ++r) {
-        ++frame;
-        const geometry::Pose2d gt = curved_corridor_pose(s);
-        const geometry::Pose2d gt_slam = gt_origin.inverse().compose(gt);
-        const auto res = pipe.step_with_observations(
-            project_visible_cones(gt, world_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        if (!recovered && res.loop_closure.relocalized_from_tracking_loss) {
-            recovered = true;
-            recovery_frames_elapsed = static_cast<uint64_t>(r + 1);
-            VSLAM_EXPECT_TRUE(res.loop_closure.status == loop_closure::LoopClosureStatus::Relocalized);
-            VSLAM_EXPECT_TRUE(!res.loop_closure.closure_triggered_this_frame);
-            VSLAM_EXPECT_TRUE(res.predicted_odometry.estimator_state == odometry::EstimatorState::Tracking);
-            VSLAM_EXPECT_TRUE(res.slam.diagnostics.optimized_this_frame);
-            recovery_trans_err_m = utils::siValue(
-                utils::distance(res.slam.current_pose.translation, gt_slam.translation)
-            );
-            recovery_yaw_err_deg = utils::degValue(utils::abs(
-                geometry::wrap_angle(res.slam.current_pose.yaw - gt_slam.yaw)
-            ));
-        } else if (recovered && r >= 4) {
-            VSLAM_EXPECT_TRUE(res.predicted_odometry.estimator_state == odometry::EstimatorState::Tracking);
-            if (res.predicted_odometry.smoothed_speed.has_value()) {
-                post_recovery_speed_mps = utils::siValue(*res.predicted_odometry.smoothed_speed);
+        if (res.loop_closure.diagnostics.lap_completed) {
+            lap_completed = true;
+            if (i >= kLapSteps + 12) {
+                st.theta += dtheta;
+                break;
             }
         }
-        s += ds;
+        st.theta += dtheta;
     }
-
-    VSLAM_EXPECT_TRUE(recovered);
-    VSLAM_EXPECT_TRUE(recovery_frames_elapsed <= 3);
-    VSLAM_EXPECT_TRUE(recovery_trans_err_m < 0.25);
-    VSLAM_EXPECT_TRUE(recovery_yaw_err_deg < 2.5);
-    // True speed is ds / dt = 0.35 / 0.05 = 7.0 m/s; verify no velocity spike from recovery snap.
-    VSLAM_EXPECT_TRUE(post_recovery_speed_mps > 4.5 && post_recovery_speed_mps < 9.5);
+    VSLAM_EXPECT_TRUE(lap_completed);
+    return st;
 }
 
-// 2. Medium blackout (36 frames, between max_tentative_unseen_frames=24 and reobservation_min_frame_gap=90):
-// verifies recovery + re-association grace window prevents duplicate landmarks.
-void test_medium_blackout_reassociation_prevents_duplicates() {
-    const camera::CameraCalibration cal = make_test_calibration();
-    pipeline::VslamPipelineConfig cfg{};
-    cfg.odometry.max_degraded_frames = 3;
-    auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
-
-    const std::vector<WorldCone> world_cones = make_curved_corridor_cones(3.0, 35.0);
-    const utils::Duration dt = utils::duration(0.05);
-
-    uint64_t frame = 0;
-    double s = 0.0;
-    for (int i = 0; i < 24; ++i) {
-        ++frame;
-        (void)pipe.step_with_observations(
-            project_visible_cones(curved_corridor_pose(s), world_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        s += 0.30;
-    }
-
-    const size_t active_before = count_confirmed_landmarks(pipe.landmarks());
-    VSLAM_EXPECT_TRUE(active_before >= 6);
-
-    // 36-frame blackout with slow forward motion (0.10 m/frame = 3.6 m total).
-    for (int b = 0; b < 36; ++b) {
-        ++frame;
-        (void)pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
-        s += 0.10;
-    }
-
-    bool recovered = false;
-    size_t matched_on_recovery = 0;
-    for (int r = 0; r < 10; ++r) {
-        ++frame;
-        const auto res = pipe.step_with_observations(
-            project_visible_cones(curved_corridor_pose(s), world_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        if (!recovered && res.loop_closure.relocalized_from_tracking_loss) {
-            recovered = true;
-            matched_on_recovery = res.map.diagnostics.matched_count;
-        }
-        s += 0.25;
-    }
-
-    VSLAM_EXPECT_TRUE(recovered);
-    VSLAM_EXPECT_TRUE(matched_on_recovery >= 4);
-}
-
-// 3. Long blackout with large displacement/rotation (> 25m / > 90 deg from last known pose):
-// verifies Tier-2 global full-map fallback recovers via multi-frame + travel confirmation.
-void test_long_blackout_global_fallback_relocalization() {
+// 1. Post-lap short blackout on Lap 2: verifies Lost -> RELOCALIZING -> zero duplicate cones ->
+// Verified GlobalRelocalizer recovery with Fisher SE(2) covariance, smooth SLAM bridging, and
+// uncorrupted post-recovery velocity filter.
+void test_post_lap_short_blackout_relocalization() {
     const camera::CameraCalibration cal = make_test_calibration();
     pipeline::VslamPipelineConfig cfg{};
     cfg.odometry.max_degraded_frames = 2;
@@ -321,41 +203,107 @@ void test_long_blackout_global_fallback_relocalization() {
 
     const std::vector<WorldCone> world_cones = make_closed_oval_cones();
     const utils::Duration dt = utils::duration(0.05);
+    CompletedLapState st = drive_until_lap_completed(pipe, world_cones, dt);
+    const size_t confirmed_before = count_confirmed_landmarks(pipe.landmarks());
+    VSLAM_EXPECT_TRUE(confirmed_before >= 40);
 
-    uint64_t frame = 0;
-    // Drive 75% of the oval (~120 frames) to build a distinct full-loop cone map.
-    constexpr int kMapFrames = 110;
-    for (int i = 0; i < kMapFrames; ++i) {
-        ++frame;
-        const double theta = (1.5 * std::numbers::pi) * static_cast<double>(i) /
-                             static_cast<double>(kMapFrames);
-        (void)pipe.step_with_observations(
-            project_visible_cones(closed_oval_pose(theta), world_cones, frame),
-            utils::FrameIndex{frame},
+    // Inject a 10-frame blackout while the vehicle continues advancing along Lap 2.
+    bool saw_lost = false;
+    bool saw_relocalizing = false;
+    size_t landmarks_created_while_lost = 0;
+    for (int b = 0; b < 10; ++b) {
+        ++st.frame;
+        const auto res = pipe.step_with_observations({}, utils::FrameIndex{st.frame}, dt, false);
+        if (res.predicted_odometry.estimator_state == odometry::EstimatorState::Lost) {
+            saw_lost = true;
+            landmarks_created_while_lost += res.map.diagnostics.new_landmarks_count;
+        }
+        if (res.loop_closure.status == loop_closure::LoopClosureStatus::Relocalizing &&
+            res.loop_closure.is_relocalizing) {
+            saw_relocalizing = true;
+        }
+        st.theta += st.dtheta;
+    }
+    VSLAM_EXPECT_TRUE(saw_lost);
+    VSLAM_EXPECT_TRUE(saw_relocalizing);
+    VSLAM_EXPECT_TRUE(landmarks_created_while_lost == 0);
+
+    // Restore observations and verify multi-frame confirmed recovery onto the Lap-1 map.
+    bool recovered = false;
+    double trans_err_m = 1e9;
+    double yaw_err_deg = 1e9;
+    double post_recovery_speed_mps = 0.0;
+    size_t reloc_count = 0;
+    for (int r = 0; r < 24; ++r) {
+        ++st.frame;
+        const geometry::Pose2d gt = closed_oval_pose(st.theta);
+        const auto res = pipe.step_with_observations(
+            project_visible_cones(gt, world_cones, st.frame),
+            utils::FrameIndex{st.frame},
             dt,
             false
         );
+        if (!recovered && res.loop_closure.relocalized_from_tracking_loss) {
+            recovered = true;
+            reloc_count = res.loop_closure.diagnostics.total_relocalizations_verified;
+            VSLAM_EXPECT_TRUE(res.loop_closure.status == loop_closure::LoopClosureStatus::Verified);
+            VSLAM_EXPECT_TRUE(!res.loop_closure.is_relocalizing);
+            VSLAM_EXPECT_TRUE(res.predicted_odometry.estimator_state == odometry::EstimatorState::Tracking);
+            VSLAM_EXPECT_TRUE(res.predicted_odometry.pose_observable);
+            VSLAM_EXPECT_TRUE(res.predicted_odometry.current_pose_covariance.matrix.allFinite());
+            VSLAM_EXPECT_TRUE(res.predicted_odometry.current_pose_covariance.matrix(0, 0) > 0.0);
+            trans_err_m = utils::siValue(
+                utils::distance(res.slam.current_pose.translation, gt.translation)
+            );
+            yaw_err_deg = utils::degValue(utils::abs(
+                geometry::wrap_angle(res.slam.current_pose.yaw - gt.yaw)
+            ));
+        } else if (recovered && res.predicted_odometry.smoothed_speed.has_value()) {
+            post_recovery_speed_mps = utils::siValue(*res.predicted_odometry.smoothed_speed);
+        }
+        st.theta += st.dtheta;
     }
 
-    VSLAM_EXPECT_TRUE(count_confirmed_landmarks(pipe.landmarks()) >= 16);
+    VSLAM_EXPECT_TRUE(recovered);
+    VSLAM_EXPECT_TRUE(reloc_count == 1);
+    VSLAM_EXPECT_TRUE(trans_err_m < 0.25);
+    VSLAM_EXPECT_TRUE(yaw_err_deg < 2.5);
+    // Oval speed at theta ~ 0.5 rad is ~12-14 m/s; verify recovery jump did not corrupt speed.
+    VSLAM_EXPECT_TRUE(post_recovery_speed_mps > 6.0 && post_recovery_speed_mps < 20.0);
+    // Zero duplicate landmarks created during or after recovery.
+    VSLAM_EXPECT_TRUE(count_confirmed_landmarks(pipe.landmarks()) == confirmed_before);
+}
 
-    // 6-frame blackout while teleporting the car back to theta = 0.20 rad (> 25m and > 100 deg away).
+// 2. Post-lap blackout with large displacement/rotation (> 25 m / > 100 deg teleport across map):
+// verifies pose-prior-free GlobalRelocalizer requires multi-frame + travel confirmation (no
+// single-frame snap) and recovers accurately using local VO step deltas.
+void test_post_lap_large_displacement_global_relocalization() {
+    const camera::CameraCalibration cal = make_test_calibration();
+    pipeline::VslamPipelineConfig cfg{};
+    cfg.odometry.max_degraded_frames = 2;
+    auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
+
+    const std::vector<WorldCone> world_cones = make_closed_oval_cones();
+    const utils::Duration dt = utils::duration(0.05);
+    CompletedLapState st = drive_until_lap_completed(pipe, world_cones, dt);
+
+    // 6-frame blackout while teleporting across the oval to the opposite side (theta += pi).
     for (int b = 0; b < 6; ++b) {
-        ++frame;
-        (void)pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
+        ++st.frame;
+        (void)pipe.step_with_observations({}, utils::FrameIndex{st.frame}, dt, false);
     }
 
+    double teleport_theta = st.theta + std::numbers::pi;
     bool snapped_on_first_frame = false;
     bool recovered = false;
     double trans_err_m = 1e9;
     double yaw_err_deg = 1e9;
-    double theta = 0.20;
-    for (int r = 0; r < 18; ++r) {
-        ++frame;
-        const geometry::Pose2d gt = closed_oval_pose(theta);
+    for (int r = 0; r < 24; ++r) {
+        ++st.frame;
+        const geometry::Pose2d gt = closed_oval_pose(teleport_theta);
         const auto res = pipe.step_with_observations(
-            project_visible_cones(gt, world_cones, frame),
-            utils::FrameIndex{frame},
+            project_visible_cones(gt, world_cones, st.frame),
+            utils::FrameIndex{st.frame},
             dt,
             false
         );
@@ -371,7 +319,7 @@ void test_long_blackout_global_fallback_relocalization() {
                 geometry::wrap_angle(res.slam.current_pose.yaw - gt.yaw)
             ));
         }
-        theta += 0.045;
+        teleport_theta += st.dtheta;
     }
 
     VSLAM_EXPECT_TRUE(!snapped_on_first_frame);
@@ -380,55 +328,42 @@ void test_long_blackout_global_fallback_relocalization() {
     VSLAM_EXPECT_TRUE(yaw_err_deg < 3.0);
 }
 
-// 4. Unmapped cones & periodic ambiguous straight after blackout must NOT false-snap or corrupt map.
-void test_unmapped_and_ambiguous_blackout_stays_safely_relocalizing() {
+// 3. Post-lap blackout followed by unmapped / ambiguous periodic cones must stay safely in
+// Lost / RELOCALIZING without false-snapping or corrupting the map with duplicate landmarks.
+void test_post_lap_unmapped_and_ambiguous_stays_safely_relocalizing() {
     const camera::CameraCalibration cal = make_test_calibration();
     pipeline::VslamPipelineConfig cfg{};
     cfg.odometry.max_degraded_frames = 2;
     auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
 
-    // Perfectly periodic straight corridor (every 4.0 m, symmetric width 3.6 m).
+    const std::vector<WorldCone> world_cones = make_closed_oval_cones();
+    const utils::Duration dt = utils::duration(0.05);
+    CompletedLapState st = drive_until_lap_completed(pipe, world_cones, dt);
+    const size_t total_lms_before = pipe.landmarks().size();
+
+    // Blackout 6 frames to enter post-lap RELOCALIZING.
+    for (int b = 0; b < 6; ++b) {
+        ++st.frame;
+        (void)pipe.step_with_observations({}, utils::FrameIndex{st.frame}, dt, false);
+    }
+
+    // Build an unrelated, perfectly periodic straight corridor far from the mapped oval.
     std::vector<WorldCone> periodic_cones;
-    for (int k = 1; k <= 10; ++k) {
-        periodic_cones.push_back(WorldCone{utils::pos2d(4.0 * k,  1.8), utils::ConeColor::Blue});
+    for (int k = 1; k <= 12; ++k) {
+        periodic_cones.push_back(WorldCone{utils::pos2d(4.0 * k, 1.8), utils::ConeColor::Blue});
         periodic_cones.push_back(WorldCone{utils::pos2d(4.0 * k, -1.8), utils::ConeColor::Yellow});
     }
 
-    const utils::Duration dt = utils::duration(0.05);
-    uint64_t frame = 0;
-    double x = 0.0;
-    for (int i = 0; i < 24; ++i) {
-        ++frame;
-        const geometry::Pose2d gt{.translation = utils::pos2d(x, 0.0), .yaw = utils::angle(0.0)};
-        (void)pipe.step_with_observations(
-            project_visible_cones(gt, periodic_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        x += 0.35;
-    }
-
-    const size_t total_lms_before = pipe.landmarks().size();
-    VSLAM_EXPECT_TRUE(count_confirmed_landmarks(pipe.landmarks()) >= 6);
-
-    // Blackout 6 frames.
-    for (int b = 0; b < 6; ++b) {
-        ++frame;
-        (void)pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
-    }
-
-    // Present observations shifted onto an ambiguous periodic section (or brand-new unmapped geometry).
     bool ever_false_snapped = false;
-    for (int r = 0; r < 6; ++r) {
-        ++frame;
-        const geometry::Pose2d shifted_periodic{
-            .translation = utils::pos2d(12.0 + 0.3 * static_cast<double>(r), 0.0),
+    for (int r = 0; r < 10; ++r) {
+        ++st.frame;
+        const geometry::Pose2d shifted_pose{
+            .translation = utils::pos2d(4.0 + 0.35 * static_cast<double>(r), 0.0),
             .yaw = utils::angle(0.0)
         };
         const auto res = pipe.step_with_observations(
-            project_visible_cones(shifted_periodic, periodic_cones, frame),
-            utils::FrameIndex{frame},
+            project_visible_cones(shifted_pose, periodic_cones, st.frame),
+            utils::FrameIndex{st.frame},
             dt,
             false
         );
@@ -437,13 +372,71 @@ void test_unmapped_and_ambiguous_blackout_stays_safely_relocalizing() {
         }
         VSLAM_EXPECT_TRUE(res.predicted_odometry.estimator_state == odometry::EstimatorState::Lost);
         VSLAM_EXPECT_TRUE(res.loop_closure.status == loop_closure::LoopClosureStatus::Relocalizing);
+        VSLAM_EXPECT_TRUE(res.loop_closure.is_relocalizing);
         VSLAM_EXPECT_TRUE(res.map.diagnostics.new_landmarks_count == 0);
     }
     VSLAM_EXPECT_TRUE(!ever_false_snapped);
     VSLAM_EXPECT_TRUE(pipe.landmarks().size() == total_lms_before);
 }
 
-// 5. Cold-start tracking loss before enough Confirmed landmarks exist must recover normally without deadlock.
+// 4. Pre-lap (Lap 1) blackout before a full lap map exists must NOT block in RELOCALIZING
+// and must resume normal open-loop Tracking with finite SLAM state.
+void test_pre_lap_tracking_loss_resumes_cleanly_without_blocking() {
+    const camera::CameraCalibration cal = make_test_calibration();
+    pipeline::VslamPipelineConfig cfg{};
+    cfg.odometry.max_degraded_frames = 2;
+    auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
+
+    const std::vector<WorldCone> world_cones = make_curved_corridor_cones(3.0, 38.0);
+    const utils::Duration dt = utils::duration(0.05);
+
+    uint64_t frame = 0;
+    double s = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        ++frame;
+        (void)pipe.step_with_observations(
+            project_visible_cones(curved_corridor_pose(s), world_cones, frame),
+            utils::FrameIndex{frame},
+            dt,
+            false
+        );
+        s += 0.35;
+    }
+    VSLAM_EXPECT_TRUE(count_confirmed_landmarks(pipe.landmarks()) >= 6);
+
+    bool saw_lost = false;
+    for (int b = 0; b < 6; ++b) {
+        ++frame;
+        const auto res = pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
+        if (res.predicted_odometry.estimator_state == odometry::EstimatorState::Lost) {
+            saw_lost = true;
+        }
+        VSLAM_EXPECT_TRUE(!res.loop_closure.is_relocalizing);
+        s += 0.35;
+    }
+    VSLAM_EXPECT_TRUE(saw_lost);
+
+    bool resumed_tracking = false;
+    for (int r = 0; r < 10; ++r) {
+        ++frame;
+        const auto res = pipe.step_with_observations(
+            project_visible_cones(curved_corridor_pose(s), world_cones, frame),
+            utils::FrameIndex{frame},
+            dt,
+            false
+        );
+        VSLAM_EXPECT_TRUE(!res.loop_closure.is_relocalizing);
+        if (res.predicted_odometry.estimator_state == odometry::EstimatorState::Tracking) {
+            resumed_tracking = true;
+        }
+        VSLAM_EXPECT_TRUE(std::isfinite(utils::siValue(res.slam.current_pose.translation).x()));
+        VSLAM_EXPECT_TRUE(std::isfinite(utils::siValue(res.slam.current_pose.translation).y()));
+        s += 0.35;
+    }
+    VSLAM_EXPECT_TRUE(resumed_tracking);
+}
+
+// 5. Cold-start tracking loss before enough Confirmed landmarks exist must recover without deadlock.
 void test_cold_start_loss_recovers_without_deadlock() {
     const camera::CameraCalibration cal = make_test_calibration();
     pipeline::VslamPipelineConfig cfg{};
@@ -455,7 +448,6 @@ void test_cold_start_loss_recovers_without_deadlock() {
 
     uint64_t frame = 0;
     double s = 0.0;
-    // Only 2 frames -> 0 confirmed landmarks yet (min_observations_to_confirm = 3).
     for (int i = 0; i < 2; ++i) {
         ++frame;
         (void)pipe.step_with_observations(
@@ -468,7 +460,6 @@ void test_cold_start_loss_recovers_without_deadlock() {
     }
     VSLAM_EXPECT_TRUE(count_confirmed_landmarks(pipe.landmarks()) < 4);
 
-    // 5 empty frames -> enters Lost during cold start.
     bool saw_lost = false;
     for (int b = 0; b < 5; ++b) {
         ++frame;
@@ -480,7 +471,6 @@ void test_cold_start_loss_recovers_without_deadlock() {
     }
     VSLAM_EXPECT_TRUE(saw_lost);
 
-    // Restore detections -> resumes normal Tracking without deadlocking in Relocalizing.
     bool resumed_tracking = false;
     for (int r = 0; r < 6; ++r) {
         ++frame;
@@ -498,86 +488,14 @@ void test_cold_start_loss_recovers_without_deadlock() {
     VSLAM_EXPECT_TRUE(resumed_tracking);
 }
 
-// 6. Post-lap (ClosedLoopAnchored) tracking loss on Lap 2: verifies clean recovery onto anchored map.
-void test_post_lap_closed_loop_tracking_loss_recovery() {
-    const camera::CameraCalibration cal = make_test_calibration();
-    pipeline::VslamPipelineConfig cfg{};
-    cfg.odometry.max_degraded_frames = 2;
-    auto pipe = pipeline::VslamPipeline::create_without_detector(cal, perception::RoiConfig{}, cfg);
-
-    const std::vector<WorldCone> world_cones = make_closed_oval_cones();
-    const utils::Duration dt = utils::duration(0.05);
-
-    uint64_t frame = 0;
-    constexpr int kLapSteps = 160;
-    bool lap_completed = false;
-    double theta = 0.0;
-    const double dtheta = 2.0 * std::numbers::pi / static_cast<double>(kLapSteps);
-
-    // Complete Lap 1 plus a short section of Lap 2 until ClosedLoopAnchored is active.
-    for (int i = 0; i < kLapSteps + 25; ++i) {
-        ++frame;
-        const auto res = pipe.step_with_observations(
-            project_visible_cones(closed_oval_pose(theta), world_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        if (res.loop_closure.diagnostics.lap_completed) {
-            lap_completed = true;
-            if (i >= kLapSteps + 10) {
-                break;
-            }
-        }
-        theta += dtheta;
-    }
-    VSLAM_EXPECT_TRUE(lap_completed);
-
-    // Inject a 10-frame blackout on Lap 2 while advancing along the oval.
-    for (int b = 0; b < 10; ++b) {
-        ++frame;
-        (void)pipe.step_with_observations({}, utils::FrameIndex{frame}, dt, false);
-        theta += dtheta;
-    }
-
-    bool recovered = false;
-    double trans_err_m = 1e9;
-    double yaw_err_deg = 1e9;
-    for (int r = 0; r < 15; ++r) {
-        ++frame;
-        const geometry::Pose2d gt = closed_oval_pose(theta);
-        const auto res = pipe.step_with_observations(
-            project_visible_cones(gt, world_cones, frame),
-            utils::FrameIndex{frame},
-            dt,
-            false
-        );
-        if (!recovered && res.loop_closure.relocalized_from_tracking_loss) {
-            recovered = true;
-            trans_err_m = utils::siValue(
-                utils::distance(res.slam.current_pose.translation, gt.translation)
-            );
-            yaw_err_deg = utils::degValue(utils::abs(
-                geometry::wrap_angle(res.slam.current_pose.yaw - gt.yaw)
-            ));
-        }
-        theta += dtheta;
-    }
-
-    VSLAM_EXPECT_TRUE(recovered);
-    VSLAM_EXPECT_TRUE(trans_err_m < 0.30);
-    VSLAM_EXPECT_TRUE(yaw_err_deg < 3.0);
-}
-
 } // namespace
 
 int main() {
-    test_mid_lap1_blackout_local_relocalization();
-    test_medium_blackout_reassociation_prevents_duplicates();
-    test_long_blackout_global_fallback_relocalization();
-    test_unmapped_and_ambiguous_blackout_stays_safely_relocalizing();
+    test_post_lap_short_blackout_relocalization();
+    test_post_lap_large_displacement_global_relocalization();
+    test_post_lap_unmapped_and_ambiguous_stays_safely_relocalizing();
+    test_pre_lap_tracking_loss_resumes_cleanly_without_blocking();
     test_cold_start_loss_recovers_without_deadlock();
-    test_post_lap_closed_loop_tracking_loss_recovery();
 
     if (test_harness::failure_count() > 0) {
         std::println(stderr, "{} tracking recovery test check(s) failed.", test_harness::failure_count());
