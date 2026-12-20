@@ -347,6 +347,9 @@ vslam_add_test(landmark_existence_test unit tests/landmark_existence_test.cpp
 vslam_add_test(system_config_test unit tests/system_config_test.cpp
     vslam_config
 )
+vslam_add_test(latency_monitor_test unit tests/latency_monitor_test.cpp
+    vslam_pipeline
+)
 
 # Full video E2E and subsystem integration tests (`ctest -L video_e2e`).
 vslam_add_test(cone_tracker_test video_e2e tests/cone_tracker_test.cpp
