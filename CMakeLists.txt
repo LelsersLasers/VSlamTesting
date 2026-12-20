@@ -29,6 +29,7 @@ set(VSLAM_WARN_FLAGS -Wall -Wextra -Wpedantic -Wconversion)
 # 0. Pure domain utilities, strong IDs, SI quantities, and OpenCV-free cone types.
 add_library(vslam_utils STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/cone_types.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/latency_stats.cpp"
 )
 target_include_directories(vslam_utils PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_utils PRIVATE ${VSLAM_WARN_FLAGS})
