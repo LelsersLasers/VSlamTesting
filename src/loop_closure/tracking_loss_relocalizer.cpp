@@ -238,8 +238,8 @@ void TrackingLossRelocalizer::evaluate(
                 ? ConstellationSearchPolicy::tracking_recovery_local(config)
                 : ConstellationSearchPolicy::tracking_recovery_global(config);
             const double tol_scale = local_step_delta.has_value() ? 1.0 : 1.5;
-            const utils::Length trans_tol = tol_scale * config.global_reloc_temporal_trans_tol;
-            const utils::Angle yaw_tol = tol_scale * config.global_reloc_temporal_yaw_tol;
+            const utils::Length trans_tol = tol_scale * config.recovery_temporal_trans_tol;
+            const utils::Angle yaw_tol = tol_scale * config.recovery_temporal_yaw_tol;
 
             if (std::optional<LoopClosureCandidate> verified = verify_propagated_pose_candidate(
                     expected_pose,
@@ -315,7 +315,36 @@ void TrackingLossRelocalizer::evaluate(
         }
     }
 
-    // Step 2 (Tier 1): Time-bounded local constellation search around the last known pre-loss pose.
+    // Step 2: Gather both local-envelope and full-map constellation candidates and classify them
+    // jointly so a distant higher-inlier match or periodic alias anywhere in the map can never be
+    // hidden from ambiguity rejection.
+    std::vector<LoopClosureCandidate> merged_candidates;
+    std::optional<PoseCorrectionBounds> local_bounds_opt{};
+
+    auto merge_candidate = [&](LoopClosureCandidate&& cand) {
+        const double dup_rad_m = utils::siValue(config.hypothesis_cluster_radius);
+        const double dup_yaw_rad = utils::siValue(config.hypothesis_cluster_yaw);
+        for (LoopClosureCandidate& existing : merged_candidates) {
+            const double dt_m = utils::siValue(
+                utils::distance(existing.candidate_pose.translation, cand.candidate_pose.translation)
+            );
+            const double dyaw_rad = std::abs(wrap_angle_rad(
+                utils::siValue(existing.candidate_pose.yaw) - utils::siValue(cand.candidate_pose.yaw)
+            ));
+            if (dt_m <= dup_rad_m && dyaw_rad <= dup_yaw_rad) {
+                if (cand.inlier_count > existing.inlier_count ||
+                    (cand.inlier_count == existing.inlier_count &&
+                     cand.total_cost < existing.total_cost)) {
+                    existing = std::move(cand);
+                }
+                return;
+            }
+        }
+        merged_candidates.push_back(std::move(cand));
+    };
+
+    const ConstellationSearchPolicy local_policy =
+        ConstellationSearchPolicy::tracking_recovery_local(config);
     if (this->has_last_known_pose_) {
         const double dt_lost_s = std::max(
             0.0,
@@ -333,14 +362,12 @@ void TrackingLossRelocalizer::evaluate(
             utils::siValue(config.recovery_local_base_yaw_tolerance),
             utils::siValue(config.recovery_max_local_yaw_tolerance)
         );
-        const PoseCorrectionBounds local_bounds{
+        local_bounds_opt = PoseCorrectionBounds{
             .max_translation = utils::length(local_trans_m),
             .max_yaw = utils::angle(local_yaw_rad)
         };
-        const ConstellationSearchPolicy local_policy =
-            ConstellationSearchPolicy::tracking_recovery_local(config);
         const utils::Length landmark_radius =
-            local_bounds.max_translation + config.max_query_cone_range;
+            local_bounds_opt->max_translation + config.max_query_cone_range;
 
         const std::vector<HistoricalLandmark> local_landmarks = collect_candidate_landmarks(
             landmarks,
@@ -355,7 +382,7 @@ void TrackingLossRelocalizer::evaluate(
             query_cones,
             local_landmarks,
             this->last_known_pose_,
-            local_bounds,
+            *local_bounds_opt,
             local_policy,
             config
         );
@@ -365,86 +392,98 @@ void TrackingLossRelocalizer::evaluate(
         result.diagnostics.raw_pair_hypotheses_count += local_attempt.raw_hypotheses_count;
         result.diagnostics.distinct_candidates_count += local_attempt.clusters_count;
         total_candidates_evaluated += local_attempt.clusters_count;
-        if (local_attempt.status == LoopClosureStatus::RejectedAmbiguousPattern) {
-            ++total_ambiguous_rejected;
+        for (LoopClosureCandidate& cand : local_attempt.candidates) {
+            merge_candidate(std::move(cand));
         }
-
-        if (local_attempt.status == LoopClosureStatus::Verified &&
-            !local_attempt.candidates.empty()) {
-            const LoopClosureCandidate& cand = local_attempt.candidates.front();
-            if (config.recovery_local_min_consistent_frames <= 1) {
-                this->finalize_confirmed_recovery(
-                    cand,
-                    query_cones,
-                    landmarks,
-                    predicted_odometry,
-                    config,
-                    result,
-                    total_closures_verified
-                );
-                return;
-            }
-            PendingRecoveryHypothesis seed{
-                .last_verified_frame = current_frame,
-                .last_candidate_pose = cand.candidate_pose,
-                .accumulated_travel_m = 0.0,
-                .consistent_frames = 1,
-                .consecutive_misses = 0,
-                .is_local_seed = true
-            };
-            record_unique_landmark_ids(seed.confirmed_landmark_ids, cand.correspondences);
-            this->pending_ = std::move(seed);
-            result.candidates = std::move(local_attempt.candidates);
-            return;
-        }
-
-        if (!local_attempt.candidates.empty()) {
-            result.candidates = std::move(local_attempt.candidates);
-        }
-    }
-
-    // Step 3 (Tier 2): Full-map pose-prior-free global constellation search fallback.
-    if (query_cones.size() < min_global_inliers) {
-        return;
     }
 
     const ConstellationSearchPolicy global_policy =
         ConstellationSearchPolicy::tracking_recovery_global(config);
-    ConstellationSearchOutcome global_attempt = run_global_constellation_search(
-        query_cones,
-        landmarks,
-        current_frame,
-        predicted_odometry.current_pose,
-        global_policy,
+    if (query_cones.size() >= min_global_inliers) {
+        ConstellationSearchOutcome global_attempt = run_global_constellation_search(
+            query_cones,
+            landmarks,
+            current_frame,
+            predicted_odometry.current_pose,
+            global_policy,
+            config
+        );
+        result.diagnostics.candidate_landmarks_count =
+            std::max(result.diagnostics.candidate_landmarks_count, global_attempt.map_landmarks_count);
+        result.diagnostics.raw_pair_hypotheses_count += global_attempt.raw_hypotheses_count;
+        result.diagnostics.distinct_candidates_count += global_attempt.clusters_count;
+        total_candidates_evaluated += global_attempt.clusters_count;
+        for (LoopClosureCandidate& cand : global_attempt.candidates) {
+            merge_candidate(std::move(cand));
+        }
+    }
+
+    if (merged_candidates.empty()) {
+        return;
+    }
+
+    sort_refined_candidates(merged_candidates);
+
+    const bool top_within_local_envelope =
+        this->has_last_known_pose_ &&
+        local_bounds_opt.has_value() &&
+        utils::distance(
+            merged_candidates.front().candidate_pose.translation,
+            this->last_known_pose_.translation
+        ) <= local_bounds_opt->max_translation &&
+        utils::abs(geometry::wrap_angle(
+            merged_candidates.front().candidate_pose.yaw - this->last_known_pose_.yaw
+        )) <= local_bounds_opt->max_yaw;
+
+    const VerificationThresholds& seed_thresholds = top_within_local_envelope
+        ? local_policy.thresholds
+        : global_policy.thresholds;
+    const LoopClosureStatus joint_status = classify_candidates_and_reject_ambiguity(
+        merged_candidates,
+        query_cones.size(),
+        seed_thresholds,
         config
     );
-
-    result.diagnostics.candidate_landmarks_count =
-        std::max(result.diagnostics.candidate_landmarks_count, global_attempt.map_landmarks_count);
-    result.diagnostics.raw_pair_hypotheses_count += global_attempt.raw_hypotheses_count;
-    result.diagnostics.distinct_candidates_count += global_attempt.clusters_count;
-    total_candidates_evaluated += global_attempt.clusters_count;
-    if (global_attempt.status == LoopClosureStatus::RejectedAmbiguousPattern) {
+    if (joint_status == LoopClosureStatus::RejectedAmbiguousPattern) {
         ++total_ambiguous_rejected;
     }
 
-    if (global_attempt.status == LoopClosureStatus::Verified &&
-        !global_attempt.candidates.empty()) {
-        const LoopClosureCandidate& cand = global_attempt.candidates.front();
+    if (joint_status == LoopClosureStatus::Verified && !merged_candidates.empty()) {
+        const LoopClosureCandidate& cand = merged_candidates.front();
+        const bool is_local_seed =
+            this->has_last_known_pose_ &&
+            local_bounds_opt.has_value() &&
+            utils::distance(cand.candidate_pose.translation, this->last_known_pose_.translation) <=
+                local_bounds_opt->max_translation &&
+            utils::abs(geometry::wrap_angle(cand.candidate_pose.yaw - this->last_known_pose_.yaw)) <=
+                local_bounds_opt->max_yaw;
+
+        if (is_local_seed && config.recovery_local_min_consistent_frames <= 1) {
+            this->finalize_confirmed_recovery(
+                cand,
+                query_cones,
+                landmarks,
+                predicted_odometry,
+                config,
+                result,
+                total_closures_verified
+            );
+            return;
+        }
+
         PendingRecoveryHypothesis seed{
             .last_verified_frame = current_frame,
             .last_candidate_pose = cand.candidate_pose,
             .accumulated_travel_m = 0.0,
             .consistent_frames = 1,
             .consecutive_misses = 0,
-            .is_local_seed = false
+            .is_local_seed = is_local_seed
         };
         record_unique_landmark_ids(seed.confirmed_landmark_ids, cand.correspondences);
         this->pending_ = std::move(seed);
-        result.candidates = std::move(global_attempt.candidates);
-    } else if (result.candidates.empty()) {
-        result.candidates = std::move(global_attempt.candidates);
     }
+
+    result.candidates = std::move(merged_candidates);
 }
 
 } // namespace loop_closure

@@ -406,6 +406,10 @@ void load_loop_closure_config(MapReader& top, SystemConfig& cfg) {
                 uint32_t{0}
             );
             in.read_length_gt_m(
+                "recovery_max_rms_residual_m",
+                lc.recovery_max_rms_residual
+            );
+            in.read_length_gt_m(
                 "recovery_local_base_search_radius_m",
                 lc.recovery_local_base_search_radius
             );
@@ -442,6 +446,14 @@ void load_loop_closure_config(MapReader& top, SystemConfig& cfg) {
             in.read_deg_angle_gt(
                 "recovery_max_heading_diff_deg",
                 lc.recovery_max_heading_diff
+            );
+            in.read_length_gt_m(
+                "recovery_temporal_trans_tol_m",
+                lc.recovery_temporal_trans_tol
+            );
+            in.read_deg_angle_gt(
+                "recovery_temporal_yaw_tol_deg",
+                lc.recovery_temporal_yaw_tol
             );
             in.read_scalar_ge(
                 "recovery_reassociation_grace_frames",

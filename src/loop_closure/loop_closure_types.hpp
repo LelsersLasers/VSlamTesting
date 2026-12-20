@@ -130,6 +130,7 @@ struct LoopClosureConfig {
     // once the map contains at least min_constellation_landmarks Confirmed landmarks).
     uint32_t recovery_min_query_track_hits{1};
     uint32_t recovery_local_min_consistent_frames{2};
+    utils::Length recovery_max_rms_residual{utils::length(0.28)};
     utils::Length recovery_local_base_search_radius{utils::length(6.0)};
     utils::Speed recovery_max_assumed_speed{utils::speed(12.0)};
     utils::Length recovery_max_local_search_radius{utils::length(25.0)};
@@ -137,6 +138,8 @@ struct LoopClosureConfig {
     utils::AngularSpeed recovery_max_assumed_yaw_rate{utils::angularSpeed(1.05)};
     utils::Angle recovery_max_local_yaw_tolerance{utils::degAngle(90.0)};
     utils::Angle recovery_max_heading_diff{utils::degAngle(65.0)};
+    utils::Length recovery_temporal_trans_tol{utils::length(0.50)};
+    utils::Angle recovery_temporal_yaw_tol{utils::degAngle(6.0)};
     uint64_t recovery_reassociation_grace_frames{15};
 };
 

@@ -1155,9 +1155,31 @@ std::optional<LoopClosureCandidate> verify_propagated_pose_candidate(
     );
 
     const size_t den = std::max<size_t>(1, config.min_inlier_denominator);
+    size_t effective_query_count = query_cones.size();
+    if (policy.allow_open_frontier) {
+        // On an open Lap-1 map frontier, only require the inlier ratio over query cones that
+        // project near existing Confirmed landmarks so brand-new cones ahead of the map cannot
+        // reject a tightly aligned VO-propagated match.
+        const double frontier_radius_m =
+            utils::siValue(config.verification_inlier_radius) + 2.5;
+        const double frontier_radius_sq = frontier_radius_m * frontier_radius_m;
+        const Eigen::Matrix2d rot = cand.candidate_pose.rotation_matrix();
+        const Eigen::Vector2d trans_m = utils::siValue(cand.candidate_pose.translation);
+        size_t mapped_query_count = 0;
+        for (const QueryCone& qc : query_cones) {
+            const Eigen::Vector2d pw = trans_m + rot * qc.local_pos_m;
+            for (const HistoricalLandmark& hlm : nearby) {
+                if ((pw - hlm.world_pos_m).squaredNorm() <= frontier_radius_sq) {
+                    ++mapped_query_count;
+                    break;
+                }
+            }
+        }
+        effective_query_count = std::max(cand.inlier_count, mapped_query_count);
+    }
     const size_t min_req_inliers = std::max(
         policy.thresholds.min_verified_inliers,
-        (query_cones.size() * config.min_inlier_numerator + den - 1) / den
+        (effective_query_count * config.min_inlier_numerator + den - 1) / den
     );
     if (cand.inlier_count < min_req_inliers ||
         !cand.has_cross_track_diversity ||

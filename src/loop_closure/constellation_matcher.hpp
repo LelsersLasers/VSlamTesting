@@ -112,6 +112,7 @@ struct ConstellationSearchPolicy {
     uint32_t min_query_track_hits{2};
     utils::Angle max_candidate_heading_diff{utils::degAngle(35.0)};
     utils::Angle max_verification_heading_diff{utils::degAngle(20.0)};
+    bool allow_open_frontier{false};
     VerificationThresholds thresholds{};
 
     [[nodiscard]] static ConstellationSearchPolicy loop_closure_local(
@@ -146,7 +147,16 @@ struct ConstellationSearchPolicy {
             .min_query_track_hits = config.recovery_min_query_track_hits,
             .max_candidate_heading_diff = config.recovery_max_heading_diff,
             .max_verification_heading_diff = config.recovery_max_heading_diff,
-            .thresholds = VerificationThresholds::local_from(config)
+            .allow_open_frontier = true,
+            .thresholds = VerificationThresholds{
+                .min_verified_inliers = config.min_verified_inliers,
+                .max_verified_rms_residual =
+                    std::min(config.max_verified_rms_residual, config.recovery_max_rms_residual),
+                .ambiguous_cost_ratio_margin = std::max(
+                    config.ambiguous_cost_ratio_margin,
+                    config.global_reloc_ambiguous_cost_ratio_margin
+                )
+            }
         };
     }
 
@@ -158,7 +168,18 @@ struct ConstellationSearchPolicy {
             .min_query_track_hits = config.recovery_min_query_track_hits,
             .max_candidate_heading_diff = config.recovery_max_heading_diff,
             .max_verification_heading_diff = config.recovery_max_heading_diff,
-            .thresholds = VerificationThresholds::global_from(config)
+            .thresholds = VerificationThresholds{
+                .min_verified_inliers =
+                    std::max(config.min_verified_inliers, config.global_reloc_min_inliers),
+                .max_verified_rms_residual = std::min(
+                    std::min(config.max_verified_rms_residual, config.global_reloc_max_rms_residual),
+                    config.recovery_max_rms_residual
+                ),
+                .ambiguous_cost_ratio_margin = std::max(
+                    config.ambiguous_cost_ratio_margin,
+                    config.global_reloc_ambiguous_cost_ratio_margin
+                )
+            }
         };
     }
 };
