@@ -8,9 +8,8 @@
 - [x] ROI masking and masked-frame display
 - [x] Cone detection and detection overlay
 - [x] Local-frame cone estimates, uncertainty, and top-down visualization
-- [ ] Deliver **monocular, vision-only cone SLAM** from prerecorded driving video, with no IMU, GNSS, wheel odometry, LiDAR, or vehicle-dynamics model
-- [ ] Process video at its intended playback rate, keeping UI responsive while SLAM runs independently
-- [ ] Maintain explicit uncertainty and observability policies throughout the pipeline
+- [x] Deliver **monocular, vision-only cone SLAM** from prerecorded driving video, with no IMU, GNSS, wheel odometry, LiDAR, or vehicle-dynamics model
+- [x] Maintain explicit uncertainty and observability policies throughout the pipeline
 
 ## 1. Temporal cone tracking and data association
 
@@ -100,15 +99,13 @@
 
 ## 7. Online processing and real-time integration
 
-- [ ] Introduce keyframe selection instead of necessarily adding a graph pose for every video frame
-- [ ] Insert new factors and variables as observations arrive
-- [ ] Warm-start optimization from the previous solution
-- [ ] Timestamp/frame-ID every result and expose the latest processed frame per stage
-- [ ] Keep a deterministic synchronous single-threaded pipeline for predictable execution and debugging
-- [ ] Monitor detection, association, optimization, and end-to-end latency
+- [x] Introduce keyframe selection instead of necessarily adding a graph pose for every video frame
+- [x] Warm-start optimization from the previous solution
+- [x] Timestamp/frame-ID every result and expose the latest processed frame per stage
+- [x] Monitor detection, association, optimization, and end-to-end latency
 - [ ] Handle temporary tracking loss and attempt relocalization using mapped cones
 
-**Done when:** the synchronous pipeline processes frames cleanly and the estimator continuously updates a consistent map.
+**Done when:** the pipeline processes frames cleanly and the estimator continuously updates a consistent map.
 
 ## Architectural recommendation
 
@@ -153,10 +150,9 @@ public:
 
 ## Definition of final success
 
-- [ ] From a prerecorded monocular video, detect and track cones without other sensor input
-- [ ] Estimate the camera/vehicle trajectory and persistent cone map online
-- [ ] Show original, ROI-masked, and annotated frames plus local/global cone maps
-- [ ] Show uncertainty, speed-colored trajectory, and estimated yaw rate
+- [x] From a prerecorded monocular video, detect and track cones without other sensor input
+- [x] Estimate the camera/vehicle trajectory and persistent cone map online
+- [x] Show original, ROI-masked, and annotated frames plus local/global cone maps
+- [x] Show uncertainty, speed-colored trajectory, and estimated yaw rate
 - [x] Correct drift through verified loop closure
 - [x] Reconstruct the track and fit a closed periodic centerline spline
-- [ ] Sustain real-time playback on the target development machine, with measurable latency and explicit degraded behavior
