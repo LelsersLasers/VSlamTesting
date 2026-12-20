@@ -21,6 +21,57 @@ namespace estimator {
 
 namespace {
 
+// Returns true when any trajectory step in `(k_prev, k_curr]` crossed a tracking loss or
+// relocalization discontinuity so raw odometry/kinematic factors must not bridge the span.
+[[nodiscard]] bool has_odometry_chain_break(
+    const std::vector<odometry::TrajectoryNode>& trajectory,
+    size_t k_prev,
+    size_t k_curr
+) noexcept {
+    for (size_t j = k_prev + 1; j <= k_curr; ++j) {
+        if (trajectory[j].odometry_chain_broken ||
+            trajectory[j].estimator_state == odometry::EstimatorState::Lost) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Counts active landmarks in the factor graph observed both before and at/after `split_pose_idx`.
+[[nodiscard]] size_t count_landmarks_bridging_pose_split(
+    const std::vector<mapping::GlobalLandmark>& landmarks,
+    const PoseIndexLookup& pose_lookup,
+    const std::vector<uint8_t>& active_pose_mask,
+    const slam::State& initial_state,
+    size_t split_pose_idx
+) noexcept {
+    size_t bridging = 0;
+    for (const mapping::GlobalLandmark& lm : landmarks) {
+        const utils::VariableId lm_var = slam::landmark_variable_id(lm.id);
+        if (!lm.is_active() || !lm_var.is_valid() || !initial_state.contains(lm_var)) {
+            continue;
+        }
+        bool seen_before = false;
+        bool seen_after = false;
+        for (const mapping::LandmarkObservationRecord& rec : lm.observation_history) {
+            const std::optional<size_t> k_opt = pose_lookup.find(rec.pose_id);
+            if (!k_opt.has_value() || active_pose_mask[*k_opt] == 0) {
+                continue;
+            }
+            if (*k_opt < split_pose_idx) {
+                seen_before = true;
+            } else {
+                seen_after = true;
+            }
+            if (seen_before && seen_after) {
+                ++bridging;
+                break;
+            }
+        }
+    }
+    return bridging;
+}
+
 // Builds a diagonal $3 \times 3$ fallback relative-pose covariance matrix.
 [[nodiscard]] Eigen::Matrix3d build_fallback_relative_covariance(
     const BackbonePolicyConfig& backbone
@@ -102,6 +153,9 @@ void add_trajectory_motion_factors(
         for (size_t m = 1; m < active_pose_indices.size(); ++m) {
             const size_t k_prev = active_pose_indices[m - 1];
             const size_t k_curr = active_pose_indices[m];
+            if (has_odometry_chain_break(trajectory, k_prev, k_curr)) {
+                continue;
+            }
             const utils::VariableId prev_var =
                 slam::pose_variable_id(trajectory[k_prev].pose_id);
             const utils::VariableId curr_var =
@@ -123,6 +177,9 @@ void add_trajectory_motion_factors(
             const size_t k_i = active_pose_indices[m - 2];
             const size_t k_j = active_pose_indices[m - 1];
             const size_t k_k = active_pose_indices[m];
+            if (has_odometry_chain_break(trajectory, k_i, k_k)) {
+                continue;
+            }
             const utils::VariableId p_i = slam::pose_variable_id(trajectory[k_i].pose_id);
             const utils::VariableId p_j = slam::pose_variable_id(trajectory[k_j].pose_id);
             const utils::VariableId p_k = slam::pose_variable_id(trajectory[k_k].pose_id);
@@ -227,6 +284,9 @@ void add_relative_pose_factors(
     for (size_t m = 1; m < active_pose_indices.size(); ++m) {
         const size_t k_prev = active_pose_indices[m - 1];
         const size_t k_curr = active_pose_indices[m];
+        if (has_odometry_chain_break(trajectory, k_prev, k_curr)) {
+            continue;
+        }
         const odometry::TrajectoryNode& prev_node = trajectory[k_prev];
         const odometry::TrajectoryNode& curr_node = trajectory[k_curr];
         const utils::VariableId prev_var = slam::pose_variable_id(prev_node.pose_id);
@@ -378,6 +438,8 @@ BuiltSlamProblem build_slam_problem(
         } else if (context.warm_start_state != nullptr && pose_var.is_valid() &&
                    context.warm_start_state->contains(pose_var)) {
             rolling_pose = context.warm_start_state->pose(pose_var);
+        } else if (node.odometry_chain_broken) {
+            rolling_pose = node.world_from_vehicle;
         } else {
             rolling_pose = rolling_pose.compose(node.relative_motion);
         }
@@ -475,6 +537,45 @@ BuiltSlamProblem build_slam_problem(
         closed_loop_anchored,
         problem
     );
+
+    // 6. Defensive gauge guard across odometry-chain breaks: if a post-break segment shares
+    // fewer than 2 active landmarks with earlier poses (e.g., bridging landmarks were later pruned),
+    // attach a soft PosePriorFactor so the linear system stays strictly positive-definite.
+    const double soft_xy_m =
+        std::max(1.0e-3, utils::siValue(config.windowing.closed_loop_window_prior_trans_sigma));
+    const double soft_yaw_rad =
+        std::max(1.0e-3, utils::siValue(config.windowing.closed_loop_window_prior_yaw_sigma));
+    Eigen::Matrix3d soft_prior_cov = Eigen::Matrix3d::Zero();
+    soft_prior_cov(0, 0) = soft_xy_m * soft_xy_m;
+    soft_prior_cov(1, 1) = soft_xy_m * soft_xy_m;
+    soft_prior_cov(2, 2) = soft_yaw_rad * soft_yaw_rad;
+
+    for (size_t m = 1; m < active_pose_indices.size(); ++m) {
+        const size_t k_prev = active_pose_indices[m - 1];
+        const size_t k_curr = active_pose_indices[m];
+        if (!has_odometry_chain_break(trajectory, k_prev, k_curr)) {
+            continue;
+        }
+        const size_t bridging_lms = count_landmarks_bridging_pose_split(
+            landmarks,
+            pose_lookup,
+            active_pose_mask,
+            problem.initial_state,
+            k_curr
+        );
+        if (bridging_lms < config.windowing.anchored_gauge_min_landmarks) {
+            const utils::VariableId break_var =
+                slam::pose_variable_id(trajectory[k_curr].pose_id);
+            if (break_var.is_valid() && problem.initial_state.contains(break_var)) {
+                problem.graph.emplace_factor<slam::PosePriorFactor>(
+                    break_var,
+                    problem.initial_state.pose(break_var),
+                    soft_prior_cov
+                );
+                ++problem.prior_factor_count;
+            }
+        }
+    }
 
     return problem;
 }

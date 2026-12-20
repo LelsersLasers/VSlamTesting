@@ -7,6 +7,18 @@
 
 namespace estimator {
 
+namespace {
+
+[[nodiscard]] bool is_selectable_pose(
+    const odometry::TrajectoryNode& node,
+    size_t pose_index
+) noexcept {
+    return slam::pose_variable_id(node.pose_id).is_valid() &&
+           (pose_index == 0 || node.estimator_state != odometry::EstimatorState::Lost);
+}
+
+} // namespace
+
 PoseIndexLookup::PoseIndexLookup(const std::vector<odometry::TrajectoryNode>& trajectory) {
     uint64_t max_id = 0;
     for (const odometry::TrajectoryNode& node : trajectory) {
@@ -78,7 +90,7 @@ std::vector<uint8_t> select_active_pose_mask(
             recent_start = std::min(context.min_active_pose_index, n - 1);
         }
         for (size_t k = recent_start; k < n; ++k) {
-            if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            if (is_selectable_pose(trajectory[k], k)) {
                 mask[k] = 1;
             }
         }
@@ -89,7 +101,7 @@ std::vector<uint8_t> select_active_pose_mask(
         windowing.historical_keyframe_stride <= 1 ||
         n <= windowing.max_full_rate_pose_window) {
         for (size_t k = 0; k < n; ++k) {
-            if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+            if (is_selectable_pose(trajectory[k], k)) {
                 mask[k] = 1;
             }
         }
@@ -107,17 +119,32 @@ std::vector<uint8_t> select_active_pose_mask(
         recent_start / max_hist_kf
     );
 
-    if (slam::pose_variable_id(trajectory[0].pose_id).is_valid()) {
+    if (is_selectable_pose(trajectory[0], 0)) {
         mask[0] = 1;
     }
     for (size_t k = 0; k < recent_start; k += stride) {
-        if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+        if (is_selectable_pose(trajectory[k], k)) {
             mask[k] = 1;
         }
     }
     for (size_t k = recent_start; k < n; ++k) {
-        if (slam::pose_variable_id(trajectory[k].pose_id).is_valid()) {
+        if (is_selectable_pose(trajectory[k], k)) {
             mask[k] = 1;
+        }
+    }
+
+    // Preserve historical relocalization recovery poses and their immediately preceding valid pose
+    // so cross-gap landmark bridges are never strided out of the active graph.
+    for (size_t k = 1; k < n; ++k) {
+        if (!trajectory[k].odometry_chain_broken || !is_selectable_pose(trajectory[k], k)) {
+            continue;
+        }
+        mask[k] = 1;
+        for (size_t prev = k; prev-- > 0;) {
+            if (is_selectable_pose(trajectory[prev], prev)) {
+                mask[prev] = 1;
+                break;
+            }
         }
     }
 
@@ -168,13 +195,13 @@ std::vector<uint8_t> select_active_pose_mask(
         }
 
         if (active_pass1_count < windowing.min_active_pass1_obs_per_landmark) {
-            if (first_idx < n && slam::pose_variable_id(trajectory[first_idx].pose_id).is_valid()) {
+            if (first_idx < n && is_selectable_pose(trajectory[first_idx], first_idx)) {
                 mask[first_idx] = 1;
             }
-            if (min_range_idx < n && slam::pose_variable_id(trajectory[min_range_idx].pose_id).is_valid()) {
+            if (min_range_idx < n && is_selectable_pose(trajectory[min_range_idx], min_range_idx)) {
                 mask[min_range_idx] = 1;
             }
-            if (last_pass1_idx < n && slam::pose_variable_id(trajectory[last_pass1_idx].pose_id).is_valid()) {
+            if (last_pass1_idx < n && is_selectable_pose(trajectory[last_pass1_idx], last_pass1_idx)) {
                 mask[last_pass1_idx] = 1;
             }
         }

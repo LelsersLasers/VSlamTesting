@@ -83,6 +83,7 @@ std::optional<size_t> RelocalizationBridge::apply_aligned_pose_and_detect_gap(
     const uint64_t latest_frame = trajectory.back().frame_index.value;
     const bool should_seed_tail =
         (is_post_lap_relocalization ||
+         loop_closure.relocalized_from_tracking_loss ||
          loop_closure.closure_triggered_this_frame ||
          (loop_closure.is_verified() && !this->full_lap_closure_optimized_)) &&
         (loop_closure.aligned_odometry.frame_index.value == latest_frame);
@@ -91,21 +92,32 @@ std::optional<size_t> RelocalizationBridge::apply_aligned_pose_and_detect_gap(
     }
 
     const geometry::Pose2d& aligned_pose = loop_closure.aligned_odometry.current_pose;
-    if (is_post_lap_relocalization && has_latest_trajectory) {
+    const bool post_lap_tracking_recovery =
+        this->full_lap_closure_optimized_ && loop_closure.relocalized_from_tracking_loss;
+    if ((is_post_lap_relocalization || post_lap_tracking_recovery) && has_latest_trajectory) {
         const geometry::Pose2d predicted_pose =
             latest_optimized_pose.compose(trajectory.back().relative_motion);
         const utils::Length shift_trans =
             utils::distance(aligned_pose.translation, predicted_pose.translation);
         const utils::Angle shift_yaw =
             utils::abs(geometry::wrap_angle(aligned_pose.yaw - predicted_pose.yaw));
-        if (shift_trans >= config.reset_trans_threshold ||
+        if (post_lap_tracking_recovery ||
+            shift_trans >= config.reset_trans_threshold ||
             shift_yaw >= config.reset_yaw_threshold) {
             // Break the closed-loop sliding window cleanly at the relocalized frame so drifted
-            // open-loop poses prior to relocalization cannot pull the vehicle back off the map,
-            // and mark any unlocalized dropout span since the last verified pose for SE(2) bridging.
-            if (this->last_verified_pose_index_.has_value() &&
-                *this->last_verified_pose_index_ + 1 < trajectory.size() - 1) {
-                bridged_reloc_gap_start = *this->last_verified_pose_index_;
+            // or unlocalized pre-relocalization poses cannot pull the vehicle back off the map,
+            // and mark any unlocalized dropout span since the last valid pose for SE(2) bridging.
+            std::optional<size_t> gap_start = this->last_verified_pose_index_;
+            if (post_lap_tracking_recovery && !gap_start.has_value()) {
+                for (size_t prev = trajectory.size() - 1; prev-- > 0;) {
+                    if (trajectory[prev].estimator_state != odometry::EstimatorState::Lost) {
+                        gap_start = prev;
+                        break;
+                    }
+                }
+            }
+            if (gap_start.has_value() && *gap_start + 1 < trajectory.size() - 1) {
+                bridged_reloc_gap_start = *gap_start;
             }
             this->closed_loop_window_min_pose_index_ = trajectory.size() - 1;
         }

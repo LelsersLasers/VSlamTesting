@@ -65,7 +65,9 @@ void synchronize_optimized_trajectory_kinematics(
         const double dt_s = utils::siValue(
             opt_trajectory[k].timestamp - opt_trajectory[k - 1].timestamp
         );
-        if (!opt_trajectory[k].pose_observable || dt_s <= min_sync_dt_s || dt_s > max_sync_dt_s) {
+        if (!opt_trajectory[k].pose_observable ||
+            opt_trajectory[k].odometry_chain_broken ||
+            dt_s <= min_sync_dt_s || dt_s > max_sync_dt_s) {
             continue;
         }
 

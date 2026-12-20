@@ -88,6 +88,23 @@ SlamBackendResult SlamBackend::update(
         return this->latest_result_;
     }
 
+    // Bypass factor-graph optimization while tracking is Lost: keep the last valid pose/map
+    // untouched and append the unobservable node so trajectory indices stay 1-to-1 aligned.
+    if (trajectory.back().estimator_state == odometry::EstimatorState::Lost &&
+        !this->latest_result_.optimized_trajectory.empty() &&
+        this->latest_result_.optimized_trajectory.size() + 1 == trajectory.size()) {
+        odometry::TrajectoryNode lost_node = trajectory.back();
+        lost_node.world_from_vehicle = this->latest_result_.current_pose;
+        lost_node.pose_observable = false;
+        lost_node.odometry_chain_broken = true;
+        this->latest_result_.optimized_trajectory.push_back(lost_node);
+        this->latest_result_.optimized_landmarks.clear();
+        this->latest_result_.diagnostics.optimized_this_frame = false;
+        this->latest_result_.diagnostics.total_trajectory_poses =
+            this->latest_result_.optimized_trajectory.size();
+        return this->latest_result_;
+    }
+
     // Retire any newly Rejected landmarks from backend warm-start and post-lap anchor state.
     for (const mapping::GlobalLandmark& lm : landmarks) {
         if (lm.is_active()) {
@@ -149,6 +166,7 @@ SlamBackendResult SlamBackend::update(
         this->latest_result_.optimized_trajectory.empty() ||
         trajectory.size() <= 2 ||
         is_discrete_closure_event ||
+        loop_closure.relocalized_from_tracking_loss ||
         (latest_frame % cadence == 0);
 
     if (!should_optimize &&
@@ -228,9 +246,12 @@ SlamBackendResult SlamBackend::update(
     );
 
     slam::OptimizerConfig solver_config = this->config_.optimizer;
-    if (is_discrete_closure_event) {
-        this->last_closure_opt_frame_ = latest_frame;
-        if (!closed_loop_anchored || is_post_lap_relocalization) {
+    if (is_discrete_closure_event || loop_closure.relocalized_from_tracking_loss) {
+        if (is_discrete_closure_event) {
+            this->last_closure_opt_frame_ = latest_frame;
+        }
+        if (!closed_loop_anchored || is_post_lap_relocalization ||
+            loop_closure.relocalized_from_tracking_loss) {
             solver_config.max_iterations = std::max(
                 solver_config.max_iterations,
                 this->config_.cadence.loop_closure_max_iterations
