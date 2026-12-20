@@ -242,12 +242,27 @@ bool is_compatible_reobservation_frame_and_heading(
     bool is_same_recent_track,
     bool allow_inter_pass_reobs,
     size_t total_landmarks_count,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool allow_tracking_loss_reassociation
 ) noexcept {
     if (is_same_recent_track) {
         return true;
     }
     if (current_frame <= lm.last_observed_frame + config.existence.max_tentative_unseen_frames) {
+        return true;
+    }
+    if (allow_tracking_loss_reassociation && lm.status == LandmarkStatus::Confirmed) {
+        if (!lm.observation_history.empty()) {
+            const double ref_yaw = lm.find_pass1_vehicle_yaw_at_range(
+                obs_range_m,
+                config.reobservation_min_frame_gap
+            );
+            const utils::Angle dyaw =
+                geometry::wrap_angle(utils::angle(current_yaw_rad - ref_yaw));
+            if (utils::abs(dyaw) > 2.0 * config.max_inter_pass_heading_diff) {
+                return false;
+            }
+        }
         return true;
     }
     if (!allow_inter_pass_reobs) {

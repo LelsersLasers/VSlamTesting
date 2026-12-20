@@ -48,7 +48,8 @@ struct LandmarkAssociationMatrices {
     uint64_t current_frame,
     bool allow_inter_pass_reobs,
     const std::unordered_map<utils::TrackId, utils::LandmarkId>& verified_closure_target_by_track,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool allow_tracking_loss_reassociation = false
 );
 
 // Classifies Hungarian assignments between active landmarks and frame observations using the shared
@@ -60,7 +61,8 @@ struct LandmarkAssociationMatrices {
     const std::vector<tracking::AssignmentPair>& candidate_matches,
     bool allow_inter_pass_reobs,
     bool in_mapped_corridor,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool allow_tracking_loss_reassociation = false
 );
 
 } // namespace mapping

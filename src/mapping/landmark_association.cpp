@@ -245,7 +245,8 @@ LandmarkAssociationMatrices build_landmark_association_matrices(
     uint64_t current_frame,
     bool allow_inter_pass_reobs,
     const std::unordered_map<utils::TrackId, utils::LandmarkId>& verified_closure_target_by_track,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool allow_tracking_loss_reassociation
 ) {
     std::vector<size_t> active_indices;
     active_indices.reserve(landmarks.size());
@@ -331,7 +332,8 @@ LandmarkAssociationMatrices build_landmark_association_matrices(
                     is_same_recent_track,
                     allow_inter_pass_reobs,
                     landmarks.size(),
-                    config
+                    config,
+                    allow_tracking_loss_reassociation
                 )) {
                 continue;
             }
@@ -400,7 +402,8 @@ tracking::GatedAssociationResult classify_landmark_associations(
     const std::vector<tracking::AssignmentPair>& candidate_matches,
     bool allow_inter_pass_reobs,
     bool in_mapped_corridor,
-    const GlobalMapConfig& config
+    const GlobalMapConfig& config,
+    bool allow_tracking_loss_reassociation
 ) {
     const size_t num_active = mats.active_landmark_indices.size();
     const size_t num_obs = frame_obs.size();
@@ -469,7 +472,8 @@ tracking::GatedAssociationResult classify_landmark_associations(
                 owns_same_recent_track,
                 allow_inter_pass_reobs,
                 landmarks.size(),
-                config
+                config,
+                allow_tracking_loss_reassociation
             );
             const bool is_corridor_confirmed_lm =
                 in_mapped_corridor &&
