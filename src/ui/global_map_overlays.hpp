@@ -69,10 +69,11 @@ void draw_speed_color_legend(
     float bar_width
 ) noexcept;
 
-// Renders the full-width workspace bottom telemetry bar with an expand/collapse toggle.
+// Renders the full-width workspace bottom telemetry bar with Telemetry and Latency expand/collapse toggles.
 void draw_workspace_telemetry_bar(
     const SlamFrameData& snapshot,
-    bool& expanded
+    bool& telemetry_expanded,
+    bool& latency_expanded
 );
 
 } // namespace ui

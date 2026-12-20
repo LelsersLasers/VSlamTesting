@@ -629,7 +629,8 @@ float compute_workspace_telemetry_bar_height(
 
 void draw_workspace_telemetry_bar(
     const SlamFrameData& snapshot,
-    bool& expanded
+    bool& telemetry_expanded,
+    bool& latency_expanded
 ) {
     const UiTelemetrySummary& tel = snapshot.telemetry;
     const std::string speed_str = (!tel.smoothed_speed.has_value() || tel.scale_is_unavailable)
@@ -642,8 +643,12 @@ void draw_workspace_telemetry_bar(
         ? std::format("Lap #{} ({:.0f}m)", tel.completed_lap_count, utils::siValue(tel.total_distance))
         : std::format("Lap 1 ({:.0f}m)", utils::siValue(tel.current_lap_distance));
 
-    if (ImGui::SmallButton(expanded ? "Telemetry -" : "Telemetry +")) {
-        expanded = !expanded;
+    if (ImGui::SmallButton(telemetry_expanded ? "Telemetry -" : "Telemetry +")) {
+        telemetry_expanded = !telemetry_expanded;
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::SmallButton(latency_expanded ? "Latency -" : "Latency +")) {
+        latency_expanded = !latency_expanded;
     }
     ImGui::SameLine(0.0f, 10.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, estimator_state_color(tel.estimator_state));
@@ -665,7 +670,7 @@ void draw_workspace_telemetry_bar(
         snapshot.optimized_trajectory.size()
     );
 
-    if (!expanded) {
+    if (!telemetry_expanded) {
         return;
     }
 

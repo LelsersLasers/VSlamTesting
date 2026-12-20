@@ -255,6 +255,7 @@ add_library(vslam_ui STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_overlays.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/global_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/ground_bev_projector.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/latency_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/local_map_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/map_canvas.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/perspective_viewport.cpp"

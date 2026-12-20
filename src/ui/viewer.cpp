@@ -1,6 +1,7 @@
 #include "ui/viewer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <utility>
 
@@ -13,8 +14,10 @@
 #include "ui/global_map_overlays.hpp"
 #include "ui/global_map_panel.hpp"
 #include "ui/ground_bev_projector.hpp"
+#include "ui/latency_panel.hpp"
 #include "ui/local_map_panel.hpp"
 #include "ui/track_3d_panel.hpp"
+#include "utils/latency_stats.hpp"
 
 namespace ui {
 
@@ -51,6 +54,7 @@ void draw_workspace(
     const FrameTexture& bev_tex,
     const VisionFrameData& vision_snapshot,
     const SlamFrameData& slam_snapshot,
+    const DisplayLatencyTracker& display_latency_tracker,
     const camera::CameraCalibration& calibration,
     const UiConfig& ui_config,
     std::atomic<bool>& paused,
@@ -58,7 +62,8 @@ void draw_workspace(
     LocalMapDisplayOptions& local_map_options,
     GlobalMapDisplayOptions& global_map_options,
     Track3dDisplayOptions& track_3d_options,
-    bool& telemetry_expanded
+    bool& telemetry_expanded,
+    bool& latency_expanded
 ) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -81,30 +86,20 @@ void draw_workspace(
         }
         ImGui::SameLine(0.0f, 16.0f);
 
-        const UiLatencySnapshot& lat = slam_snapshot.latency;
-        ImGui::Text(
-            "Frame #%llu | Tracks: %zu conf, %zu tent, %zu coast | Match: %zu | Amb: %zu | Det: %.2f ms | Assoc: %.2f ms | Opt: %.2f ms | E2E: %.2f ms",
-            static_cast<unsigned long long>(vision_snapshot.frame_index),
-            vision_snapshot.confirmed_tracks,
-            vision_snapshot.tentative_tracks,
-            vision_snapshot.coasting_count,
-            vision_snapshot.matched_count,
-            vision_snapshot.ambiguous_count,
-            lat.detection.latest_ms,
-            lat.association.latest_ms,
-            lat.optimization_solve.latest_ms,
-            vision_snapshot.worker_end_to_end_ms
+        draw_top_latency_summary(
+            vision_snapshot,
+            slam_snapshot,
+            display_latency_tracker,
+            ui_config
         );
         ImGui::Separator();
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const float spacing_x = ImGui::GetStyle().ItemSpacing.x;
         const float spacing_y = ImGui::GetStyle().ItemSpacing.y;
-        const float bottom_bar_height = compute_workspace_telemetry_bar_height(
-            slam_snapshot,
-            telemetry_expanded,
-            avail.x
-        );
+        const float bottom_bar_height =
+            compute_workspace_telemetry_bar_height(slam_snapshot, telemetry_expanded, avail.x) +
+            compute_latency_panel_height(latency_expanded);
         const float panels_height = std::max(0.0f, avail.y - bottom_bar_height - spacing_y);
         const float row_height = std::max(0.0f, (panels_height - spacing_y) * 0.5f);
         const float top_col_width = std::max(0.0f, (avail.x - 2.0f * spacing_x) / 3.0f);
@@ -161,7 +156,16 @@ void draw_workspace(
         );
 
         ImGui::Separator();
-        draw_workspace_telemetry_bar(slam_snapshot, telemetry_expanded);
+        draw_workspace_telemetry_bar(slam_snapshot, telemetry_expanded, latency_expanded);
+        if (latency_expanded) {
+            draw_latency_monitor_panel(
+                vision_snapshot,
+                slam_snapshot,
+                display_latency_tracker,
+                ui_config,
+                is_paused
+            );
+        }
     }
     ImGui::End();
 }
@@ -280,11 +284,14 @@ bool Viewer::run() {
     LocalMapDisplayOptions local_map_options{};
     GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
+    DisplayLatencyTracker display_latency_tracker(this->ui_config.latency_window_frames);
     bool telemetry_expanded = false;
+    bool latency_expanded = false;
 
     while (!this->stop_requested.load(std::memory_order_relaxed) &&
            !glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        const uint64_t prev_vision_seq = active_vision_seq;
         this->sync_snapshots(
             original_tex,
             detections_tex,
@@ -303,12 +310,24 @@ bool Viewer::run() {
             }
             bev_tex.sequence = active_vision_seq;
         }
+        if (active_vision_seq != prev_vision_seq &&
+            active_vision_snapshot->has_capture_timestamp) {
+            const double display_e2e_ms = utils::elapsed_ms(
+                active_vision_snapshot->frame_captured_at,
+                std::chrono::steady_clock::now()
+            );
+            display_latency_tracker.record(
+                display_e2e_ms,
+                active_slam_snapshot->latency.frame_budget_ms
+            );
+        }
         draw_workspace(
             original_tex,
             detections_tex,
             bev_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
+            display_latency_tracker,
             this->calibration,
             this->ui_config,
             this->paused,
@@ -316,7 +335,8 @@ bool Viewer::run() {
             local_map_options,
             global_map_options,
             track_3d_options,
-            telemetry_expanded
+            telemetry_expanded,
+            latency_expanded
         );
         present_frame(window);
     }
