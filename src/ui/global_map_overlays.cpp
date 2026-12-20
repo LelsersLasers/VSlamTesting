@@ -577,10 +577,11 @@ struct WorkspaceTelemetryLines {
         tel.slam_status_label
     );
     lines.closure_line = std::format(
-        "Loop Closure: {} ({} inliers, {} verified) | Correction: {:.2f}m / {:.1f} deg | Lap: {}",
+        "Loop Closure: {} ({} inliers, {} verified, {} reloc) | Correction: {:.2f}m / {:.1f} deg | Lap: {}",
         tel.loop_closure_status_label,
         tel.active_inter_pass_matches,
         tel.total_closures_verified,
+        tel.total_relocalizations_verified,
         utils::siValue(corr.pose_translation_correction),
         utils::degValue(corr.pose_yaw_correction),
         lap_label

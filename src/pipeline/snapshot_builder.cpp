@@ -192,7 +192,8 @@ ui::SlamFrameData build_slam_frame_data(
     std::optional<utils::Speed> smoothed_speed = odom_in.smoothed_speed;
     std::optional<utils::AngularSpeed> smoothed_yaw_rate = odom_in.smoothed_yaw_rate;
 
-    if (!slam_res.optimized_trajectory.empty()) {
+    if (!slam_res.optimized_trajectory.empty() &&
+        odom_in.estimator_state != odometry::EstimatorState::Lost) {
         const odometry::TrajectoryNode& latest_opt = slam_res.optimized_trajectory.back();
         current_pose = slam_res.current_pose;
         current_pose_cov = slam_res.current_pose_covariance;
@@ -367,6 +368,7 @@ ui::SlamFrameData build_slam_frame_data(
 
     tel.active_inter_pass_matches = lc.diagnostics.active_inter_pass_matches;
     tel.total_closures_verified = lc.diagnostics.total_closures_verified;
+    tel.total_relocalizations_verified = lc.diagnostics.total_relocalizations_verified;
     tel.lap_completed = lc.diagnostics.lap_completed;
     tel.completed_lap_count = lc.diagnostics.completed_lap_count;
     tel.total_distance = lc.diagnostics.total_distance;

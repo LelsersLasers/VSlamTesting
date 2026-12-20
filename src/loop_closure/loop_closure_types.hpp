@@ -134,9 +134,7 @@ struct LoopClosureConfig {
     utils::Speed recovery_max_assumed_speed{utils::speed(12.0)};
     utils::Length recovery_max_local_search_radius{utils::length(25.0)};
     utils::Angle recovery_local_base_yaw_tolerance{utils::degAngle(25.0)};
-    utils::AngularSpeed recovery_max_assumed_yaw_rate{
-        utils::degAngle(60.0) / utils::duration(1.0)
-    };
+    utils::AngularSpeed recovery_max_assumed_yaw_rate{utils::angularSpeed(1.05)};
     utils::Angle recovery_max_local_yaw_tolerance{utils::degAngle(90.0)};
     utils::Angle recovery_max_heading_diff{utils::degAngle(65.0)};
     uint64_t recovery_reassociation_grace_frames{15};

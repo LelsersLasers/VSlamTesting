@@ -80,6 +80,18 @@ void VslamPipeline::step_odometry_and_map(
         );
     result.map = std::move(map_lc_res.map);
     result.loop_closure = std::move(map_lc_res.loop_closure);
+
+    if (result.loop_closure.is_relocalizing) {
+        this->monocular_odometry_.mark_latest_node_unlocalized();
+        result.predicted_odometry = result.loop_closure.aligned_odometry;
+    } else if (result.loop_closure.relocalized_from_tracking_loss) {
+        this->monocular_odometry_.apply_relocalized_pose(
+            result.loop_closure.aligned_odometry.current_pose,
+            result.loop_closure.aligned_odometry.current_pose_covariance
+        );
+        result.predicted_odometry = result.loop_closure.aligned_odometry;
+    }
+
     result.timings.map_association_ms = clock.lap_ms();
 }
 

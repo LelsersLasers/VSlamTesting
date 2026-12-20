@@ -206,6 +206,7 @@ struct UiTelemetrySummary {
 
     size_t active_inter_pass_matches{0};
     size_t total_closures_verified{0};
+    size_t total_relocalizations_verified{0};
     bool lap_completed{false};
     uint32_t completed_lap_count{0};
     utils::Length total_distance{utils::length(0.0)};
