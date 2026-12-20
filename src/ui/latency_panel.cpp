@@ -40,24 +40,24 @@ void draw_stage_table_row(
     if (stats.empty()) {
         for (int col = 1; col <= 6; ++col) {
             ImGui::TableSetColumnIndex(col);
-            ImGui::TextUnformatted("--");
+            ImGui::TextUnformatted("    --");
         }
         ImGui::PopStyleColor();
         return;
     }
 
     ImGui::TableSetColumnIndex(1);
-    ImGui::Text("%.2f", stats.latest_ms);
+    ImGui::Text("%6.2f", stats.latest_ms);
     ImGui::TableSetColumnIndex(2);
-    ImGui::Text("%.2f", stats.window_mean_ms);
+    ImGui::Text("%6.2f", stats.window_mean_ms);
     ImGui::TableSetColumnIndex(3);
-    ImGui::Text("%.2f", stats.p50_ms);
+    ImGui::Text("%6.2f", stats.p50_ms);
     ImGui::TableSetColumnIndex(4);
-    ImGui::Text("%.2f", stats.p95_ms);
+    ImGui::Text("%6.2f", stats.p95_ms);
     ImGui::TableSetColumnIndex(5);
-    ImGui::Text("%.2f", stats.window_max_ms);
+    ImGui::Text("%6.2f", stats.window_max_ms);
     ImGui::TableSetColumnIndex(6);
-    ImGui::Text("%.2f", stats.run_max_ms);
+    ImGui::Text("%6.2f", stats.run_max_ms);
     ImGui::PopStyleColor();
 }
 
@@ -144,7 +144,7 @@ void draw_top_latency_summary(
                : lat.pipeline_e2e.latest_ms);
 
     ImGui::Text(
-        "Frame #%llu | Tracks: %zuC/%zuT/%zuK | Match: %zu | Amb: %zu | Det: %.1f ms | Assoc: %.1f ms |",
+        "Frame #%5llu | Tracks: %2zuC/%2zuT/%2zuK | Match: %2zu | Amb: %2zu | Det: %5.1f ms | Assoc: %5.1f ms |",
         static_cast<unsigned long long>(vision_snapshot.frame_index),
         vision_snapshot.confirmed_tracks,
         vision_snapshot.tentative_tracks,
@@ -158,13 +158,13 @@ void draw_top_latency_summary(
     ImGui::SameLine(0.0f, 4.0f);
     if (lat.optimization_solve.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, kColorMuted);
-        ImGui::TextUnformatted("Opt: --");
+        ImGui::TextUnformatted("Opt:    --  ms");
         ImGui::PopStyleColor();
     } else if (lat.optimized_this_frame) {
-        ImGui::Text("Opt: %.1f ms", lat.optimization_solve.latest_ms);
+        ImGui::Text("Opt: %5.1f  ms", lat.optimization_solve.latest_ms);
     } else {
         ImGui::PushStyleColor(ImGuiCol_Text, kColorMuted);
-        ImGui::Text("Opt: %.1f* ms", lat.optimization_solve.latest_ms);
+        ImGui::Text("Opt: %5.1f* ms", lat.optimization_solve.latest_ms);
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Optimization skipped on this frame; showing last solve duration.");
@@ -172,7 +172,7 @@ void draw_top_latency_summary(
     }
 
     ImGui::SameLine(0.0f, 4.0f);
-    ImGui::Text("| E2E: %.1f ms", e2e_ms);
+    ImGui::Text("| E2E: %5.1f ms", e2e_ms);
 }
 
 float compute_latency_panel_height(bool expanded) noexcept {
@@ -195,20 +195,20 @@ void draw_latency_monitor_panel(
 ) {
     const UiLatencySnapshot& lat = slam_snapshot.latency;
 
-    std::string age_str = "--";
+    std::string age_str = "      --";
     if (is_paused) {
-        age_str = "PAUSED";
+        age_str = "  PAUSED";
     } else if (vision_snapshot.has_capture_timestamp) {
         const double age_ms = utils::elapsed_ms(
             vision_snapshot.published_at,
             std::chrono::steady_clock::now()
         );
-        age_str = std::format("{:.1f} ms", age_ms);
+        age_str = std::format("{:5.1f} ms", age_ms);
     }
 
     ImGui::Separator();
     ImGui::Text(
-        "Latency Monitor (window=%zu, frames=%llu) | Data Age: %s",
+        "Latency Monitor (window=%3zu, frames=%5llu) | Data Age: %s",
         lat.window_frames,
         static_cast<unsigned long long>(lat.total_frames),
         age_str.c_str()
@@ -251,7 +251,7 @@ void draw_latency_monitor_panel(
 
     ImGui::PushStyleColor(ImGuiCol_Text, kColorMuted);
     ImGui::Text(
-        "Latest processed frames: Vision #%llu | SLAM #%llu | Last Opt #%llu | Last Plan #%llu | UI Prep: %.2f ms",
+        "Latest processed frames: Vision #%5llu | SLAM #%5llu | Last Opt #%5llu | Last Plan #%5llu | UI Prep: %5.2f ms",
         static_cast<unsigned long long>(vision_snapshot.frame_index),
         static_cast<unsigned long long>(slam_snapshot.frame_index),
         static_cast<unsigned long long>(lat.latest_optimized_frame),

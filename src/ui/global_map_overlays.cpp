@@ -634,14 +634,14 @@ void draw_workspace_telemetry_bar(
 ) {
     const UiTelemetrySummary& tel = snapshot.telemetry;
     const std::string speed_str = (!tel.smoothed_speed.has_value() || tel.scale_is_unavailable)
-        ? std::string("N/A")
-        : std::format("{:.1f} m/s", utils::siValue(*tel.smoothed_speed));
+        ? std::string("   N/A  ")
+        : std::format("{:4.1f} m/s", utils::siValue(*tel.smoothed_speed));
     const std::string yaw_str = !tel.smoothed_yaw_rate.has_value()
-        ? std::string("N/A")
-        : std::format("{:+.1f} deg/s", utils::degPerSecValue(*tel.smoothed_yaw_rate));
+        ? std::string("     N/A    ")
+        : std::format("{:+6.1f} deg/s", utils::degPerSecValue(*tel.smoothed_yaw_rate));
     const std::string lap_str = tel.lap_completed
-        ? std::format("Lap #{} ({:.0f}m)", tel.completed_lap_count, utils::siValue(tel.total_distance))
-        : std::format("Lap 1 ({:.0f}m)", utils::siValue(tel.current_lap_distance));
+        ? std::format("Lap #{:<2} ({:4.0f}m)", tel.completed_lap_count, utils::siValue(tel.total_distance))
+        : std::format("Lap 1   ({:4.0f}m)", utils::siValue(tel.current_lap_distance));
 
     if (ImGui::SmallButton(telemetry_expanded ? "Telemetry -" : "Telemetry +")) {
         telemetry_expanded = !telemetry_expanded;
@@ -652,11 +652,11 @@ void draw_workspace_telemetry_bar(
     }
     ImGui::SameLine(0.0f, 10.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, estimator_state_color(tel.estimator_state));
-    ImGui::TextUnformatted(tel.estimator_state_label.c_str());
+    ImGui::Text("%-12s", tel.estimator_state_label.c_str());
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, 8.0f);
     ImGui::Text(
-        "| Speed %s | Yaw %s | Pose (%.1f, %.1f, %+.0f deg) | Cones %zuC/%zuT | %s | Closures %zu | Track %.0fm | Graph %zu poses",
+        "| Speed %s | Yaw %s | Pose (%+6.1f, %+6.1f, %+4.0f deg) | Cones %3zuC/%2zuT | %s | Closures %2zu | Track %4.0fm | Graph %5zu poses",
         speed_str.c_str(),
         yaw_str.c_str(),
         utils::siValue(snapshot.current_pose.x()),
