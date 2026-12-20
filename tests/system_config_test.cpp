@@ -215,6 +215,75 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "loop_closure.track_lock_anchor_consistency_inlier_scale"
     );
     expect_true(
+        loaded.loop_closure.recovery_min_query_track_hits ==
+                def.loop_closure.recovery_min_query_track_hits &&
+            loaded.loop_closure.recovery_local_min_consistent_frames ==
+                def.loop_closure.recovery_local_min_consistent_frames &&
+            loaded.loop_closure.recovery_reassociation_grace_frames ==
+                def.loop_closure.recovery_reassociation_grace_frames,
+        "loop_closure recovery integer defaults"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_local_base_search_radius),
+        utils::siValue(def.loop_closure.recovery_local_base_search_radius),
+        1e-12,
+        "loop_closure.recovery_local_base_search_radius"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_max_assumed_speed),
+        utils::siValue(def.loop_closure.recovery_max_assumed_speed),
+        1e-12,
+        "loop_closure.recovery_max_assumed_speed"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_max_local_search_radius),
+        utils::siValue(def.loop_closure.recovery_max_local_search_radius),
+        1e-12,
+        "loop_closure.recovery_max_local_search_radius"
+    );
+    expect_near(
+        utils::degValue(loaded.loop_closure.recovery_local_base_yaw_tolerance),
+        utils::degValue(def.loop_closure.recovery_local_base_yaw_tolerance),
+        1e-9,
+        "loop_closure.recovery_local_base_yaw_tolerance"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_max_assumed_yaw_rate),
+        utils::siValue(def.loop_closure.recovery_max_assumed_yaw_rate),
+        1e-12,
+        "loop_closure.recovery_max_assumed_yaw_rate"
+    );
+    expect_near(
+        utils::degValue(loaded.loop_closure.recovery_max_local_yaw_tolerance),
+        utils::degValue(def.loop_closure.recovery_max_local_yaw_tolerance),
+        1e-9,
+        "loop_closure.recovery_max_local_yaw_tolerance"
+    );
+    expect_near(
+        utils::degValue(loaded.loop_closure.recovery_max_heading_diff),
+        utils::degValue(def.loop_closure.recovery_max_heading_diff),
+        1e-9,
+        "loop_closure.recovery_max_heading_diff"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_max_rms_residual),
+        utils::siValue(def.loop_closure.recovery_max_rms_residual),
+        1e-12,
+        "loop_closure.recovery_max_rms_residual"
+    );
+    expect_near(
+        utils::siValue(loaded.loop_closure.recovery_temporal_trans_tol),
+        utils::siValue(def.loop_closure.recovery_temporal_trans_tol),
+        1e-12,
+        "loop_closure.recovery_temporal_trans_tol"
+    );
+    expect_near(
+        utils::degValue(loaded.loop_closure.recovery_temporal_yaw_tol),
+        utils::degValue(def.loop_closure.recovery_temporal_yaw_tol),
+        1e-9,
+        "loop_closure.recovery_temporal_yaw_tol"
+    );
+    expect_true(
         loaded.slam_backend.backbone.mode == def.slam_backend.backbone.mode,
         "slam_backend.backbone.mode matches default"
     );
