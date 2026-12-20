@@ -201,6 +201,7 @@ target_link_libraries(vslam_planning PUBLIC
 
 # 12. End-to-end online VSLAM pipeline coordinator, planning adapter, and UI snapshot builder.
 add_library(vslam_pipeline STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/latency_monitor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/planning_adapter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/snapshot_builder.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/tracking_overlay.cpp"
