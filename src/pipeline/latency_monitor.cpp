@@ -15,7 +15,7 @@ PipelineLatencyMonitor::PipelineLatencyMonitor(size_t window_frames)
       optimization_solve_(window_frames),
       planning_(window_frames),
       end_to_end_(window_frames),
-      overrun_ring_(std::max<size_t>(1, window_frames), uint8_t{0}) {}
+      overruns_(window_frames) {}
 
 void PipelineLatencyMonitor::record(
     utils::FrameIndex frame_index,
@@ -36,17 +36,7 @@ void PipelineLatencyMonitor::record(
         this->latest_planned_frame_index_ = frame_index;
     }
     this->end_to_end_.record(timings.pipeline_ms);
-
-    const uint8_t is_overrun = timings.over_budget() ? uint8_t{1} : uint8_t{0};
-    if (this->overrun_window_count_ == this->overrun_ring_.size()) {
-        this->window_overrun_count_ -= this->overrun_ring_[this->overrun_write_index_];
-    } else {
-        ++this->overrun_window_count_;
-    }
-    this->overrun_ring_[this->overrun_write_index_] = is_overrun;
-    this->overrun_write_index_ = (this->overrun_write_index_ + 1) % this->overrun_ring_.size();
-    this->window_overrun_count_ += is_overrun;
-    this->total_overrun_count_ += is_overrun;
+    this->overruns_.record(timings.over_budget());
 
     this->latest_frame_budget_ms_ =
         std::isfinite(timings.frame_budget_ms) ? std::max(0.0, timings.frame_budget_ms) : 0.0;
@@ -65,12 +55,7 @@ void PipelineLatencyMonitor::reset() noexcept {
     this->optimization_solve_.reset();
     this->planning_.reset();
     this->end_to_end_.reset();
-
-    std::ranges::fill(this->overrun_ring_, uint8_t{0});
-    this->overrun_write_index_ = 0;
-    this->overrun_window_count_ = 0;
-    this->window_overrun_count_ = 0;
-    this->total_overrun_count_ = 0;
+    this->overruns_.reset();
 
     this->latest_frame_budget_ms_ = 0.0;
     this->optimized_latest_frame_ = false;
@@ -95,9 +80,9 @@ PipelineLatencySummary PipelineLatencyMonitor::summary() const {
         .optimized_latest_frame = this->optimized_latest_frame_,
         .reconstructed_track_latest_frame = this->reconstructed_track_latest_frame_,
         .total_frames = this->end_to_end_.total_samples(),
-        .window_frames = this->overrun_window_count_,
-        .window_overrun_count = this->window_overrun_count_,
-        .total_overrun_count = this->total_overrun_count_,
+        .window_frames = this->overruns_.window_samples(),
+        .window_overrun_count = this->overruns_.window_overruns(),
+        .total_overrun_count = this->overruns_.total_overruns(),
         .latest_frame_index = this->latest_frame_index_,
         .latest_optimized_frame_index = this->latest_optimized_frame_index_,
         .latest_planned_frame_index = this->latest_planned_frame_index_

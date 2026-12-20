@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include "ui/frame_snapshot.hpp"
 #include "ui/ui_config.hpp"
@@ -26,15 +25,15 @@ public:
     }
 
     [[nodiscard]] uint64_t window_overrun_count() const noexcept {
-        return this->window_overrun_count_;
+        return this->overruns_.window_overruns();
     }
 
     [[nodiscard]] uint64_t total_overrun_count() const noexcept {
-        return this->total_overrun_count_;
+        return this->overruns_.total_overruns();
     }
 
     [[nodiscard]] size_t window_frames() const noexcept {
-        return this->overrun_window_count_;
+        return this->overruns_.window_samples();
     }
 
     [[nodiscard]] uint64_t total_frames() const noexcept {
@@ -43,11 +42,7 @@ public:
 
 private:
     utils::RollingLatencyWindow window_;
-    std::vector<uint8_t> overrun_ring_{};
-    size_t overrun_write_index_{0};
-    size_t overrun_window_count_{0};
-    uint64_t window_overrun_count_{0};
-    uint64_t total_overrun_count_{0};
+    utils::RollingOverrunCounter overruns_;
 };
 
 // Draws compact top-bar stage latencies (Det, Assoc, Opt, E2E/Budget) with real-time budget coloring.

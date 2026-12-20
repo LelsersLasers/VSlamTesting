@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include "utils/ids.hpp"
 #include "utils/latency_stats.hpp"
@@ -123,12 +122,7 @@ private:
     utils::RollingLatencyWindow optimization_solve_;
     utils::RollingLatencyWindow planning_;
     utils::RollingLatencyWindow end_to_end_;
-
-    std::vector<uint8_t> overrun_ring_{};
-    size_t overrun_write_index_{0};
-    size_t overrun_window_count_{0};
-    uint64_t window_overrun_count_{0};
-    uint64_t total_overrun_count_{0};
+    utils::RollingOverrunCounter overruns_;
 
     double latest_frame_budget_ms_{0.0};
     bool optimized_latest_frame_{false};

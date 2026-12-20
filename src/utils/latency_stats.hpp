@@ -105,4 +105,35 @@ private:
     uint64_t total_samples_{0};
 };
 
+// Fixed-capacity rolling counter tracking frame-budget overruns over both a sliding window and the full run.
+class RollingOverrunCounter {
+public:
+    explicit RollingOverrunCounter(size_t capacity = 120);
+
+    // Records whether the latest frame exceeded its target budget in O(1) time.
+    void record(bool over_budget) noexcept;
+
+    // Resets rolling and cumulative counts while preserving window capacity.
+    void reset() noexcept;
+
+    [[nodiscard]] size_t window_samples() const noexcept {
+        return this->window_count_;
+    }
+
+    [[nodiscard]] uint64_t window_overruns() const noexcept {
+        return this->window_overruns_;
+    }
+
+    [[nodiscard]] uint64_t total_overruns() const noexcept {
+        return this->total_overruns_;
+    }
+
+private:
+    std::vector<uint8_t> ring_{};
+    size_t write_index_{0};
+    size_t window_count_{0};
+    uint64_t window_overruns_{0};
+    uint64_t total_overruns_{0};
+};
+
 } // namespace utils

@@ -173,32 +173,18 @@ void draw_stacked_budget_bar(
 
 DisplayLatencyTracker::DisplayLatencyTracker(size_t window_frames)
     : window_(window_frames),
-      overrun_ring_(std::max<size_t>(1, window_frames), uint8_t{0}) {}
+      overruns_(window_frames) {}
 
 void DisplayLatencyTracker::record(double display_e2e_ms, double frame_budget_ms) noexcept {
     this->window_.record(display_e2e_ms);
-
     const bool over =
         std::isfinite(display_e2e_ms) && frame_budget_ms > 0.0 && display_e2e_ms > frame_budget_ms;
-    const uint8_t flag = over ? uint8_t{1} : uint8_t{0};
-    if (this->overrun_window_count_ == this->overrun_ring_.size()) {
-        this->window_overrun_count_ -= this->overrun_ring_[this->overrun_write_index_];
-    } else {
-        ++this->overrun_window_count_;
-    }
-    this->overrun_ring_[this->overrun_write_index_] = flag;
-    this->overrun_write_index_ = (this->overrun_write_index_ + 1) % this->overrun_ring_.size();
-    this->window_overrun_count_ += flag;
-    this->total_overrun_count_ += flag;
+    this->overruns_.record(over);
 }
 
 void DisplayLatencyTracker::reset() noexcept {
     this->window_.reset();
-    std::ranges::fill(this->overrun_ring_, uint8_t{0});
-    this->overrun_write_index_ = 0;
-    this->overrun_window_count_ = 0;
-    this->window_overrun_count_ = 0;
-    this->total_overrun_count_ = 0;
+    this->overruns_.reset();
 }
 
 void draw_top_latency_summary(
