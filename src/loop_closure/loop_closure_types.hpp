@@ -21,7 +21,9 @@ enum class LoopClosureStatus : uint8_t {
     RejectedInsufficientInliers = 3,
     RejectedDegenerateArrangement = 4,
     RejectedHighResidual = 5,
-    RejectedAmbiguousPattern = 6
+    RejectedAmbiguousPattern = 6,
+    Relocalizing = 7,
+    Relocalized = 8
 };
 
 // Maps a LoopClosureStatus enum value to a short human-readable diagnostic label.
@@ -123,6 +125,21 @@ struct LoopClosureConfig {
     utils::Length max_valid_odometry_step{utils::length(5.0)};
     double start_departure_min_arc_fraction{0.5};
     utils::Length reloc_jump_arc_skip_threshold{utils::length(0.5)};
+
+    // Temporary tracking-loss relocalization parameters (active after EstimatorState::Lost
+    // once the map contains at least min_constellation_landmarks Confirmed landmarks).
+    uint32_t recovery_min_query_track_hits{1};
+    uint32_t recovery_local_min_consistent_frames{2};
+    utils::Length recovery_local_base_search_radius{utils::length(6.0)};
+    utils::Speed recovery_max_assumed_speed{utils::speed(12.0)};
+    utils::Length recovery_max_local_search_radius{utils::length(25.0)};
+    utils::Angle recovery_local_base_yaw_tolerance{utils::degAngle(25.0)};
+    utils::AngularSpeed recovery_max_assumed_yaw_rate{
+        utils::degAngle(60.0) / utils::duration(1.0)
+    };
+    utils::Angle recovery_max_local_yaw_tolerance{utils::degAngle(90.0)};
+    utils::Angle recovery_max_heading_diff{utils::degAngle(65.0)};
+    uint64_t recovery_reassociation_grace_frames{15};
 };
 
 // Single verified correspondence linking a current-frame local cone track to an earlier-pass global landmark.
@@ -183,6 +200,7 @@ struct LoopClosureDiagnostics {
     size_t total_candidates_evaluated{0};
     size_t total_closures_verified{0};
     size_t total_ambiguous_rejected{0};
+    size_t total_relocalizations_verified{0};
 };
 
 // Output of a LoopCloser evaluation step.
@@ -190,8 +208,11 @@ struct LoopClosureResult {
     LoopClosureStatus status{LoopClosureStatus::Inactive};
     odometry::OdometryResult aligned_odometry{};
     bool allow_inter_pass_reobservation{true};
+    bool allow_tracking_loss_reassociation{false};
     bool in_mapped_corridor{false};
     bool closure_triggered_this_frame{false};
+    bool is_relocalizing{false};
+    bool relocalized_from_tracking_loss{false};
 
     std::optional<utils::PoseId> earliest_matched_pose_id{};
     uint64_t earliest_matched_frame{0};

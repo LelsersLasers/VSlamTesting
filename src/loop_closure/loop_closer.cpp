@@ -87,6 +87,10 @@ const char* loop_closure_status_to_label(LoopClosureStatus status) noexcept {
             return "REJ_HIGH_RESIDUAL";
         case LoopClosureStatus::RejectedAmbiguousPattern:
             return "REJ_AMBIGUOUS_PATTERN";
+        case LoopClosureStatus::Relocalizing:
+            return "RELOCALIZING";
+        case LoopClosureStatus::Relocalized:
+            return "RELOCALIZED";
     }
     return "OPEN_LOOP";
 }
@@ -139,8 +143,12 @@ MapLoopClosureStepResult step_map_with_loop_closure(
     const mapping::GlobalMapConfig& map_cfg = global_map.config();
     const LoopClosureConfig& lc_cfg = loop_closer.config();
     const bool pose_valid = global_map.is_pose_valid_for_mapping(predicted_odometry);
+    const bool should_evaluate_loop_closer =
+        pose_valid ||
+        predicted_odometry.estimator_state == odometry::EstimatorState::Lost ||
+        loop_closer.is_relocalizing();
 
-    LoopClosureResult loop_res = pose_valid
+    LoopClosureResult loop_res = should_evaluate_loop_closer
         ? loop_closer.evaluate(tracks, predicted_odometry, global_map.landmarks())
         : LoopClosureResult{
               .aligned_odometry = predicted_odometry,
@@ -148,7 +156,8 @@ MapLoopClosureStepResult step_map_with_loop_closure(
           };
 
     std::vector<std::pair<utils::TrackId, utils::LandmarkId>> verified_pairs;
-    if (loop_res.status == LoopClosureStatus::Verified) {
+    if (loop_res.status == LoopClosureStatus::Verified ||
+        loop_res.relocalized_from_tracking_loss) {
         verified_pairs.reserve(loop_res.active_correspondences.size());
         for (const VerifiedLandmarkCorrespondence& corr : loop_res.active_correspondences) {
             if (corr.track_id.is_valid() && corr.landmark_id.is_valid()) {
@@ -172,6 +181,7 @@ MapLoopClosureStepResult step_map_with_loop_closure(
         mapping::MapAlignmentContext{
             .aligned_odometry = loop_res.aligned_odometry,
             .allow_inter_pass_reobservation = loop_res.allow_inter_pass_reobservation,
+            .allow_tracking_loss_reassociation = loop_res.allow_tracking_loss_reassociation,
             .in_mapped_corridor = loop_res.in_mapped_corridor,
             .lap_completed = loop_res.diagnostics.lap_completed,
             .allow_post_lap_new_landmarks = allow_post_lap_new_landmarks,
@@ -216,6 +226,7 @@ LoopCloser::LoopCloser(const LoopClosureConfig& config)
 void LoopCloser::reset() noexcept {
     this->last_inter_pass_match_frame_.reset();
     this->global_relocalizer_.reset();
+    this->tracking_loss_relocalizer_.reset();
     this->lap_tracker_.reset();
     this->total_candidates_evaluated_ = 0;
     this->total_closures_verified_ = 0;
@@ -228,6 +239,62 @@ LoopClosureResult LoopCloser::evaluate(
     std::span<const mapping::GlobalLandmark> landmarks
 ) {
     const uint64_t current_frame = predicted_odometry.frame_index.value;
+
+    auto stamp_cumulative_diagnostics = [&](LoopClosureResult& out_res) {
+        out_res.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
+        out_res.diagnostics.total_closures_verified = this->total_closures_verified_;
+        out_res.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
+        out_res.diagnostics.total_relocalizations_verified =
+            this->tracking_loss_relocalizer_.total_recoveries_verified();
+    };
+
+    // Dedicated tracking-loss recovery path: once EstimatorState::Lost occurs with an established
+    // cone map, hold mapping gated and attempt two-tier local/global relocalization against all
+    // Confirmed landmarks until verified.
+    if (this->tracking_loss_relocalizer_.maybe_activate_on_loss(
+            predicted_odometry,
+            landmarks,
+            this->config_
+        )) {
+        this->global_relocalizer_.reset();
+        LoopClosureResult recovery_result;
+        recovery_result.aligned_odometry = predicted_odometry;
+        recovery_result.diagnostics.frame_index = predicted_odometry.frame_index;
+        recovery_result.diagnostics.lap_completed = this->lap_tracker_.has_completed_lap();
+        recovery_result.diagnostics.completed_lap_count = this->lap_tracker_.completed_lap_count();
+        recovery_result.diagnostics.first_lap_completion_frame =
+            this->lap_tracker_.first_lap_completion_frame();
+
+        this->tracking_loss_relocalizer_.evaluate(
+            tracks,
+            predicted_odometry,
+            landmarks,
+            this->config_,
+            recovery_result,
+            this->total_candidates_evaluated_,
+            this->total_closures_verified_,
+            this->total_ambiguous_rejected_
+        );
+        stamp_cumulative_diagnostics(recovery_result);
+        return recovery_result;
+    }
+
+    if (predicted_odometry.estimator_state == odometry::EstimatorState::Lost) {
+        // Cold-start tracking loss before enough Confirmed landmarks exist to relocalize.
+        LoopClosureResult lost_result;
+        lost_result.aligned_odometry = predicted_odometry;
+        lost_result.allow_inter_pass_reobservation = false;
+        lost_result.diagnostics.frame_index = predicted_odometry.frame_index;
+        lost_result.diagnostics.lap_completed = this->lap_tracker_.has_completed_lap();
+        lost_result.diagnostics.completed_lap_count = this->lap_tracker_.completed_lap_count();
+        lost_result.diagnostics.first_lap_completion_frame =
+            this->lap_tracker_.first_lap_completion_frame();
+        stamp_cumulative_diagnostics(lost_result);
+        return lost_result;
+    }
+
+    this->tracking_loss_relocalizer_.record_valid_pose(predicted_odometry);
+
     const bool in_closed_loop =
         this->last_inter_pass_match_frame_.has_value() &&
         (current_frame >= *this->last_inter_pass_match_frame_) &&
@@ -250,6 +317,11 @@ LoopClosureResult LoopCloser::evaluate(
     LoopClosureResult result;
     result.aligned_odometry = predicted_odometry;
     result.allow_inter_pass_reobservation = in_closed_loop;
+    result.allow_tracking_loss_reassociation =
+        this->tracking_loss_relocalizer_.in_reassociation_grace_window(
+            current_frame,
+            this->config_
+        );
     result.in_mapped_corridor = in_mapped_corridor;
     result.diagnostics.frame_index = predicted_odometry.frame_index;
     result.diagnostics.candidate_landmarks_count = candidate_landmarks.size();
@@ -260,12 +332,6 @@ LoopClosureResult LoopCloser::evaluate(
 
     const std::vector<QueryCone> query_cones = collect_query_cones(tracks, this->config_);
     result.diagnostics.query_cones_count = query_cones.size();
-
-    auto stamp_cumulative_diagnostics = [&](LoopClosureResult& out_res) {
-        out_res.diagnostics.total_candidates_evaluated = this->total_candidates_evaluated_;
-        out_res.diagnostics.total_closures_verified = this->total_closures_verified_;
-        out_res.diagnostics.total_ambiguous_rejected = this->total_ambiguous_rejected_;
-    };
 
     // Phase 2: Attempt rigid SE(2) alignment from local tracks already owning earlier-pass landmarks.
     const bool sparse_map_or_queries =

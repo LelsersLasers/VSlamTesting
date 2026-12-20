@@ -10,6 +10,7 @@
 #include "loop_closure/global_relocalizer.hpp"
 #include "loop_closure/lap_tracker.hpp"
 #include "loop_closure/loop_closure_types.hpp"
+#include "loop_closure/tracking_loss_relocalizer.hpp"
 #include "mapping/global_cone_map.hpp"
 #include "odometry/monocular_odometry.hpp"
 #include "tracking/cone_tracker.hpp"
@@ -83,10 +84,15 @@ public:
         return this->lap_tracker_.has_completed_lap();
     }
 
+    [[nodiscard]] bool is_relocalizing() const noexcept {
+        return this->tracking_loss_relocalizer_.is_active();
+    }
+
 private:
     LoopClosureConfig config_{};
     std::optional<uint64_t> last_inter_pass_match_frame_{};
     GlobalRelocalizer global_relocalizer_{};
+    TrackingLossRelocalizer tracking_loss_relocalizer_{};
     LapTracker lap_tracker_{};
 
     size_t total_candidates_evaluated_{0};

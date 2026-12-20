@@ -43,7 +43,7 @@ bool LapTracker::update_post_association(
         const double step_m =
             utils::siValue(utils::distance(this->prev_pose_.translation, current_pose.translation));
         const bool is_reloc_snap =
-            result.closure_triggered_this_frame &&
+            (result.closure_triggered_this_frame || result.relocalized_from_tracking_loss) &&
             result.diagnostics.pose_translation_correction >
                 config.reloc_jump_arc_skip_threshold;
         if (!is_reloc_snap &&

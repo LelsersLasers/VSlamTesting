@@ -155,6 +155,7 @@ add_library(vslam_loop_closure STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/lap_tracker.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/loop_closer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/track_lock_aligner.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loop_closure/tracking_loss_relocalizer.cpp"
 )
 target_include_directories(vslam_loop_closure PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(vslam_loop_closure PRIVATE ${VSLAM_WARN_FLAGS})

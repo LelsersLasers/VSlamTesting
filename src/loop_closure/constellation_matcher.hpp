@@ -137,6 +137,30 @@ struct ConstellationSearchPolicy {
             .thresholds = VerificationThresholds::global_from(config)
         };
     }
+
+    [[nodiscard]] static ConstellationSearchPolicy tracking_recovery_local(
+        const LoopClosureConfig& config
+    ) noexcept {
+        return ConstellationSearchPolicy{
+            .min_landmark_age_frames = 0,
+            .min_query_track_hits = config.recovery_min_query_track_hits,
+            .max_candidate_heading_diff = config.recovery_max_heading_diff,
+            .max_verification_heading_diff = config.recovery_max_heading_diff,
+            .thresholds = VerificationThresholds::local_from(config)
+        };
+    }
+
+    [[nodiscard]] static ConstellationSearchPolicy tracking_recovery_global(
+        const LoopClosureConfig& config
+    ) noexcept {
+        return ConstellationSearchPolicy{
+            .min_landmark_age_frames = 0,
+            .min_query_track_hits = config.recovery_min_query_track_hits,
+            .max_candidate_heading_diff = config.recovery_max_heading_diff,
+            .max_verification_heading_diff = config.recovery_max_heading_diff,
+            .thresholds = VerificationThresholds::global_from(config)
+        };
+    }
 };
 
 // Outcome of a single local or global constellation search (hypothesis clustering + verification).
