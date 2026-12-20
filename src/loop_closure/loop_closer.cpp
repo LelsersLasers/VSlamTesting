@@ -269,6 +269,7 @@ LoopClosureResult LoopCloser::evaluate(
             tracks,
             predicted_odometry,
             landmarks,
+            this->lap_tracker_.has_completed_lap(),
             this->config_,
             recovery_result,
             this->total_candidates_evaluated_,

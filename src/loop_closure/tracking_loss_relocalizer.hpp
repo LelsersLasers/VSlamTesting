@@ -53,10 +53,14 @@ public:
     }
 
     // Evaluates one frame while tracking-loss recovery is active, populating `result`.
+    // When `lap_completed` is false and healthy local VO runs for `recovery_open_loop_fallback_frames`
+    // without a map match (e.g. car drove past all Lap-1 cones into unmapped track), gracefully
+    // releases recovery mode instead of deadlocking.
     void evaluate(
         std::span<const tracking::ConeTrack> tracks,
         const odometry::OdometryResult& predicted_odometry,
         std::span<const mapping::GlobalLandmark> landmarks,
+        bool lap_completed,
         const LoopClosureConfig& config,
         LoopClosureResult& result,
         size_t& total_candidates_evaluated,
@@ -96,6 +100,8 @@ private:
 
     std::optional<PendingRecoveryHypothesis> pending_{};
     std::optional<uint64_t> last_recovered_frame_{};
+    uint32_t consecutive_unmatched_vo_frames_{0};
+    geometry::Pose2d accumulated_fallback_vo_delta_{geometry::Pose2d::identity()};
     size_t total_recoveries_verified_{0};
 };
 

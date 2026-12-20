@@ -456,6 +456,11 @@ void load_loop_closure_config(MapReader& top, SystemConfig& cfg) {
                 lc.recovery_temporal_yaw_tol
             );
             in.read_scalar_ge(
+                "recovery_open_loop_fallback_frames",
+                lc.recovery_open_loop_fallback_frames,
+                uint32_t{0}
+            );
+            in.read_scalar_ge(
                 "recovery_reassociation_grace_frames",
                 lc.recovery_reassociation_grace_frames,
                 uint64_t{0}

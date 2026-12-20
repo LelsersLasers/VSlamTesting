@@ -219,6 +219,8 @@ void test_top_level_yaml_strict_and_matches_defaults() {
                 def.loop_closure.recovery_min_query_track_hits &&
             loaded.loop_closure.recovery_local_min_consistent_frames ==
                 def.loop_closure.recovery_local_min_consistent_frames &&
+            loaded.loop_closure.recovery_open_loop_fallback_frames ==
+                def.loop_closure.recovery_open_loop_fallback_frames &&
             loaded.loop_closure.recovery_reassociation_grace_frames ==
                 def.loop_closure.recovery_reassociation_grace_frames,
         "loop_closure recovery integer defaults"

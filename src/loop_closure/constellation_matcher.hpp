@@ -152,10 +152,7 @@ struct ConstellationSearchPolicy {
                 .min_verified_inliers = config.min_verified_inliers,
                 .max_verified_rms_residual =
                     std::min(config.max_verified_rms_residual, config.recovery_max_rms_residual),
-                .ambiguous_cost_ratio_margin = std::max(
-                    config.ambiguous_cost_ratio_margin,
-                    config.global_reloc_ambiguous_cost_ratio_margin
-                )
+                .ambiguous_cost_ratio_margin = config.ambiguous_cost_ratio_margin
             }
         };
     }
@@ -166,20 +163,10 @@ struct ConstellationSearchPolicy {
         return ConstellationSearchPolicy{
             .min_landmark_age_frames = 0,
             .min_query_track_hits = config.recovery_min_query_track_hits,
-            .max_candidate_heading_diff = config.recovery_max_heading_diff,
-            .max_verification_heading_diff = config.recovery_max_heading_diff,
-            .thresholds = VerificationThresholds{
-                .min_verified_inliers =
-                    std::max(config.min_verified_inliers, config.global_reloc_min_inliers),
-                .max_verified_rms_residual = std::min(
-                    std::min(config.max_verified_rms_residual, config.global_reloc_max_rms_residual),
-                    config.recovery_max_rms_residual
-                ),
-                .ambiguous_cost_ratio_margin = std::max(
-                    config.ambiguous_cost_ratio_margin,
-                    config.global_reloc_ambiguous_cost_ratio_margin
-                )
-            }
+            .max_candidate_heading_diff = config.max_candidate_heading_diff,
+            .max_verification_heading_diff = config.max_verification_heading_diff,
+            .allow_open_frontier = false,
+            .thresholds = VerificationThresholds::global_from(config)
         };
     }
 };
