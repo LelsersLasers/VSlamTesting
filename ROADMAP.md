@@ -103,7 +103,7 @@
 - [x] Warm-start optimization from the previous solution
 - [x] Timestamp/frame-ID every result and expose the latest processed frame per stage
 - [x] Monitor detection, association, optimization, and end-to-end latency
-- [ ] Handle temporary tracking loss and attempt relocalization using mapped cones
+- [x] Handle temporary tracking loss and attempt relocalization using mapped cones
 
 **Done when:** the pipeline processes frames cleanly and the estimator continuously updates a consistent map.
 

@@ -29,6 +29,7 @@
 #include "perception/yolo_cone_detector.hpp"
 #include "tracking/cone_tracker.hpp"
 #include "pipeline/snapshot_builder.hpp"
+#include "pipeline/vslam_pipeline.hpp"
 #include "utils/ids.hpp"
 #include "utils/quantities.hpp"
 
@@ -1465,10 +1466,13 @@ void test_real_video_full_lap_loop_closure() {
     double max_post_lap_ms = 0.0;
 
     std::unordered_map<utils::LandmarkId, utils::Position2d> lap1_closed_landmarks;
+    std::vector<std::vector<camera::LocalConeObservation>> cached_video_obs;
+    cached_video_obs.reserve(max_frames);
     for (int32_t f = 0; f < max_frames && cap.read(frame); ++f) {
         const cv::Mat masked = roi_mask.apply(frame);
         const auto dets = detector.detect(masked);
         const auto obs = local_mapper.project(dets);
+        cached_video_obs.push_back(obs);
         const auto tr =
             tracker.update(obs, utils::FrameIndex{static_cast<uint64_t>(f + 1)}, dt);
 
@@ -1588,6 +1592,55 @@ void test_real_video_full_lap_loop_closure() {
     EXPECT_TRUE(p95_ms < 12.0);
     EXPECT_TRUE(max_odo_map_slam_ms < 25.0);
     EXPECT_TRUE(max_post_lap_ms < 10.0);
+
+    // Replay the exact same real-video YOLO observations through VslamPipeline with a 10-frame
+    // Lap-2 blackout (frames 800..809) and verify mapped-cone recovery without landmark duplication.
+    const perception::RoiConfig roi_cfg = config::load_roi_config(config_root);
+    auto recovery_pipe = pipeline::VslamPipeline::create_without_detector(cal, roi_cfg);
+    bool saw_lost = false;
+    bool saw_relocalizing = false;
+    bool recovered_on_lap2 = false;
+    pipeline::PipelineStepResult last_rec_step{};
+    const std::vector<camera::LocalConeObservation> empty_obs{};
+    for (size_t i = 0; i < cached_video_obs.size(); ++i) {
+        const uint64_t f_num = static_cast<uint64_t>(i + 1);
+        const bool in_blackout = (f_num >= 800 && f_num <= 809);
+        last_rec_step = recovery_pipe.step_with_observations(
+            in_blackout ? empty_obs : cached_video_obs[i],
+            utils::FrameIndex{f_num},
+            dt,
+            false
+        );
+        if (last_rec_step.predicted_odometry.estimator_state == odometry::EstimatorState::Lost) {
+            saw_lost = true;
+        }
+        if (last_rec_step.loop_closure.is_relocalizing) {
+            saw_relocalizing = true;
+        }
+        if (f_num > 809 && last_rec_step.loop_closure.relocalized_from_tracking_loss) {
+            recovered_on_lap2 = true;
+        }
+    }
+    const double final_pose_err_m = utils::siValue(utils::distance(
+        last_rec_step.slam.current_pose.translation,
+        last_slam_res.current_pose.translation
+    ));
+    std::println(
+        "[Video Lap-2 Blackout Recovery (f=800..809)] saw_lost={} saw_reloc={} recovered={} confirmed_lms={} final_cost={:.1f} final_pose_err={:.3f}m",
+        saw_lost,
+        saw_relocalizing,
+        recovered_on_lap2,
+        last_rec_step.map.diagnostics.confirmed_landmarks,
+        last_rec_step.slam.diagnostics.final_cost,
+        final_pose_err_m
+    );
+    EXPECT_TRUE(saw_lost);
+    EXPECT_TRUE(saw_relocalizing);
+    EXPECT_TRUE(recovered_on_lap2);
+    EXPECT_TRUE(last_rec_step.map.diagnostics.confirmed_landmarks <=
+                last_map_res.map.diagnostics.confirmed_landmarks + 3);
+    EXPECT_TRUE(last_rec_step.slam.diagnostics.final_cost < 100.0);
+    EXPECT_TRUE(final_pose_err_m < 0.50);
 }
 
 } // namespace
