@@ -54,7 +54,7 @@ void draw_workspace(
     const FrameTexture& bev_tex,
     const VisionFrameData& vision_snapshot,
     const SlamFrameData& slam_snapshot,
-    const DisplayLatencyTracker& display_latency_tracker,
+    const utils::LatencyStats& display_e2e_stats,
     const camera::CameraCalibration& calibration,
     const UiConfig& ui_config,
     std::atomic<bool>& paused,
@@ -89,8 +89,7 @@ void draw_workspace(
         draw_top_latency_summary(
             vision_snapshot,
             slam_snapshot,
-            display_latency_tracker,
-            ui_config
+            display_e2e_stats
         );
         ImGui::Separator();
 
@@ -161,8 +160,7 @@ void draw_workspace(
             draw_latency_monitor_panel(
                 vision_snapshot,
                 slam_snapshot,
-                display_latency_tracker,
-                ui_config,
+                display_e2e_stats,
                 is_paused
             );
         }
@@ -284,7 +282,7 @@ bool Viewer::run() {
     LocalMapDisplayOptions local_map_options{};
     GlobalMapDisplayOptions global_map_options{};
     Track3dDisplayOptions track_3d_options{};
-    DisplayLatencyTracker display_latency_tracker(this->ui_config.latency_window_frames);
+    utils::RollingLatencyWindow display_e2e_window(this->ui_config.latency_window_frames);
     bool telemetry_expanded = false;
     bool latency_expanded = false;
 
@@ -316,10 +314,7 @@ bool Viewer::run() {
                 active_vision_snapshot->frame_captured_at,
                 std::chrono::steady_clock::now()
             );
-            display_latency_tracker.record(
-                display_e2e_ms,
-                active_slam_snapshot->latency.frame_budget_ms
-            );
+            display_e2e_window.record(display_e2e_ms);
         }
         draw_workspace(
             original_tex,
@@ -327,7 +322,7 @@ bool Viewer::run() {
             bev_tex,
             *active_vision_snapshot,
             *active_slam_snapshot,
-            display_latency_tracker,
+            display_e2e_window.stats(),
             this->calibration,
             this->ui_config,
             this->paused,

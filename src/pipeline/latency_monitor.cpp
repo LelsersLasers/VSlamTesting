@@ -1,8 +1,5 @@
 #include "pipeline/latency_monitor.hpp"
 
-#include <algorithm>
-#include <cmath>
-
 namespace pipeline {
 
 PipelineLatencyMonitor::PipelineLatencyMonitor(size_t window_frames)
@@ -14,8 +11,7 @@ PipelineLatencyMonitor::PipelineLatencyMonitor(size_t window_frames)
       optimization_all_(window_frames),
       optimization_solve_(window_frames),
       planning_(window_frames),
-      end_to_end_(window_frames),
-      overruns_(window_frames) {}
+      end_to_end_(window_frames) {}
 
 void PipelineLatencyMonitor::record(
     utils::FrameIndex frame_index,
@@ -36,10 +32,7 @@ void PipelineLatencyMonitor::record(
         this->latest_planned_frame_index_ = frame_index;
     }
     this->end_to_end_.record(timings.pipeline_ms);
-    this->overruns_.record(timings.over_budget());
 
-    this->latest_frame_budget_ms_ =
-        std::isfinite(timings.frame_budget_ms) ? std::max(0.0, timings.frame_budget_ms) : 0.0;
     this->optimized_latest_frame_ = timings.optimized_this_frame;
     this->reconstructed_track_latest_frame_ = timings.reconstructed_track_this_frame;
     this->latest_frame_index_ = frame_index;
@@ -55,9 +48,7 @@ void PipelineLatencyMonitor::reset() noexcept {
     this->optimization_solve_.reset();
     this->planning_.reset();
     this->end_to_end_.reset();
-    this->overruns_.reset();
 
-    this->latest_frame_budget_ms_ = 0.0;
     this->optimized_latest_frame_ = false;
     this->reconstructed_track_latest_frame_ = false;
     this->latest_frame_index_ = utils::FrameIndex{};
@@ -66,6 +57,7 @@ void PipelineLatencyMonitor::reset() noexcept {
 }
 
 PipelineLatencySummary PipelineLatencyMonitor::summary() const {
+    const utils::LatencyStats e2e = this->end_to_end_.stats();
     return PipelineLatencySummary{
         .detection = this->detection_.stats(),
         .tracking_association = this->tracking_association_.stats(),
@@ -75,14 +67,11 @@ PipelineLatencySummary PipelineLatencyMonitor::summary() const {
         .optimization_all = this->optimization_all_.stats(),
         .optimization_solve = this->optimization_solve_.stats(),
         .planning = this->planning_.stats(),
-        .end_to_end = this->end_to_end_.stats(),
-        .latest_frame_budget_ms = this->latest_frame_budget_ms_,
+        .end_to_end = e2e,
         .optimized_latest_frame = this->optimized_latest_frame_,
         .reconstructed_track_latest_frame = this->reconstructed_track_latest_frame_,
-        .total_frames = this->end_to_end_.total_samples(),
-        .window_frames = this->overruns_.window_samples(),
-        .window_overrun_count = this->overruns_.window_overruns(),
-        .total_overrun_count = this->overruns_.total_overruns(),
+        .total_frames = e2e.total_samples,
+        .window_frames = e2e.window_samples,
         .latest_frame_index = this->latest_frame_index_,
         .latest_optimized_frame_index = this->latest_optimized_frame_index_,
         .latest_planned_frame_index = this->latest_planned_frame_index_

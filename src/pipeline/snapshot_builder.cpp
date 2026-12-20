@@ -158,13 +158,10 @@ namespace {
         .planning = summary.planning,
         .pipeline_e2e = summary.end_to_end,
         .overlay_and_snapshot_ms = std::max(0.0, overlay_and_snapshot_ms),
-        .frame_budget_ms = summary.latest_frame_budget_ms,
         .optimized_this_frame = summary.optimized_latest_frame,
         .reconstructed_track_this_frame = summary.reconstructed_track_latest_frame,
         .total_frames = summary.total_frames,
         .window_frames = summary.window_frames,
-        .window_overrun_count = summary.window_overrun_count,
-        .total_overrun_count = summary.total_overrun_count,
         .latest_optimized_frame = summary.latest_optimized_frame_index.value,
         .latest_planned_frame = summary.latest_planned_frame_index.value
     };

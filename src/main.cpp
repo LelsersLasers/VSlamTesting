@@ -76,15 +76,7 @@ struct CliOptions {
 }
 
 void print_headless_latency_report(const pipeline::PipelineLatencySummary& lat) {
-    const double budget_ms = lat.latest_frame_budget_ms;
-    const double overrun_pct = 100.0 * lat.total_overrun_ratio();
-    const double eff_fps = lat.effective_fps();
-
-    std::println(
-        "Latency (ms, win={}, budget={:.2f} ms):",
-        lat.window_frames,
-        budget_ms
-    );
+    std::println("Latency (ms, win={}):", lat.window_frames);
     std::println(
         "  Detection    | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f}",
         lat.detection.run_mean_ms,
@@ -125,15 +117,11 @@ void print_headless_latency_report(const pipeline::PipelineLatencySummary& lat) 
         lat.planning.run_max_ms
     );
     std::println(
-        "  End-to-End   | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f} | overruns: {}/{} ({:.1f}%) | rate: {:.1f} Hz",
+        "  End-to-End   | avg: {:6.2f} | p50: {:6.2f} | p95: {:6.2f} | max: {:6.2f}",
         lat.end_to_end.run_mean_ms,
         lat.end_to_end.p50_ms,
         lat.end_to_end.p95_ms,
-        lat.end_to_end.run_max_ms,
-        lat.total_overrun_count,
-        lat.total_frames,
-        overrun_pct,
-        eff_fps
+        lat.end_to_end.run_max_ms
     );
 }
 

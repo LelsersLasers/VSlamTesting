@@ -64,7 +64,6 @@ struct UiConfig {
     utils::Speed max_color_speed{utils::speed(15.0)};
     utils::Length max_rail_segment_length{utils::length(11.0)};
     size_t latency_window_frames{120};
-    double latency_budget_warning_ratio{0.80};
     utils::ConeGeometryConfig cone_geometry{};
 
     LocalMapUiConfig local_map{};

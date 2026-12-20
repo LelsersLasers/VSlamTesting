@@ -124,12 +124,12 @@ void test_stage_clock_monotonic_and_non_negative() {
     VSLAM_EXPECT_NEAR(utils::elapsed_ms(t1, t0), 0.0, 1e-12);
 }
 
-void test_pipeline_latency_monitor_stages_solves_and_overruns() {
+void test_pipeline_latency_monitor_stages_and_solves() {
     pipeline::PipelineLatencyMonitor monitor(3);
     VSLAM_EXPECT_EQ(monitor.window_capacity(), size_t{3});
     VSLAM_EXPECT_EQ(monitor.summary().total_frames, uint64_t{0});
 
-    // Frame 1: solve frame that overruns 33.3 ms budget.
+    // Frame 1: solve frame.
     monitor.record(
         utils::FrameIndex{1},
         pipeline::FrameTimings{
@@ -140,12 +140,11 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
             .optimization_ms = 8.0,
             .planning_ms = 1.0,
             .pipeline_ms = 40.0,
-            .frame_budget_ms = 33.3,
             .optimized_this_frame = true,
             .reconstructed_track_this_frame = true
         }
     );
-    // Frame 2: non-solve, skipped planning, within budget.
+    // Frame 2: non-solve, skipped planning.
     monitor.record(
         utils::FrameIndex{2},
         pipeline::FrameTimings{
@@ -156,12 +155,11 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
             .optimization_ms = 0.05,
             .planning_ms = 0.0,
             .pipeline_ms = 12.0,
-            .frame_budget_ms = 33.3,
             .optimized_this_frame = false,
             .reconstructed_track_this_frame = false
         }
     );
-    // Frame 3: non-solve, within budget.
+    // Frame 3: non-solve.
     monitor.record(
         utils::FrameIndex{3},
         pipeline::FrameTimings{
@@ -172,12 +170,11 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
             .optimization_ms = 0.05,
             .planning_ms = 0.8,
             .pipeline_ms = 15.0,
-            .frame_budget_ms = 33.3,
             .optimized_this_frame = false,
             .reconstructed_track_this_frame = true
         }
     );
-    // Frame 4: solve frame within budget; evicts Frame 1's overrun from the 3-frame rolling window.
+    // Frame 4: solve frame; evicts Frame 1 from the 3-frame rolling window.
     monitor.record(
         utils::FrameIndex{4},
         pipeline::FrameTimings{
@@ -188,7 +185,6 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
             .optimization_ms = 6.0,
             .planning_ms = 0.5,
             .pipeline_ms = 16.0,
-            .frame_budget_ms = 33.3,
             .optimized_this_frame = true,
             .reconstructed_track_this_frame = true
         }
@@ -197,10 +193,6 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
     const pipeline::PipelineLatencySummary s = monitor.summary();
     VSLAM_EXPECT_EQ(s.total_frames, uint64_t{4});
     VSLAM_EXPECT_EQ(s.window_frames, size_t{3});
-    VSLAM_EXPECT_EQ(s.window_overrun_count, uint64_t{0});
-    VSLAM_EXPECT_EQ(s.total_overrun_count, uint64_t{1});
-    VSLAM_EXPECT_NEAR(s.total_overrun_ratio(), 0.25, 1e-12);
-    VSLAM_EXPECT_NEAR(s.window_overrun_ratio(), 0.0, 1e-12);
 
     // Combined association window holds frames {2, 3, 4}: {3.0, 4.0, 1.0}.
     VSLAM_EXPECT_NEAR(s.association.latest_ms, 1.0, 1e-12);
@@ -215,18 +207,16 @@ void test_pipeline_latency_monitor_stages_solves_and_overruns() {
     VSLAM_EXPECT_NEAR(s.optimization_solve.latest_ms, 6.0, 1e-12);
     VSLAM_EXPECT_NEAR(s.optimization_solve.run_max_ms, 8.0, 1e-12);
 
-    // Stage frame IDs and effective FPS.
+    // Stage frame IDs and end-to-end window stats.
     VSLAM_EXPECT_EQ(s.latest_frame_index.value, uint64_t{4});
     VSLAM_EXPECT_EQ(s.latest_optimized_frame_index.value, uint64_t{4});
     VSLAM_EXPECT_EQ(s.latest_planned_frame_index.value, uint64_t{4});
     VSLAM_EXPECT_NEAR(s.end_to_end.window_mean_ms, (12.0 + 15.0 + 16.0) / 3.0, 1e-12);
-    VSLAM_EXPECT_NEAR(s.effective_fps(), 1000.0 / ((12.0 + 15.0 + 16.0) / 3.0), 1e-9);
-    VSLAM_EXPECT_NEAR(s.latest_budget_utilization(), 16.0 / 33.3, 1e-12);
+    VSLAM_EXPECT_NEAR(s.end_to_end.run_max_ms, 40.0, 1e-12);
 
     monitor.reset();
     const pipeline::PipelineLatencySummary cleared = monitor.summary();
     VSLAM_EXPECT_EQ(cleared.total_frames, uint64_t{0});
-    VSLAM_EXPECT_EQ(cleared.total_overrun_count, uint64_t{0});
     VSLAM_EXPECT_EQ(cleared.latest_frame_index.value, uint64_t{0});
     VSLAM_EXPECT_EQ(cleared.latest_optimized_frame_index.value, uint64_t{0});
 }
@@ -242,7 +232,6 @@ void test_vslam_pipeline_and_snapshot_builder_latency_integration() {
     pipeline::UiSnapshotBuilder snapshot_builder;
 
     const utils::Duration dt = utils::duration(1.0 / 30.0);
-    const double expected_budget_ms = 1000.0 / 30.0;
     uint64_t expected_solves = 0;
     pipeline::PipelineStepResult last_step{};
 
@@ -267,7 +256,6 @@ void test_vslam_pipeline_and_snapshot_builder_latency_integration() {
         VSLAM_EXPECT_TRUE(std::isfinite(t.map_association_ms) && t.map_association_ms >= 0.0);
         VSLAM_EXPECT_TRUE(std::isfinite(t.optimization_ms) && t.optimization_ms >= 0.0);
         VSLAM_EXPECT_TRUE(std::isfinite(t.planning_ms) && t.planning_ms >= 0.0);
-        VSLAM_EXPECT_NEAR(t.frame_budget_ms, expected_budget_ms, 1e-9);
         VSLAM_EXPECT_TRUE(t.optimized_this_frame == last_step.slam.diagnostics.optimized_this_frame);
 
         const double stage_sum =
@@ -282,7 +270,6 @@ void test_vslam_pipeline_and_snapshot_builder_latency_integration() {
     VSLAM_EXPECT_EQ(summary.optimization_solve.total_samples, expected_solves);
     VSLAM_EXPECT_EQ(summary.optimization_all.total_samples, uint64_t{6});
     VSLAM_EXPECT_EQ(summary.end_to_end.total_samples, uint64_t{6});
-    VSLAM_EXPECT_NEAR(summary.latest_frame_budget_ms, expected_budget_ms, 1e-9);
 
     const cv::Mat dummy_bgr(16, 16, CV_8UC3, cv::Scalar(10, 20, 30));
     const utils::SteadyTimePoint capture_t =
@@ -303,7 +290,6 @@ void test_vslam_pipeline_and_snapshot_builder_latency_integration() {
     VSLAM_EXPECT_EQ(slam_snap->latency.total_frames, uint64_t{6});
     VSLAM_EXPECT_EQ(slam_snap->latency.optimization_solve.total_samples, expected_solves);
     VSLAM_EXPECT_TRUE(slam_snap->latency.overlay_and_snapshot_ms >= 1.25);
-    VSLAM_EXPECT_NEAR(slam_snap->latency.frame_budget_ms, expected_budget_ms, 1e-9);
 
     vslam.reset();
     VSLAM_EXPECT_EQ(vslam.latency_summary().total_frames, uint64_t{0});
@@ -314,7 +300,7 @@ void test_vslam_pipeline_and_snapshot_builder_latency_integration() {
 int main() {
     test_rolling_latency_window_exact_stats_and_eviction();
     test_stage_clock_monotonic_and_non_negative();
-    test_pipeline_latency_monitor_stages_solves_and_overruns();
+    test_pipeline_latency_monitor_stages_and_solves();
     test_vslam_pipeline_and_snapshot_builder_latency_integration();
     if (test_harness::failure_count() > 0) {
         std::println(

@@ -82,28 +82,4 @@ LatencyStats RollingLatencyWindow::stats() const {
     return out;
 }
 
-RollingOverrunCounter::RollingOverrunCounter(size_t capacity)
-    : ring_(std::max<size_t>(1, capacity), uint8_t{0}) {}
-
-void RollingOverrunCounter::record(bool over_budget) noexcept {
-    const uint8_t flag = over_budget ? uint8_t{1} : uint8_t{0};
-    if (this->window_count_ == this->ring_.size()) {
-        this->window_overruns_ -= this->ring_[this->write_index_];
-    } else {
-        ++this->window_count_;
-    }
-    this->ring_[this->write_index_] = flag;
-    this->write_index_ = (this->write_index_ + 1) % this->ring_.size();
-    this->window_overruns_ += flag;
-    this->total_overruns_ += flag;
-}
-
-void RollingOverrunCounter::reset() noexcept {
-    std::ranges::fill(this->ring_, uint8_t{0});
-    this->write_index_ = 0;
-    this->window_count_ = 0;
-    this->window_overruns_ = 0;
-    this->total_overruns_ = 0;
-}
-
 } // namespace utils

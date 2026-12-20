@@ -14,7 +14,6 @@
 #include "camera/camera_calibration.hpp"
 #include "camera/ground_projector.hpp"
 #include "ui/ground_bev_projector.hpp"
-#include "ui/latency_panel.hpp"
 #include "ui/map_canvas.hpp"
 #include "ui/perspective_viewport.hpp"
 #include "utils/cone_types.hpp"
@@ -356,40 +355,6 @@ bool test_map_viewport_orientations_and_inverse() {
     return true;
 }
 
-bool test_display_latency_tracker() {
-    ui::DisplayLatencyTracker tracker(3);
-    if (tracker.total_frames() != 0 || !tracker.stats().empty()) {
-        std::println(stderr, "Expected DisplayLatencyTracker to initialize empty");
-        return false;
-    }
-
-    tracker.record(50.0, 33.3); // overrun
-    tracker.record(10.0, 33.3);
-    tracker.record(20.0, 33.3);
-    tracker.record(30.0, 33.3); // evicts 50.0 overrun from 3-frame window
-
-    const utils::LatencyStats s = tracker.stats();
-    if (tracker.total_frames() != 4 ||
-        tracker.window_frames() != 3 ||
-        tracker.window_overrun_count() != 0 ||
-        tracker.total_overrun_count() != 1 ||
-        !approx_eq(s.window_mean_ms, 20.0, 1.0e-9) ||
-        !approx_eq(s.p50_ms, 20.0, 1.0e-9) ||
-        !approx_eq(s.run_max_ms, 50.0, 1.0e-9)) {
-        std::println(stderr, "DisplayLatencyTracker rolling stats/overrun eviction mismatch");
-        return false;
-    }
-
-    tracker.reset();
-    if (tracker.total_frames() != 0 ||
-        tracker.window_overrun_count() != 0 ||
-        tracker.total_overrun_count() != 0) {
-        std::println(stderr, "DisplayLatencyTracker reset failed");
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 int main() {
@@ -406,9 +371,6 @@ int main() {
         return EXIT_FAILURE;
     }
     if (!test_map_viewport_orientations_and_inverse()) {
-        return EXIT_FAILURE;
-    }
-    if (!test_display_latency_tracker()) {
         return EXIT_FAILURE;
     }
 

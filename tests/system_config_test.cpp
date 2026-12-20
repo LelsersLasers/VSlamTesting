@@ -50,18 +50,6 @@ void test_top_level_yaml_strict_and_matches_defaults() {
         "latency_window_frames matches default"
     );
     expect_near(
-        loaded.runtime.latency_budget_warning_ratio,
-        def.runtime.latency_budget_warning_ratio,
-        1e-12,
-        "latency_budget_warning_ratio"
-    );
-    expect_near(
-        loaded.ui.latency_budget_warning_ratio,
-        def.ui.latency_budget_warning_ratio,
-        1e-12,
-        "ui.latency_budget_warning_ratio"
-    );
-    expect_near(
         utils::siValue(loaded.cone_geometry.small_height),
         utils::siValue(def.cone_geometry.small_height),
         1e-12,
@@ -487,14 +475,6 @@ void test_validation_and_error_handling() {
             (void)config::load_system_config(bad_win, config::ConfigLoadMode::AllowDefaults);
         },
         "zero runtime.latency_window_frames rejected"
-    );
-
-    expect_throws(
-        [] {
-            const YAML::Node bad_ratio = YAML::Load("runtime:\n  latency_budget_warning_ratio: 1.5\n");
-            (void)config::load_system_config(bad_ratio, config::ConfigLoadMode::AllowDefaults);
-        },
-        "out-of-range runtime.latency_budget_warning_ratio rejected"
     );
 }
 

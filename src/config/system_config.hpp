@@ -25,7 +25,6 @@ struct RuntimeConfig {
     std::string default_camera_config_path{"input/chalmers_fsg24_trackdrive/camera_config.yaml"};
     double fallback_fps_hz{24.0};
     size_t latency_window_frames{120};
-    double latency_budget_warning_ratio{0.80};
 };
 
 // Strictness mode for YAML loading.

@@ -162,7 +162,6 @@ void VslamPipeline::step_backend_and_record_latency(
 
     result.frame_index = result.predicted_odometry.frame_index;
     result.timings.pipeline_ms = clock.total_ms();
-    result.timings.frame_budget_ms = std::max(0.0, utils::siValue(dt) * 1000.0);
     this->latency_monitor_.record(result.frame_index, result.timings);
 }
 

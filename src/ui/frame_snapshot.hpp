@@ -234,22 +234,12 @@ struct UiLatencySnapshot {
     utils::LatencyStats pipeline_e2e{};
 
     double overlay_and_snapshot_ms{0.0};
-    double frame_budget_ms{0.0};
     bool optimized_this_frame{false};
     bool reconstructed_track_this_frame{false};
     uint64_t total_frames{0};
     size_t window_frames{0};
-    uint64_t window_overrun_count{0};
-    uint64_t total_overrun_count{0};
     uint64_t latest_optimized_frame{0};
     uint64_t latest_planned_frame{0};
-
-    [[nodiscard]] constexpr double effective_fps() const noexcept {
-        if (this->pipeline_e2e.window_mean_ms <= 0.0) {
-            return 0.0;
-        }
-        return 1000.0 / this->pipeline_e2e.window_mean_ms;
-    }
 };
 
 // Immutable, versioned per-frame snapshot of video frames and local tracks published to the UI.
