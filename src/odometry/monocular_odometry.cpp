@@ -101,6 +101,36 @@ void MonocularOdometry::reset() noexcept {
     this->velocity_filter.reset();
 }
 
+void MonocularOdometry::mark_latest_node_unlocalized() noexcept {
+    this->current_state = EstimatorState::Lost;
+    if (this->trajectory_nodes.empty()) {
+        return;
+    }
+    TrajectoryNode& node = this->trajectory_nodes.back();
+    node.estimator_state = EstimatorState::Lost;
+    node.pose_observable = false;
+    node.odometry_chain_broken = true;
+}
+
+void MonocularOdometry::apply_relocalized_pose(
+    const geometry::Pose2d& world_pose,
+    const geometry::WorldPoseCovariance3d& world_cov
+) noexcept {
+    this->current_state = EstimatorState::Tracking;
+    this->consecutive_failures = 0;
+    this->has_received_valid_update = true;
+    if (this->trajectory_nodes.empty()) {
+        return;
+    }
+    TrajectoryNode& node = this->trajectory_nodes.back();
+    node.world_from_vehicle = world_pose;
+    node.pose_covariance = world_cov;
+    node.estimator_state = EstimatorState::Tracking;
+    node.pose_observable = true;
+    node.odometry_chain_broken = true;
+    this->last_valid_frame = node.frame_index;
+}
+
 OdometryResult MonocularOdometry::handle_unobservable_scale(
     utils::FrameIndex frame_index
 ) noexcept {
@@ -142,6 +172,8 @@ OdometryResult MonocularOdometry::handle_initial_frame(
         .instantaneous_yaw_rate = utils::angularSpeed(0.0),
         .smoothed_yaw_rate = utils::angularSpeed(0.0),
         .pose_observable = false,
+        .estimator_state = EstimatorState::Initializing,
+        .odometry_chain_broken = false,
         .inlier_count = 0
     };
     this->trajectory_nodes.push_back(anchor_node);
@@ -333,6 +365,8 @@ OdometryResult MonocularOdometry::update(
         .instantaneous_yaw_rate = step.inst_yaw_rate,
         .smoothed_yaw_rate = this->velocity_filter.yaw_rate(),
         .pose_observable = step.pose_observable,
+        .estimator_state = this->current_state,
+        .odometry_chain_broken = (this->current_state == EstimatorState::Lost),
         .inlier_count = reg_res.inlier_count
     };
     this->trajectory_nodes.push_back(node);

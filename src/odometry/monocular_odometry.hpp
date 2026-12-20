@@ -61,6 +61,8 @@ struct TrajectoryNode {
     utils::AngularSpeed smoothed_yaw_rate{utils::angularSpeed(0.0)};
 
     bool pose_observable{false};
+    EstimatorState estimator_state{EstimatorState::Initializing};
+    bool odometry_chain_broken{false};
     size_t inlier_count{0};
 };
 
@@ -112,6 +114,17 @@ public:
 
     // Resets the trajectory and estimator state back to the initial world origin.
     void reset() noexcept;
+
+    // Marks the latest trajectory node as globally unlocalized while awaiting map relocalization
+    // (preserving relative_motion/velocity filter updates for local motion propagation).
+    void mark_latest_node_unlocalized() noexcept;
+
+    // Re-anchors the latest trajectory node to a verified map-relocalized SE(2) pose and
+    // marks an odometry-chain discontinuity across the preceding lost span.
+    void apply_relocalized_pose(
+        const geometry::Pose2d& world_pose,
+        const geometry::WorldPoseCovariance3d& world_cov
+    ) noexcept;
 
     // Returns the full sequence of historical trajectory nodes anchored at $T_{w \leftarrow v_0} = (0, 0, 0)$.
     [[nodiscard]] const std::vector<TrajectoryNode>& trajectory() const noexcept {
