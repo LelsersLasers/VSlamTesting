@@ -161,10 +161,10 @@ This document provides a condensed, implementation-faithful mathematical referen
   \draw[fb] ([xshift=6mm]map.south) -- ++(0,-4.2mm) -| node[pos=0.25,below=1pt,lbl]{post-assoc.\ matches $\to$ \code{LapTracker}} ([xshift=-5mm]lc.south);
 
   % Snapshot publication
-  \draw[arr,color=SlateGray] (plan.south) |- (snap.west);
+  \draw[arr,color=SlateGray] (plan.south) -- (plan.south |- snap.north);
   \draw[arr,color=SlateGray] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
   \draw[arr,color=SlateGray] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) |- (snap.east);
+  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) -- ([xshift=6mm]lc.south |- snap.north);
 
   % Thread enclosure (label positioned strictly outside above top-right border)
   \begin{scope}[on background layer]
