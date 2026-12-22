@@ -22,23 +22,14 @@
 \usepackage{algpseudocode}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
-\usepackage[hidelinks,colorlinks=true,linkcolor=NavyBlue,citecolor=NavyBlue,urlcolor=NavyBlue]{hyperref}
+\usepackage[hidelinks]{hyperref}
 
-% --- Palette ---
-\definecolor{NavyBlue}{HTML}{14365D}
-\definecolor{TealAccent}{HTML}{1B6B78}
-\definecolor{SlateGray}{HTML}{334155}
-\definecolor{LightTint}{HTML}{F1F5F9}
-\definecolor{WarmTint}{HTML}{FEF3C7}
-\definecolor{GreenTint}{HTML}{E6F4EA}
-\definecolor{RuleGray}{HTML}{CBD5E1}
-
-% --- KOMA-Script Heading & Spacing Compaction ---
-\setkomafont{disposition}{\sffamily\bfseries\color{NavyBlue}}
-\setkomafont{section}{\normalsize\sffamily\bfseries\color{NavyBlue}}
-\setkomafont{subsection}{\small\sffamily\bfseries\color{SlateGray}}
-\setkomafont{subsubsection}{\footnotesize\sffamily\bfseries\color{SlateGray}}
-\setkomafont{paragraph}{\footnotesize\sffamily\bfseries\color{SlateGray}}
+% --- KOMA-Script Heading & Spacing Compaction (Plain Classic Serif) ---
+\setkomafont{disposition}{\rmfamily\bfseries}
+\setkomafont{section}{\normalsize\rmfamily\bfseries}
+\setkomafont{subsection}{\small\rmfamily\bfseries}
+\setkomafont{subsubsection}{\footnotesize\rmfamily\bfseries}
+\setkomafont{paragraph}{\footnotesize\rmfamily\bfseries}
 \RedeclareSectionCommand[beforeskip=-1.1ex plus -0.3ex minus -0.2ex,afterskip=0.4ex plus 0.15ex]{section}
 \RedeclareSectionCommand[beforeskip=-0.85ex plus -0.25ex minus -0.15ex,afterskip=0.3ex plus 0.1ex]{subsection}
 \RedeclareSectionCommand[beforeskip=-0.6ex plus -0.15ex minus -0.1ex,afterskip=0.2ex]{subsubsection}
@@ -56,12 +47,11 @@
 
 % --- Running Header / Footer ---
 \clearpairofpagestyles
-\ihead{\scriptsize\sffamily\color{SlateGray} VSlamTesting Technical Report --- Monocular Cone SLAM \& Track Reconstruction}
-\ohead{\scriptsize\sffamily\color{SlateGray} Mathematical Formulations \& Algorithms}
-\cfoot{\scriptsize\sffamily\color{SlateGray} \thepage}
+\ihead{\scriptsize VSlamTesting Technical Report --- Monocular Cone SLAM \& Track Reconstruction}
+\ohead{\scriptsize Mathematical Formulations \& Algorithms}
+\cfoot{\scriptsize \thepage}
 \setkomafont{pageheadfoot}{\normalfont}
 \KOMAoptions{headsepline=0.4pt:\textwidth}
-\addtokomafont{headsepline}{\color{RuleGray}}
 
 % --- Mathematical Macros ---
 \newcommand{\R}{\mathbb{R}}
@@ -105,16 +95,15 @@
 % TITLE BLOCK & ABSTRACT
 % ============================================================================
 \thispagestyle{plain}
-{\noindent\color{NavyBlue}\rule{\linewidth}{1.6pt}}\vspace{4pt}
 \begin{center}
-  {\Large\sffamily\bfseries\color{NavyBlue}
+  {\Large\bfseries
     Monocular Vision-Only Cone SLAM and Track Reconstruction\\
     for Formula Student Driverless: Mathematical Formulations and Algorithms}\\[5pt]
-  {\small\sffamily Millan Kumar \quad$\cdot$\quad \code{VSlamTesting} Repository Technical Reference \quad$\cdot$\quad C++26 / Eigen3 / ONNX Runtime / \code{mp-units}}
+  {\small Millan Kumar \quad$\cdot$\quad \code{VSlamTesting} Repository Technical Reference \quad$\cdot$\quad C++26 / Eigen3 / ONNX Runtime / \code{mp-units}}
 \end{center}
-{\noindent\color{RuleGray}\rule{\linewidth}{0.6pt}}\vspace{2pt}
+\vspace{2pt}
 
-\noindent\textbf{\sffamily\small Abstract.}
+\noindent\textbf{Abstract.}
 This document provides a condensed, implementation-faithful mathematical reference for \code{VSlamTesting}: a purely monocular, vision-only cone Simultaneous Localization and Mapping (SLAM) and track reconstruction system for Formula Student Driverless (FSD) tracks. Operating strictly from prerecorded onboard video and calibrated camera geometry---with zero IMU, GNSS, wheel odometry, LiDAR, or vehicle-dynamics model---the pipeline executes seven synchronous per-frame stages across 15 acyclic C++26 static libraries: (i)~ROI-masked YOLOv9t detection and analytical ray-ground covariance propagation, (ii)~4D CWNA Kalman tracking with Jonker--Volgenant gated assignment and 4-pass ambiguity rejection, (iii)~pitch-decoupled non-holonomic $\SEtwo$ odometry with Schur-marginalized observability gating, (iv)~persistent Fisher-information mapping with clamped Binary Bayes 3D projective existence filtering, (v)~sparse factor-graph optimization via \code{SimplicialLDLT} Levenberg--Marquardt and in-place Takahashi marginal covariances, (vi)~2-cone baseline constellation loop closure, post-lap global relocalization, and 6-condition lap certification without pose-pose information double-counting, and (vii)~Bowyer--Watson Delaunay centerline search, Thomas/Sherman--Morrison $C^2$ cubic splines, and curvature-safe Lipschitz Frenet boundary corridors. Every formula, analytical Jacobian, loss kernel, and acceptance predicate below reflects the exact implementation verified by 14 CTest suites (99 tests) across 15 onboard FSD datasets.
 
 % --- Full-Width TikZ Pipeline & Architecture Figure ---
@@ -122,29 +111,29 @@ This document provides a condensed, implementation-faithful mathematical referen
 \centering
 \resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
-  font=\sffamily\scriptsize,
+  font=\scriptsize,
   node distance=12mm and 11mm,
-  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=11mm, inner sep=4pt},
-  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=11mm, inner sep=4pt},
-  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9.5mm, inner sep=4.5pt},
-  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, thick, color=NavyBlue},
-  fb/.style={-{Stealth[length=2.0mm,width=1.4mm]}, thick, dashed, color=TealAccent},
-  lbl/.style={font=\sffamily\tiny, color=SlateGray, fill=white, inner sep=1.2pt}
+  stage/.style={rectangle, rounded corners=1.5pt, draw=black!80, fill=black!3, semithick, align=center, minimum height=11mm, inner sep=4pt},
+  backend/.style={rectangle, rounded corners=1.5pt, draw=black!80, fill=black!7, semithick, align=center, minimum height=11mm, inner sep=4pt},
+  ui/.style={rectangle, rounded corners=1.5pt, draw=black!70, fill=white, semithick, align=center, minimum height=9.5mm, inner sep=4.5pt},
+  arr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, semithick, color=black!85},
+  fb/.style={-{Stealth[length=1.9mm,width=1.35mm]}, semithick, dashed, color=black!65},
+  lbl/.style={font=\tiny, color=black!80, fill=white, inner sep=1.2pt}
 ]
   % Row 1: Frontend
-  \node[stage, text width=26mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
-  \node[stage, right=of perc, text width=27mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
-  \node[stage, right=of proj, text width=28mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
-  \node[stage, right=of trk, text width=29mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
+  \node[stage, text width=27.5mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
+  \node[stage, right=of perc, text width=27.5mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
+  \node[stage, right=of proj, text width=28.5mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
+  \node[stage, right=of trk, text width=29.5mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
 
   % Row 2: Loop Closure, Global Map, SLAM, Planning
-  \node[backend, below=12mm of odo, text width=29mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\TrackLock / GlobalReloc};
-  \node[backend, left=of lc, text width=28mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
-  \node[backend, left=of map, text width=27mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC LDLT LM\\Takahashi Marginals};
-  \node[backend, left=of slam, text width=26mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
+  \node[backend, below=12mm of odo, text width=29.5mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\TrackLock / GlobalReloc};
+  \node[backend, left=of lc, text width=28.5mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
+  \node[backend, left=of map, text width=27.5mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC LDLT LM\\Takahashi Marginals};
+  \node[backend, left=of slam, text width=27.5mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
 
   % Row 3: Async UI Handoff
-  \node[ui, below=11mm of $(slam.south)!0.5!(map.south)$, text width=116mm] (snap)
+  \node[ui, below=11mm of $(slam.south)!0.5!(map.south)$, text width=128mm] (snap)
     {\textbf{Immutable Versioned Snapshots} (\code{shared\_ptr<const VisionFrameData>}, \code{SlamFrameData})\\[1.5pt]
      $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Thread GLFW/OpenGL/ImGui} (BEV IPM, 3D Chase/AR, 2D Map, Latency)};
 
@@ -163,15 +152,15 @@ This document provides a condensed, implementation-faithful mathematical referen
   \draw[fb] ([xshift=6mm]map.south) -- ++(0,-4.2mm) -| node[pos=0.25,below=1pt,lbl]{post-assoc.\ matches $\to$ \code{LapTracker}} ([xshift=-5mm]lc.south);
 
   % Snapshot publication
-  \draw[arr,color=SlateGray] (plan.south) |- (snap.west);
-  \draw[arr,color=SlateGray] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) |- (snap.east);
+  \draw[arr,color=black!65] (plan.south) |- (snap.west);
+  \draw[arr,color=black!65] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
+  \draw[arr,color=black!65] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
+  \draw[arr,color=black!65] ([xshift=6mm]lc.south) |- (snap.east);
 
   % Thread enclosure (label positioned strictly outside above top-right border)
   \begin{scope}[on background layer]
-    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
-    \node[font=\sffamily\tiny\bfseries, color=SlateGray, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
+    \node[draw=black!40, dashed, rounded corners=2pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
+    \node[font=\tiny\bfseries, color=black!70, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
       {Worker \code{std::jthread} (Synchronous \code{VslamPipeline::step})};
   \end{scope}
 \end{tikzpicture}%
@@ -651,7 +640,7 @@ Once closed-loop tracking is active (45-frame hold), active tracks already ownin
 When Phase~1 runs, open-loop bounds grow linearly with cumulative arc length $s_{\text{tot}}$ ($\Delta t_{\max}=\max(7.5,\min(14.3,0.035\,s_{\text{tot}}))\,\text{m}$, $\Delta\psi_{\max}=\max(10^\circ,\min(20^\circ,0.045^\circ s_{\text{tot}}))$), closed-loop translation bounds follow kinematic arc since last full $\SEtwo$ lock ($1.625+\sin(20^\circ)\Delta s_{\text{lock}}$ clamped to $[1.625,7.5]\,\text{m}$), and valid Phase-2 anchors require $\|T_1(\bar{\vect{p}}_v)-\bar{\vect{l}}_w\|_2\le 1.30\,\text{m}$.
 
 \paragraph{Acyclic Coordination and Zero Pose-Pose Double-Counting (\code{loop\_closer.cpp}).}
-Per frame, \code{step\_map\_with\_loop\_closure} executes strictly four acyclic steps: (1)~\code{loop\_closer.evaluate}, (2)~\code{global\_map.associate\_and\_fuse}, (3)~\code{loop\_closer.update\_post\_association}, and (4)~\code{global\_map.finalize\_frame}. \emph{No synthetic pose--pose loop-closure factor is ever injected into the factor graph}; verified correspondences force track-to-earlier-landmark handoff so loop closure enters \code{SlamBackend} exclusively through multi-pass raw vehicle-frame \code{Pose2dPoint2dFactor}s sharing a \code{LandmarkId}.
+Each frame runs \code{step\_map\_with\_loop\_closure} in four acyclic steps: (1)~\code{loop\_closer.evaluate}, (2)~\code{global\_map.associate\_and\_fuse}, (3)~\code{loop\_closer.update\_post\_association}, and (4)~\code{global\_map.finalize\_frame}. \emph{No synthetic pose--pose loop-closure factor is ever injected into the factor graph}; verified correspondences force track-to-earlier-landmark handoff so loop closure enters \code{SlamBackend} exclusively through multi-pass raw vehicle-frame \code{Pose2dPoint2dFactor}s sharing a \code{LandmarkId}.
 
 \subsection{Post-Lap Global Relocalization, Fisher Covariance Recovery, and Lap Certification}
 \paragraph{Multi-Frame Hypothesize-and-Verify \code{GlobalRelocalizer} (\code{global\_relocalizer.cpp}).}
