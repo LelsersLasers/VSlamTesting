@@ -460,4 +460,209 @@ From $v_{\text{inst}}=\sgn(\Delta x)\|\Delta\vect{t}\|_2/\Delta t$ (or $\Delta x
 \end{align}
 Speed and yaw-rate uncertainties scale as $\sigma_v=(g_{\alpha\beta}/\sqrt{q_g w_H})\,\sigma_{v,\text{step}}$ and $\sigma_\omega=\sqrt{\alpha_\omega/(2-\alpha_\omega)}\,\sigma_{\omega,\text{step}}$. Coasting decays $(v,a,\omega)$ by $0.85$ per frame and emits a circular-arc step.
 
+% ============================================================================
+% SECTION 4: PERSISTENT GLOBAL CONE MAPPING & CLAMPED BAYES EXISTENCE
+% ============================================================================
+\section{Persistent Global Cone Mapping and Clamped Bayes Existence Filtering}\label{sec:mapping}
+
+\subsection{World Projection, Bounded Pose Uncertainty, and Gated Association}
+Each \code{GlobalLandmark} (\code{src/mapping/landmark\_types.hpp}) stores world position $\vect{m}_i\in\R^2$, marginal covariance $\Sigma_{\vect{m},i}\in\Spp^2$, drift-uncontaminated cumulative local Fisher information $\Lambda_{\text{local},i}\in\Spp^2$, additive 4-bin color evidence $\vect{e}_i$, observation provenance history, existence log-odds $L_i\in\R$, and minimum observed range $r_{\min,i}$.
+
+\paragraph{Bounded Per-Step World Propagation (\code{landmark\_types.cpp}).}
+To prevent open-loop global pose drift relative to $T_0$ from inflating local mapping covariance, \code{extract\_bounded\_world\_pose\_covariance} bounds the per-step relative covariance $\Sigma_{\Delta T}$ to $\sigma_{t,\max}=0.35\,\text{m}$ and $\sigma_{\psi,\max}=3.0^\circ$, \emph{explicitly zeroes} translation--yaw cross-terms $(0,2),(1,2)$ (so lever-arm anti-correlation cannot artificially shrink cone uncertainty), and rotates it into $\Frame{w}$ via $J_{\text{rot}}(\psi_{k-1})=\blkdiag(R(\psi_{k-1}),1)$. Adding physical cone-base floor $\tilde{\Sigma}_{\text{local}}=\Sigma_{\text{local}}+(0.03)^2 I_2$, world observation projection uses~\eqref{eq:se2_pt_jac}:
+\begin{equation}
+  \vect{z}_w = R(\psi)\vect{p}_v + \vect{t}, \qquad
+  \Sigma_{\text{meas},w} = J_{\text{pose}}\,\Sigma_{T,w}^{\text{bounded}}\,J_{\text{pose}}\T + R(\psi)\tilde{\Sigma}_{\text{local}}R(\psi)\T.
+  \label{eq:map_world_prop}
+\end{equation}
+
+\paragraph{Drift-Inflated Association, Symmetric Ownership, and 2-Tier Inter-Pass Handoff (\code{landmark\_association.cpp}).}
+For active landmark $i$ and projected current-frame observation $j$ with frame gap $\Delta k = \min(25, \max(0, f_k - f_{\text{eff}} - 1))$ ($\sigma_{\text{drift}}=0.04\,\text{m}$), the innovation covariance and Mahalanobis distance are:
+\begin{equation}
+  S_{ij} = \Sigma_{\vect{m},i} + \cond(\Sigma_{\text{meas},w,j};\,0.04,\,0.045) + (\Delta k\,\sigma_{\text{drift}}^2)I_2, \qquad
+  d_M(i,j) = \sqrt{(\vect{z}_{w,j}-\vect{m}_i)\T S_{ij}^{-1}(\vect{z}_{w,j}-\vect{m}_i)}.
+  \label{eq:map_maha}
+\end{equation}
+Pairs must pass: (i)~active-track anti-hijack lock (5 frames); (ii)~reobservation gap ($\ge 90$ frames), range ($\le 9.0\,\text{m}$ when $|\mathcal{L}|\ge 8$), and Pass-1 range-matched heading gate ($|\Delta\psi|\le 22^\circ$), bypassed for same-track continuity or verified loop closures; (iii)~color compatibility; and (iv)~Euclidean/Mahalanobis gates ($1.85\,\text{m}/3.4$ standard; $3.20\,\text{m}/4.5$ continuous or verified closure). Assignment cost is $C(r,c)=\max(0, d_M + p_{\text{color}} + b_{\text{status}} - b_{\text{cont}})$ ($b_{\text{status}}=0.15$ \code{Tentative}, $b_{\text{cont}}=0.55$ same track).
+\textbf{Symmetric track ownership} restricts a track's column to its recent owner landmark unless an inter-pass handoff triggers: \emph{Priority~1} directly adopts verified loop-closure targets (even across $>3.2\,\text{m}$ drift); \emph{Priority~2} permits unambiguous geometric handoff to an earlier \code{Confirmed} landmark within $1.45\,\text{m}$ and $|\Delta\psi|\le 35^\circ$ with no competing neighbor inside $\min(3.4, d_M+0.55)$. Global 1-to-1 matching uses Jonker--Volgenant SAP~\eqref{eq:jv_augment} ($c_{\max}=6.65$) followed by 4-pass ambiguity rejection (exempting track-continuous matches) and a physical separation guard ($0.85\,\text{m}$ nominal; $1.60\,\text{m}$ inside a mapped corridor) blocking duplicate landmark creation.
+
+\subsection{Incremental Fisher Information Fusion, Deduplication, and SLAM Synchronization}
+\paragraph{Correlation-Discounted Huber Fisher Update (\code{landmark\_fusion.cpp}).}
+Inter-pass observations with $\tr(\Sigma_{\text{local}})>1.5\,\text{m}^2$ skip geometric fusion to protect converged Pass-1 landmarks. Otherwise, letting $w_{\text{eff}} = g_{\text{rep}}\,w_{\text{Huber}}(d_M;1.5)$ ($g_{\text{rep}}=0.65$) and $\Sigma_{\text{meas}}'=\cond(\Sigma_{\text{meas},w}+(\Delta k_{\text{span}}\sigma_{\text{drift}}^2)I_2; 0.04, 0.045)$, the incremental information-form update around current position $\vect{m}^-$ (preserving SLAM-synced positions without storing an $\vect{\eta}$ vector) is:
+\begin{equation}
+  \tilde{\Lambda}_{\text{meas}} = w_{\text{eff}}\,(\Sigma_{\text{meas}}')^{-1}, \qquad
+  \Lambda_{\text{local}}^+ = \Lambda_{\text{local}}^- + \tilde{\Lambda}_{\text{meas}}, \qquad
+  \vect{m}^+ = \vect{m}^- + (\Lambda_{\text{local}}^+)^{-1}\tilde{\Lambda}_{\text{meas}}(\vect{z}_w-\vect{m}^-), \qquad
+  \Sigma_{\vect{m}}^+ = \cond\!\bigl((\Lambda_{\text{local}}^+)^{-1};\,0.04,\,0\bigr).
+  \label{eq:fisher_fusion}
+\end{equation}
+New \code{Tentative} landmarks initialize from unmatched non-ambiguous tracks ($\ge 2$ hits, $\|\vect{p}_v\|_2\le 18\,\text{m}$ or $9\,\text{m}$ in corridor, $\tr(\Sigma_{\text{local}})\le 3.5\,\text{m}^2$, gated post-lap by observable $\SEtwo$ lock).
+\textbf{Duplicate resolution \& SLAM sync:} On inter-pass track handoff, drifted duplicates are discarded outright after lap completion, or merged pre-lap by transferring observation histories ($\tr\le 1.5\,\text{m}^2$, deduplicated by frame) without re-fusing inter-pass geometry; intra-pass merges fuse via~\eqref{eq:fisher_fusion} with $\tilde{\Lambda}_q=0.65\Lambda_{\text{local},q}$. Periodic converged deduplication merges compatible pairs within $0.65\,\text{m}$ passing frame-overlap ($\le 50\%$) and Mahalanobis ($3.0$ disjoint / $1.0$ overlapping) gates. On SLAM synchronization (\code{global\_cone\_map.cpp}), landmarks adopt $(\vect{m}^*,\Sigma_{\vect{m}}^*)$, reproject observation histories, and rotate $\Lambda_{\text{local}}'=\operatorname{sym}(R(\Delta\psi_0)\Lambda_{\text{local}}R(\Delta\psi_0)\T)$ by creation-pose heading correction $\Delta\psi_0$ without injecting global pose variance.
+
+\subsection{Clamped Binary Bayes Existence and 3D Projective Negative Observability}
+Each landmark tracks existence log-odds $L_i$ with $P(E_i=1)=\sigma(L_i)=(1+e^{-L_i})^{-1}$ (\code{landmark\_existence.cpp}), prior $L_0=-1.20$, positive hit $\Delta L_{\text{hit}}=+1.60$, negative-observability decrement $\Delta L_{\text{miss}}=0.75$, floor $L_{\min}=-3.00$, confirmation threshold $L_{\text{confirm}}=0.0$, rejection threshold $L_{\text{reject}}=-1.50$, and range-dependent upper cap preventing uncorroborated distant phantoms from saturating:
+\begin{equation}
+  L_{\text{cap}}(r_{\min}) = \begin{cases} 6.00 & r_{\min}\le 9.5\,\text{m}, \\ 2.25 & r_{\min} > 9.5\,\text{m}, \end{cases} \qquad
+  L_1 = \clamp(L_0+\Delta L_{\text{hit}},\,L_{\min},\,L_{\text{cap}}(r_1)), \qquad
+  L \leftarrow \clamp(L \pm \Delta L,\, L_{\min},\, L_{\text{cap}}(r_{\min})).
+  \label{eq:bayes_existence}
+\end{equation}
+Promotion \code{Tentative} $\to$ \code{Confirmed} requires $\text{observation\_count}\ge 3 \land L_i\ge 0 \land \tr(\Sigma_{\vect{m},i})\le 0.45\,\text{m}^2$. Negative-observability decay runs strictly \emph{before} deduplication during \code{finalize\_frame} (when tracking is healthy) and decrements $L_i\leftarrow\max(L_{\min},L_i-0.75)$ only after verifying:
+\begin{tightlist}
+  \item \textbf{Pass \& heading immunity:} Close-corroborated visits ($\ge 5$ obs, $\ge 1$ within $6.5\,\text{m}$) and same-pass flicker are exempt; cross-lap pruning requires verified $\SEtwo$ lock and curvature-consistent heading $|\Delta\psi|\le\min(75^\circ, 22^\circ + 0.18\max(0,r_{\text{ref}}-r))$.
+  \item \textbf{Unexplained-detection guard:} \code{Confirmed} landmarks are exempt if any color-compatible protective detection lies within $d_{\text{eff}} = 1.35 + 2\sqrt{\sigma_t^2+(r\sigma_\psi)^2} + \sqrt{\frac{1}{2}\tr(\Sigma_{\text{det}})}$, preventing pose slip from triggering false prunes.
+  \item \textbf{3D projective occlusion, ROI, and chassis check:} Projects the 3D cone frustum into $\Frame{p}$; marks occluded if any closer detection ($d_{\text{cam,det}}+0.40\,\text{m}<d_{\text{cam,lm}}$) overlaps in $(u,v)$. Decay fires iff unoccluded and either inside the swept ego-chassis footprint ($x_v\in[-0.5,6.5]\,\text{m}$, $|y_v|\le 1.25\,\text{m}$) or inside the unmasked ROI (both base and apex unmasked, $6\,\text{px}$ margin) within FOV ($\text{margin}=-4^\circ$) and verification range ($[3.5,9.2]\,\text{m}$ \code{Confirmed}, $[0,14]\,\text{m}$ \code{Tentative}).
+\end{tightlist}
+
+% ============================================================================
+% SECTION 5: GENERIC FACTOR-GRAPH SLAM BACKEND & ONLINE ESTIMATOR
+% ============================================================================
+\section{Generic Factor-Graph SLAM Backend and Online Estimator}\label{sec:slam}
+
+\subsection{State Manifold, Bit-Tagged Variable Layout, and Whitening}
+The generic solver library (\code{vslam\_slam}) depends solely on \code{vslam\_geometry} and has zero knowledge of perception, colors, or UI. Variable IDs partition the 64-bit space using bit 62 (\code{LANDMARK\_VARIABLE\_TAG = 1ULL << 62}, \code{variable\_ids.hpp}): pose IDs occupy $[1,2^{62}-1]$ and landmark IDs occupy $[2^{62}+1,2^{63}-1]$. Storing \code{State} as a sorted flat vector of \code{std::variant<Pose2dBlock, Landmark2dBlock>} ensures all $3$-DOF $\SEtwo$ poses strictly precede all $2$-DOF $\R^2$ landmarks with zero virtual dispatch. Increments apply the world-chart retraction~\eqref{eq:se2_boxplus} for poses and Euclidean addition for landmarks. All measurement covariances $\Sigma\in\Spp^d$ are whitened via \emph{symmetric eigendecomposition} (not Cholesky $L^{-1}$, \code{factors.cpp}):
+\begin{equation}
+  \Sigma_s = \tfrac{1}{2}(\Sigma+\Sigma\T) = Q\diag(\lambda_1,\dots,\lambda_d)Q\T, \qquad
+  L = \Sigma_s^{-1/2} = Q\diag\!\bigl(\max(\epsilon,\lambda_i)^{-1/2}\bigr)Q\T, \qquad L\T L = L^2 = \tilde{\Sigma}_s^{-1}.
+  \label{eq:sqrt_info}
+\end{equation}
+All analytical factor Jacobians are unit-tested against central finite differences on the state manifold (\code{jacobian\_checker.cpp}): $J_{\text{num}}(:,m)=(\vect{e}(\vect{x}_v\boxplus\epsilon\vect{e}_m)-\vect{e}(\vect{x}_v\boxminus\epsilon\vect{e}_m))/(2\epsilon)$ ($\epsilon=10^{-6}$).
+
+\subsection{Complete Factor Taxonomy and Exact Analytical Jacobians}
+For any pose pair $(T_i,T_j)$ with $(c_i,s_i)=(\cos\psi_i,\sin\psi_i)$ and relative kinematics $(\Delta x_{ij},\Delta y_{ij})\T=R(\psi_i)\T(\vect{t}_j-\vect{t}_i)$, $\Delta\psi_{ij}=\wrap(\psi_j-\psi_i)$, the shared exact Jacobians w.r.t.\ world-chart perturbations $(\vect{\delta}_i,\vect{\delta}_j)$ are (\code{factors.cpp}):
+\begin{equation}
+  J_{\text{from}} = \frac{\partial(\Delta x_{ij},\Delta y_{ij},\Delta\psi_{ij})\T}{\partial\vect{\delta}_i} =
+  \begin{bmatrix} -c_i & -s_i & \Delta y_{ij} \\ s_i & -c_i & -\Delta x_{ij} \\ 0 & 0 & -1 \end{bmatrix}, \qquad
+  J_{\text{to}} = \frac{\partial(\Delta x_{ij},\Delta y_{ij},\Delta\psi_{ij})\T}{\partial\vect{\delta}_j} =
+  \begin{bmatrix} c_i & s_i & 0 \\ -s_i & c_i & 0 \\ 0 & 0 & 1 \end{bmatrix}.
+  \label{eq:rel_se2_jac}
+\end{equation}
+Table~\ref{tab:factors} enumerates all six concrete factors in \code{factors.cpp} and \code{motion\_factors.cpp}. For the ternary \code{ConstantVelocityMotionFactor} over $(T_i,T_j,T_k)$ with $\bar{\Delta t}=\frac{1}{2}(\Delta t_{ij}+\Delta t_{jk})$, $w_{ij}=\bar{\Delta t}/\Delta t_{ij}$, and $w_{jk}=\bar{\Delta t}/\Delta t_{jk}$, the exact $2\times 3$ Jacobian blocks are:
+\begin{align}
+  J_i &= \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{ij}c_i & \sigma_{\Delta x}^{-1} w_{ij}s_i & -\sigma_{\Delta x}^{-1} w_{ij}\Delta y_{ij} \\ 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{ij} \end{bmatrix}, \qquad
+  J_k = \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{jk}c_j & \sigma_{\Delta x}^{-1} w_{jk}s_j & 0 \\ 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{jk} \end{bmatrix}, \nonumber\\
+  J_j &= \begin{bmatrix} -\sigma_{\Delta x}^{-1}(w_{jk}c_j\!+\!w_{ij}c_i) & -\sigma_{\Delta x}^{-1}(w_{jk}s_j\!+\!w_{ij}s_i) & \sigma_{\Delta x}^{-1} w_{jk}\Delta y_{jk} \\ 0 & 0 & -\sigma_{\Delta\psi}^{-1}(w_{jk}\!+\!w_{ij}) \end{bmatrix}.
+  \label{eq:cv_jac}
+\end{align}
+
+\begin{table}[H]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.28}
+\begin{tabularx}{\textwidth}{@{} >{\ttfamily\footnotesize}l c l X @{}}
+\toprule
+\textrm{\textbf{Factor Class}} & Dim & Variables & Whitened Residual $\vect{e}(\vect{x})$ and Exact Analytical Jacobians \\
+\midrule
+PosePriorFactor & $\R^3$ & $\{T_i\}$ & $\vect{e} = L\begin{bsmallmatrix}\vect{t}_i-\bar{\vect{t}}_i \\ \wrap(\psi_i-\bar{\psi}_i)\end{bsmallmatrix}$; \quad $J_{T_i} = L$ \\
+LandmarkPriorFactor & $\R^2$ & $\{\vect{l}_j\}$ & $\vect{e} = L(\vect{l}_j-\bar{\vect{l}}_j)$; \quad $J_{\vect{l}_j} = L$ \\
+Pose2dPoint2dFactor & $\R^2$ & $\{T_i,\vect{l}_j\}$ & $\hat{\vect{p}}=R(\psi_i)\T(\vect{l}_j-\vect{t}_i)$, $\vect{e}=L_{ij}(\hat{\vect{p}}-\vect{z}_{ij})$; \quad $J_{T_i}=L_{ij}\begin{bsmallmatrix}-c_i & -s_i & \hat{p}_y \\ s_i & -c_i & -\hat{p}_x\end{bsmallmatrix}$, \;$J_{\vect{l}_j}=L_{ij}R(\psi_i)\T$ \\
+RelativePoseFactor & $\R^3$ & $\{T_i,T_j\}$ & $\vect{e}=L_{ij}\begin{bsmallmatrix}R(\psi_i)\T(\vect{t}_j-\vect{t}_i)-\Delta\bar{\vect{t}} \\ \wrap(\Delta\psi_{ij}-\Delta\bar{\psi})\end{bsmallmatrix}$; \quad $J_{T_i}=L_{ij}J_{\text{from}}$, \;$J_{T_j}=L_{ij}J_{\text{to}}$ via~\eqref{eq:rel_se2_jac} \\
+PlanarArcMotionFactor & $\R^1$ & $\{T_i,T_j\}$ & $e=\sigma_{\text{arc}}^{-1}(\Delta y_{ij}-\tfrac{1}{2}\Delta x_{ij}\Delta\psi_{ij})$; \quad $J_{T_i}=\sigma_{\text{arc}}^{-1}(\nabla r_{\text{arc}})J_{\text{from}}$, \;$J_{T_j}=\sigma_{\text{arc}}^{-1}(\nabla r_{\text{arc}})J_{\text{to}}$ \\
+ConstantVelocityMotionFactor & $\R^2$ & $\{T_i,T_j,T_k\}$ & $\vect{e}=\begin{bsmallmatrix}\sigma_{\Delta x}^{-1}(w_{jk}\Delta x_{jk}-w_{ij}\Delta x_{ij}) \\ \sigma_{\Delta\psi}^{-1}(w_{jk}\Delta\psi_{jk}-w_{ij}\Delta\psi_{ij})\end{bsmallmatrix}$; \quad $J_i,J_j,J_k$ in~\eqref{eq:cv_jac} \\
+\bottomrule
+\end{tabularx}
+\vspace{-4pt}
+\caption{\small Complete inventory of factor types in \code{vslam\_slam}. \code{ConeObservationFactor} aliases \code{Pose2dPoint2dFactor}.}
+\label{tab:factors}
+\end{table}
+
+\subsection{Robust IRLS, Direct Block-CSC Optimization, and Takahashi Marginal Covariances}
+\paragraph{Robust Loss Kernels and Normal Equations (\code{robust\_loss.cpp}, \code{factor\_graph.cpp}).}
+The factor graph minimizes $F(\vect{x})=\frac{1}{2}\sum_k \rho_k(\|\vect{e}_k(\vect{x})\|_2^2)$ over $s=\|\vect{e}\|_2^2\ge 0$ using three implemented M-estimators (\code{Trivial}: $\rho=s,\rho'=1$; \code{Huber($k$)}: $\rho=2k\sqrt{s}-k^2,\rho'=k/\sqrt{s}$ for $s>k^2$; \code{Cauchy($k$)}: $\rho=k^2\ln(1+s/k^2),\rho'=(1+s/k^2)^{-1}$) under standard IRLS without Triggs second-order terms:
+\begin{equation}
+  w_k = \max\bigl(0,\,\rho_k'(\|\vect{e}_k\|_2^2)\bigr), \qquad
+  H = \sum_k w_k J_k\T J_k, \qquad
+  \vect{g} = \sum_k w_k J_k\T \vect{e}_k.
+  \label{eq:irls_normal}
+\end{equation}
+\code{assemble\_linear\_system} writes the symmetric compressed sparse column (CSC) matrix directly into Eigen's \code{outerIndexPtr}, \code{innerIndexPtr}, and \code{valuePtr} buffers without triplet sorting, pre-allocating every variable's $d_v\times d_v$ diagonal block so damping modifies diagonals strictly in place.
+
+\paragraph{Sparse Gauss--Newton and Nielsen Levenberg--Marquardt (\code{optimizer.cpp}).}
+Linear systems are solved via \code{Eigen::SimplicialLDLT} with a \code{memcmp}-keyed \code{AnalyzedPatternCache} that reuses the symbolic elimination tree across identical sparsity patterns (requiring all pivots $D_j>10^{-15}$), falling back to rank-revealing \code{Eigen::SparseQR} (\code{COLAMDOrdering}). Gauss--Newton applies Tikhonov floor $\epsilon_{\text{GN}}=10^{-10}$. The default Levenberg--Marquardt solver ($\lambda_0=10^{-3}$, $\nu_0=2.0$, $s_{\min}=1/3$) caches diagonal offsets, applies zero-copy Marquardt damping $d_c=\lambda\max(10^{-6},H_{cc})$, solves $(H+\diag(\vect{d}_\lambda))\Delta\vect{x}=-\vect{g}$, and evaluates the exact damped quadratic model decrease $\Delta m$ and Nielsen cubic trust-region update:
+\begin{align}
+  \Delta m &= \tfrac{1}{2}\Delta\vect{x}\T(\vect{d}_\lambda\odot\Delta\vect{x}-\vect{g}), \qquad
+  \gamma = \frac{F(\vect{x})-F(\vect{x}\boxplus\Delta\vect{x})}{\Delta m}, \nonumber\\
+  \lambda &\leftarrow \begin{cases}
+    \clamp\bigl(\lambda\max(\frac{1}{3},\,1-(2\gamma-1)^3),\;10^{-9},\,10^7\bigr),\;\nu\leftarrow 2 & \text{if }\Delta F>0\land\Delta m>0, \\
+    \min(10^7,\lambda\nu),\;\nu\leftarrow 2\nu & \text{otherwise.}
+  \end{cases}
+  \label{eq:lm_nielsen}
+\end{align}
+An inflated-$\lambda$ guard rejects spurious step-norm convergence ($\|\Delta\vect{x}\|_2\le\epsilon_x$) when \code{trial > 0} or $\lambda>100\lambda_0$ with $\|\vect{g}\|_\infty>\epsilon_g$, reporting \code{TrustRegionStalled} instead.
+
+\paragraph{Exact Marginal Covariances via In-Place Takahashi Selected Inverse (\code{marginal\_covariance.cpp}).}
+Reusing the analyzed \code{SimplicialLDLT} factorization $P(H+\epsilon_{\text{reg}}I)P\T=LDL\T$ ($\epsilon_{\text{reg}}=10^{-9}$, $L$ unit lower triangular), \code{compute\_takahashi\_selected\_inverse} computes $Z=(LDL\T)^{-1}=PH^{-1}P\T$ on the chordal sparsity pattern of $L$ by overwriting a CSC copy of $L$ right-to-left ($j=n-1,\dots,0$). Letting $\mathcal{N}(j)=\{r_0<\dots<r_{m-1}\}$ be strict lower nonzeros in column $j$ (chordality guarantees $\{r_{a+1},\dots\}\subseteq\mathcal{N}(r_a)$ for single-pass linear scan):
+\begin{equation}
+  Z_{ij} = -\sum_{k\in\mathcal{N}(j)} L_{kj}\,Z_{\max(i,k),\min(i,k)} \quad (i\in\mathcal{N}(j)), \qquad
+  Z_{jj} = \frac{1}{D_j} - \sum_{k\in\mathcal{N}(j)} L_{kj}\,Z_{kj}.
+  \label{eq:takahashi}
+\end{equation}
+Marginal blocks are extracted through permutation $P$ strictly for \code{target\_variables} $= \{\text{tail\_pose}\}\cup\{\text{active\_landmarks}\}$ (falling back to exact \code{ldlt.solve($E_v$)} if scalar AMD separates intra-block DOFs).
+
+\subsection{Online Estimator Policies: Windowing, Equicorrelation, Backbones, and Synchronization}
+\code{SlamBackend} (\code{src/estimator/slam\_backend.cpp}) optimizes every 3rd frame ($8$ LM iterations; boosted to $20$ on discrete closure/relocalization events), skipping optimization during post-lap \code{Lost} states and retiring rejected landmarks from warm-start and anchor maps.
+\begin{tightlist}
+  \item \textbf{Three-regime \code{ActiveWindowSelector}:} (1)~\code{ClosedLoopAnchored} (post-lap): optimizes only the trailing 90 poses clamped at the window floor \code{min\_active\_pose\_index}, holding older poses fixed; (2)~short \code{OpenLoop} ($n\le 360$): all selectable poses active; (3)~long \code{OpenLoop} ($n>360$): trailing 180 poses full-rate, earlier poses strided by $s=\max(6,\lfloor\text{recent\_start}/90\rfloor)$, while forcing both sides of every \code{odometry\_chain\_broken} node active and guaranteeing $\ge 2$ valid Pass-1 observations per active landmark.
+  \item \textbf{Equicorrelated \code{ObservationFactorPolicy}:} Deduplicates per pose ($\tr(\Sigma_{\text{local}})\le 6.25\,\text{m}^2$), partitions passes at 90-frame gaps, enforces Pass-1 heading gate ($|\Delta\psi|\le 35^\circ$), applies Schur decoupling~\eqref{eq:schur_decouple}, and inflates longitudinal variance for shared calibration/pitch correlation across $N_{\text{pass}}$ frames ($\rho_x=1.0$, $N_{\max}=12$) plus quadratic excess-range scaling $\alpha_{\text{span}}=1+2\max(0,r-(r_{\min,\text{pass}}+2.5))^2$:
+\end{tightlist}
+\begin{align}
+  s_{\text{corr}} &= 1 + \rho_x\bigl(\min(N_{\text{pass}},12)-1\bigr), \qquad
+  \Sigma_{\text{base}} = \diag\!\bigl(s_{\text{corr}}\Sigma_{\text{raw},00}+0.05^2,\; \Sigma_{\text{dec},11}/g_{\text{lat}}\bigr), \nonumber\\
+  \Sigma_{\text{obs}} &= \begin{cases}
+    \alpha_{\text{span}}(\Sigma_{\text{base}}+0.15^2 I_2) & \text{anchored, }\mathrm{Huber}(2.2), \\
+    0.25\alpha_{\text{span}}\cdot\frac{1}{2}\tr(\Sigma_{\text{base}})I_2 & \text{multi-pass, }\mathrm{Huber}(25), \\
+    16.0\,\alpha_{\text{span}}\Sigma_{\text{base}} & \text{single-pass, }\mathrm{Huber}(2.2),
+  \end{cases}
+  \label{eq:obs_policy}
+\end{align}
+with $g_{\text{lat}}=0.65$ for $N_{\text{pass}}>1$. Anchored landmarks receive \code{LandmarkPriorFactor} with $\Sigma_{\text{prior}}=(0.05^2/\clamp(N_{\text{hist}},1,8))I_2$.
+\begin{tightlist}
+  \item \textbf{Backbone modes \& gauge guards (\code{slam\_problem\_builder.cpp}):} First active pose gets a rigid prior ($10^{-4}\,\text{m}/10^{-4}\,\text{rad}$), relaxed to a soft window prior ($1.5\,\text{m}/15^\circ$) in \code{ClosedLoopAnchored} when $\ge 2$ anchored landmarks exist. Default \code{DifferentialBackbone} rescales single-step $\Sigma_{\text{rel}}$ symmetrically via $S\Sigma_{\text{sym}}S$ (preserving correlations, flooring $v_{x,y}^*\ge 0.0064\,\text{m}^2$, clamping $v_\psi^*\in[10^{-6},4\!\times\!10^{-6}]$ OpenLoop or $2.5\!\times\!10^{-4}\,\text{rad}^2$ ClosedLoop) with $\mathrm{Huber}(3.0)$ and composes strided spans via~\eqref{eq:se2_comp_jac}; \code{UnconstrainedOnly} omits relative factors whenever $\ge 2$ shared landmarks have $s_{\text{mv}}\ge 0.60\,\text{m}$ (avoiding double-counting) or scales covariance by $N_{\text{in}}/(N_{\text{in}}-N_{\text{shared}})$; \code{None} adds \code{PlanarArc} ($\sigma=5\,\text{mm}$) and \code{ConstantVelocity} ($\sigma_{\Delta x}=3\,\text{cm},\sigma_{\Delta\psi}=1.2^\circ$). All motion factors skip \code{odometry\_chain\_broken} spans, inserting a defensive soft prior ($1.5\,\text{m}/15^\circ$) if $<2$ landmarks bridge a break.
+  \item \textbf{\code{RelocalizationBridge}, $\SEtwo$ span interpolation, and \code{KinematicSynchronizer}:} Post-lap shifts ($\ge 0.75\,\text{m}$ or $\ge 4^\circ$) or tracking recovery seed the warm-start tail, advance \code{closed\_loop\_window\_min\_pose\_index}, and interpolate strided/dropout spans $(k_a,k_b)$ by distributing yaw discrepancy $\delta\psi_{\text{step}}=\frac{1}{M}\wrap(\psi_{k_b}^*-\psi_{\text{open}})$ uniformly across raw steps and closing residual translation error linearly. Optimized speed/yaw-rate deltas are smoothed via trailing 6-frame $\Delta t\cdot w_{\text{Huber}}$ averages ($\delta_v=0.60\,\text{m/s}$, $\delta_\omega=0.25\,\text{rad/s}$, clamped to $\pm 3.5\,\text{m/s}$, $\pm 1.5\,\text{rad/s}$).
+\end{tightlist}
+
+% ============================================================================
+% SECTION 6: LOOP CLOSURE, GLOBAL RELOCALIZATION & VERIFIED LAP DETECTION
+% ============================================================================
+\section{Loop Closure, Global Relocalization, and Verified Lap Detection}\label{sec:loop}
+
+\subsection{2-Cone Euclidean Baseline Constellation Matcher and Ambiguity Rejection}
+Instead of 3-point triangle descriptors or stochastic RANSAC, \code{constellation\_matcher.cpp} performs \textbf{2-cone Euclidean baseline-invariant hypothesis voting} over active query cones $Q$ ($\ge 2$ hits, $\|\vect{p}_v\|_2\le 15\,\text{m}$, $\tr(\Sigma_v)\le 3.5\,\text{m}^2$) against \code{Confirmed} historical landmarks $\mathcal{L}$ (age $\ge 90$ frames, or $\ge 0$ on post-lap tracking recovery).
+
+\paragraph{Local Bounded vs.\ Global Pose-Prior-Free Pair Voting.}
+For each query pair $(i_1<i_2)$ with baseline $d_{\text{loc}}=\|\vect{p}_{v,i_2}-\vect{p}_{v,i_1}\|_2\ge 1.50\,\text{m}$ and bearing $\alpha_{\text{loc}}$, color-compatible ordered landmark pairs $(j_1\neq j_2)$ with $|d_{\text{loc}}-d_w|\le\delta_{\text{pair}}$ ($0.55\,\text{m}$ local; $0.40\,\text{m}$ global) generate closed-form $\SEtwo$ hypotheses:
+\begin{equation}
+  \psi_{\text{cand}} = \wrap(\alpha_w - \alpha_{\text{loc}}), \qquad
+  \vect{t}_{\text{cand}} = \tfrac{1}{2}\Bigl[(\vect{l}_{w,j_1}-R(\psi_{\text{cand}})\vect{p}_{v,i_1}) + (\vect{l}_{w,j_2}-R(\psi_{\text{cand}})\vect{p}_{v,i_2})\Bigr].
+  \label{eq:pair_hyp}
+\end{equation}
+Local search filters candidates within drift- or kinematics-bounded pose windows around $\hat{T}_k$; global pose-prior-free search retains up to 6 nearest query cones, sorts all map pairs by $d_w$ for $O(\log N_{\text{pairs}})$ binary search, and replaces the vehicle pose prior with \emph{map-intrinsic Pass-1 heading consistency} $|\wrap(\psi_{\text{cand}}-\psi_{\text{pass1}}(\ell_j,6\,\text{m}))|\le 35^\circ$.
+
+\paragraph{Clustering, Kabsch Refinement, and Distinctiveness Ratio Verification.}
+Raw hypotheses are sequentially clustered within $0.75\,\text{m}$ and $6^\circ$ using circular yaw means $\operatorname{atan2}(\sum\sin\psi,\sum\cos\psi)$, pre-scored via truncated quadratic residuals ($r_{\text{gate}}=0.65\,\text{m}$, top 16 global clusters by vote count), and the top 6 clusters undergo 1-to-1 gated Hungarian matching ($C_{ij}=d_{ij}^2 + 0.05\,d_{M,ij} + c_{\text{color}}$, $d_{ij}\le 0.65\,\text{m}$, $d_{M,ij}\le 3.8$, $|\Delta\psi|\le 20^\circ$, with cosine color-evidence penalty $c_{\text{color}}=0.25(1-\clamp(\hat{\vect{e}}_a\T\hat{\vect{e}}_b,0,1))$) followed by inverse-variance weighted Kabsch SVD refinement~\eqref{eq:kabsch} ($w_k=\max(0.02,\tr(\Sigma_v)+\tr(\Sigma_w))^{-1}$) and re-association.
+Total truncated candidate cost is $J_{\text{total}} = \sum_{k\in\mathcal{M}}(d_k^2+0.05 d_{M,k}+c_{\text{color},k}) + (|Q|-N_{\text{in}})r_{\text{gate}}^2$.
+Acceptance requires: (i)~$N_{\text{in}}\ge\max(N_{\min},\lceil 3|Q|/5\rceil)$ ($N_{\min}=4$ local / $5$ global); (ii)~cross-track color diversity (\code{Blue}+\code{Yellow}, or either with orange), $s_{\text{RMS}}\ge 0.75\,\text{m}$, and lateral span $y_{\text{span}}\ge 1.10\,\text{m}$; (iii)~$\text{RMS}\le\text{RMS}_{\max}$ ($0.45\,\text{m}$ local / $0.35\,\text{m}$ global); and (iv)~\textbf{multi-modal ambiguity rejection}: any geometrically plausible competing candidate distinct by $\|\vect{t}_1-\vect{t}_2\|_2\ge 1.20\,\text{m}$ or $<50\%$ pair overlap with $J_{\text{total}}(\text{alt})\le\max(0.02,J_{\text{total}}(\text{best}))\gamma_{\text{amb}}$ ($\gamma_{\text{amb}}=1.35$ local / $1.50$ global) and either $N_{\text{in}}(\text{alt})+1\ge N_{\text{in}}(\text{best})$ or ($N_{\text{in}}(\text{alt})\ge 3 \land \text{RMS}(\text{alt})<\text{RMS}(\text{best})$) rejects \emph{both} hypotheses as \code{RejectedAmbiguousPattern}.
+
+\subsection{Phase-2 Track-Lock Aligner, Acyclic Coordination, and Anti-Double-Counting}
+\paragraph{Phase-2 \code{TrackLockAligner} and Longitudinal Bearing-Spread Yaw Gate (\code{track\_lock\_aligner.cpp}).}
+Once closed-loop tracking is active (45-frame hold), active tracks already owning earlier-pass \code{Confirmed} landmarks maintain continuous lock via weighted Kabsch using drift-free local weights $w_k=\max(0.02,\tr(\Sigma_{v,k})+\tr(\Lambda_{\text{local},k}^{-1}))^{-1}$. To prevent a 2-cone cross-track gate at equal depth from converting monocular depth noise into yaw error, yaw is unlocked \emph{only} when unweighted total spread $S_{\text{tot}}=\sum\|\vect{p}_{v,k}-\bar{\vect{p}}_v\|_2^2\ge 2.0\,\text{m}^2$ AND ($N_{\text{lock}}\ge 3$ OR longitudinal spread $S_{\text{lon}}=\sum(p_{v,k,x}-\bar{p}_{v,x})^2\ge 1.0\,\text{m}^2$) with $|\Delta\psi|\le 10^\circ$; otherwise yaw holds $\hat{\psi}$ while weighted centroid translation $\vect{t}_{\text{aligned}}=\bar{\vect{l}}_w-R(\psi_{\text{aligned}})\bar{\vect{p}}_v$ applies atomically if $\|\vect{t}_{\text{aligned}}-\hat{\vect{t}}\|_2\le 6.0\,\text{m}$.
+When Phase~1 runs, open-loop bounds grow linearly with cumulative arc length $s_{\text{tot}}$ ($\Delta t_{\max}=\max(7.5,\min(14.3,0.035\,s_{\text{tot}}))\,\text{m}$, $\Delta\psi_{\max}=\max(10^\circ,\min(20^\circ,0.045^\circ s_{\text{tot}}))$), closed-loop translation bounds follow kinematic arc since last full $\SEtwo$ lock ($1.625+\sin(20^\circ)\Delta s_{\text{lock}}$ clamped to $[1.625,7.5]\,\text{m}$), and valid Phase-2 anchors require $\|T_1(\bar{\vect{p}}_v)-\bar{\vect{l}}_w\|_2\le 1.30\,\text{m}$.
+
+\paragraph{Acyclic Coordination and Zero Pose-Pose Double-Counting (\code{loop\_closer.cpp}).}
+Per frame, \code{step\_map\_with\_loop\_closure} executes strictly four acyclic steps: (1)~\code{loop\_closer.evaluate}, (2)~\code{global\_map.associate\_and\_fuse}, (3)~\code{loop\_closer.update\_post\_association}, and (4)~\code{global\_map.finalize\_frame}. \emph{No synthetic pose--pose loop-closure factor is ever injected into the factor graph}; verified correspondences force track-to-earlier-landmark handoff so loop closure enters \code{SlamBackend} exclusively through multi-pass raw vehicle-frame \code{Pose2dPoint2dFactor}s sharing a \code{LandmarkId}.
+
+\subsection{Post-Lap Global Relocalization, Fisher Covariance Recovery, and Lap Certification}
+\paragraph{Multi-Frame Hypothesize-and-Verify \code{GlobalRelocalizer} (\code{global\_relocalizer.cpp}).}
+Active only after Lap-1 completion (for both tracking-loss blackouts, which latch \code{Relocalizing} and accumulate raw local step deltas $\Delta T_{\text{pending}}$, and drifted open-loop fallbacks), the relocalizer seeds a pending hypothesis via global constellation search ($|Q|\ge 5$, $N_{\min}=5$, $\text{RMS}\le 0.35\,\text{m}$, $\gamma_{\text{amb}}=1.50$) and verifies subsequent frames in $O(1)$ neighborhood around $T_{\text{exp}}=T_{\text{cand,prev}}\circ\Delta T_{\text{odom}}$ ($\|\vect{t}_{\text{ref}}-\vect{t}_{\text{exp}}\|_2\le 1.0\,\text{m}$, $|\Delta\psi|\le 10^\circ$, $\le 2$ consecutive misses). Promotion to \code{Verified} requires all three gates: (1)~$\ge 3$ consistent frames, (2)~$\ge 2.0\,\text{m}$ accumulated travel, and (3)~$\ge 6$ unique confirmed landmarks (or $\ge 4$ frames with $\ge 5$ landmarks). Upon tracking-loss recovery, world pose covariance is estimated from verified correspondences via linearized Gauss--Newton Fisher information ($r_k=R\vect{p}_{v,k}$, $S_k=\Sigma_{w,\ell_k}+R\Sigma_{v,q_k}R\T+0.01 I_2$):
+\begin{equation}
+  J_k = \begin{bmatrix} 1 & 0 & -r_{k,y} \\ 0 & 1 & r_{k,x} \end{bmatrix}, \qquad
+  \Lambda = \left(\sum_{k=1}^{M} J_k\T S_k^{-1} J_k\right) + 10^{-4} I_3, \qquad
+  \Sigma_w = \tfrac{1}{2}\bigl(\Lambda^{-1}+(\Lambda^{-1})\T\bigr).
+  \label{eq:reloc_cov}
+\end{equation}
+
+\paragraph{6-Condition Verified \code{LapTracker} (\code{lap\_tracker.cpp}).}
+Integrating Euclidean step length $\Delta s\le 5.0\,\text{m}$ while excluding relocalization pose snaps ($\|\Delta\vect{t}_{\text{corr}}\|_2>0.5\,\text{m}$), the tracker latches \code{departed\_start\_zone} once excursion $\|t_f-t_0\|_2\ge 8.0\,\text{m}$ and $s_{\text{lap}}\ge 10.0\,\text{m}$. A lap is certified complete iff all six conditions hold simultaneously: (1)~\code{departed\_start\_zone}, (2)~$\ge 90$ elapsed frames, (3)~$s_{\text{lap}}\ge 20.0\,\text{m}$, (4)~$\ge 2$ \code{Confirmed} start-zone landmark re-observations (created within first $60$ frames or within $18.0\,\text{m}$ of $t_0$), (5)~$\|t_f-t_0\|_2\le 12.0\,\text{m}$, and (6)~$|\wrap(\psi_f-\psi_0)|\le 35^\circ$.
+
 \end{document}
+
