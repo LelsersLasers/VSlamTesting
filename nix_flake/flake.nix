@@ -26,6 +26,32 @@
           "-DMP_UNITS_API_CONTRACTS=NONE"
         ];
       };
+
+      texlive-report = pkgs.texlive.combine {
+        inherit (pkgs.texlive)
+          scheme-small
+          koma-script
+          amsmath
+          amsfonts
+          mathtools
+          booktabs
+          tools
+          float
+          geometry
+          microtype
+          xcolor
+          hyperref
+          pgf
+          algorithms
+          algorithmicx
+          siunitx
+          lm
+          ec
+          etoolbox
+          l3kernel
+          l3packages
+          latexmk;
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
@@ -43,6 +69,8 @@
           yaml-cpp
           onnxruntime
           mp-units
+          texlive-report
+          poppler-utils
         ];
       };
     };

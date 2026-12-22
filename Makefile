@@ -2,9 +2,12 @@ BUILD_DIR := build
 TARGET := vslam
 ROI_TARGET := roi_generator
 CALIB_TARGET := camera_calibrator
+REPORT_DIR := docs/report
+REPORT_NAME := vslam_technical_report
+PDFLATEX ?= pdflatex
 JOBS := $(shell nproc 2>/dev/null || echo 4)
 
-.PHONY: all build run headless test test-unit test-all roi calibrate clean
+.PHONY: all build run headless test test-unit test-all roi calibrate report report-clean clean
 
 all: build
 
@@ -31,6 +34,13 @@ roi: build
 
 calibrate: build
 	./$(BUILD_DIR)/$(CALIB_TARGET)
+
+report:
+	cd $(REPORT_DIR) && $(PDFLATEX) -interaction=nonstopmode -halt-on-error $(REPORT_NAME).tex
+	cd $(REPORT_DIR) && $(PDFLATEX) -interaction=nonstopmode -halt-on-error $(REPORT_NAME).tex
+
+report-clean:
+	rm -f $(REPORT_DIR)/*.aux $(REPORT_DIR)/*.log $(REPORT_DIR)/*.out $(REPORT_DIR)/*.toc $(REPORT_DIR)/*.fls $(REPORT_DIR)/*.fdb_latexmk $(REPORT_DIR)/*.synctex.gz
 
 clean:
 	rm -rf $(BUILD_DIR)
