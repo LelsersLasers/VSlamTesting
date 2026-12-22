@@ -526,7 +526,7 @@ The generic solver library (\code{vslam\_slam}) depends solely on \code{vslam\_g
   L = \Sigma_s^{-1/2} = Q\diag\!\bigl(\max(\epsilon,\lambda_i)^{-1/2}\bigr)Q\T, \qquad L\T L = L^2 = \tilde{\Sigma}_s^{-1}.
   \label{eq:sqrt_info}
 \end{equation}
-All analytical factor Jacobians are unit-tested against central finite differences on the state manifold (\code{jacobian\_checker.cpp}): $J_{\text{num}}(:,m)=(\vect{e}(\vect{x}_v\boxplus\epsilon\vect{e}_m)-\vect{e}(\vect{x}_v\boxminus\epsilon\vect{e}_m))/(2\epsilon)$ ($\epsilon=10^{-6}$).
+All analytical factor Jacobians are unit-tested against central finite differences on the state manifold (\code{jacobian\_checker.cpp}): $J_{\text{num}}({:,m})=(\vect{e}(\vect{x}_v\boxplus\epsilon\vect{e}_m)-\vect{e}(\vect{x}_v\boxminus\epsilon\vect{e}_m))/(2\epsilon)$ ($\epsilon=10^{-6}$).
 
 \subsection{Complete Factor Taxonomy and Exact Analytical Jacobians}
 For any pose pair $(T_i,T_j)$ with $(c_i,s_i)=(\cos\psi_i,\sin\psi_i)$ and relative kinematics $(\Delta x_{ij},\Delta y_{ij})\T=R(\psi_i)\T(\vect{t}_j-\vect{t}_i)$, $\Delta\psi_{ij}=\wrap(\psi_j-\psi_i)$, the shared exact Jacobians w.r.t.\ world-chart perturbations $(\vect{\delta}_i,\vect{\delta}_j)$ are (\code{factors.cpp}):
@@ -539,9 +539,9 @@ For any pose pair $(T_i,T_j)$ with $(c_i,s_i)=(\cos\psi_i,\sin\psi_i)$ and relat
 \end{equation}
 Table~\ref{tab:factors} enumerates all six concrete factors in \code{factors.cpp} and \code{motion\_factors.cpp}. For the ternary \code{ConstantVelocityMotionFactor} over $(T_i,T_j,T_k)$ with $\bar{\Delta t}=\frac{1}{2}(\Delta t_{ij}+\Delta t_{jk})$, $w_{ij}=\bar{\Delta t}/\Delta t_{ij}$, and $w_{jk}=\bar{\Delta t}/\Delta t_{jk}$, the exact $2\times 3$ Jacobian blocks are:
 \begin{align}
-  J_i &= \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{ij}c_i & \sigma_{\Delta x}^{-1} w_{ij}s_i & -\sigma_{\Delta x}^{-1} w_{ij}\Delta y_{ij} \\ 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{ij} \end{bmatrix}, \qquad
-  J_k = \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{jk}c_j & \sigma_{\Delta x}^{-1} w_{jk}s_j & 0 \\ 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{jk} \end{bmatrix}, \nonumber\\
-  J_j &= \begin{bmatrix} -\sigma_{\Delta x}^{-1}(w_{jk}c_j\!+\!w_{ij}c_i) & -\sigma_{\Delta x}^{-1}(w_{jk}s_j\!+\!w_{ij}s_i) & \sigma_{\Delta x}^{-1} w_{jk}\Delta y_{jk} \\ 0 & 0 & -\sigma_{\Delta\psi}^{-1}(w_{jk}\!+\!w_{ij}) \end{bmatrix}.
+  J_i &= \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{ij}c_i & \sigma_{\Delta x}^{-1} w_{ij}s_i & -\sigma_{\Delta x}^{-1} w_{ij}\Delta y_{ij} \\[2pt] 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{ij} \end{bmatrix}, \qquad
+  J_k = \begin{bmatrix} \sigma_{\Delta x}^{-1} w_{jk}c_j & \sigma_{\Delta x}^{-1} w_{jk}s_j & 0 \\[2pt] 0 & 0 & \sigma_{\Delta\psi}^{-1} w_{jk} \end{bmatrix}, \nonumber\\
+  J_j &= \begin{bmatrix} -\sigma_{\Delta x}^{-1}(w_{jk}c_j\!+\!w_{ij}c_i) & -\sigma_{\Delta x}^{-1}(w_{jk}s_j\!+\!w_{ij}s_i) & \sigma_{\Delta x}^{-1} w_{jk}\Delta y_{jk} \\[2pt] 0 & 0 & -\sigma_{\Delta\psi}^{-1}(w_{jk}\!+\!w_{ij}) \end{bmatrix}.
   \label{eq:cv_jac}
 \end{align}
 
