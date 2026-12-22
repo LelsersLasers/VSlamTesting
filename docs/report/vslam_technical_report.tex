@@ -1,0 +1,463 @@
+\documentclass[9pt,letterpaper]{scrartcl}
+
+% --- Layout & Typography ---
+\usepackage[left=0.55in,right=0.55in,top=0.52in,bottom=0.56in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{scrlayer-scrpage}
+
+% --- Math & Units ---
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+
+% --- Tables, Figures, Algorithms & Links ---
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage[hidelinks,colorlinks=true,linkcolor=NavyBlue,citecolor=NavyBlue,urlcolor=NavyBlue]{hyperref}
+
+% --- Palette ---
+\definecolor{NavyBlue}{HTML}{14365D}
+\definecolor{TealAccent}{HTML}{1B6B78}
+\definecolor{SlateGray}{HTML}{334155}
+\definecolor{LightTint}{HTML}{F1F5F9}
+\definecolor{WarmTint}{HTML}{FEF3C7}
+\definecolor{GreenTint}{HTML}{E6F4EA}
+\definecolor{RuleGray}{HTML}{CBD5E1}
+
+% --- KOMA-Script Heading & Spacing Compaction ---
+\setkomafont{disposition}{\sffamily\bfseries\color{NavyBlue}}
+\setkomafont{section}{\normalsize\sffamily\bfseries\color{NavyBlue}}
+\setkomafont{subsection}{\small\sffamily\bfseries\color{SlateGray}}
+\setkomafont{subsubsection}{\footnotesize\sffamily\bfseries\color{SlateGray}}
+\setkomafont{paragraph}{\footnotesize\sffamily\bfseries\color{SlateGray}}
+\RedeclareSectionCommand[beforeskip=-1.1ex plus -0.3ex minus -0.2ex,afterskip=0.4ex plus 0.15ex]{section}
+\RedeclareSectionCommand[beforeskip=-0.85ex plus -0.25ex minus -0.15ex,afterskip=0.3ex plus 0.1ex]{subsection}
+\RedeclareSectionCommand[beforeskip=-0.6ex plus -0.15ex minus -0.1ex,afterskip=0.2ex]{subsubsection}
+\RedeclareSectionCommand[beforeskip=0.45ex plus 0.15ex minus 0.1ex,afterskip=-0.6em]{paragraph}
+
+\setlength{\parskip}{2pt plus 0.8pt minus 0.4pt}
+\setlength{\parindent}{0pt}
+\setlength{\abovedisplayskip}{3.5pt plus 1.2pt minus 1.2pt}
+\setlength{\belowdisplayskip}{3.5pt plus 1.2pt minus 1.2pt}
+\setlength{\abovedisplayshortskip}{2.5pt plus 1pt minus 1pt}
+\setlength{\belowdisplayshortskip}{2.5pt plus 1pt minus 1pt}
+\setlength{\floatsep}{5pt plus 1.5pt minus 1.5pt}
+\setlength{\textfloatsep}{6pt plus 1.5pt minus 1.5pt}
+\setlength{\intextsep}{5pt plus 1.5pt minus 1.5pt}
+
+% --- Running Header / Footer ---
+\clearpairofpagestyles
+\ihead{\scriptsize\sffamily\color{SlateGray} VSlamTesting Technical Report --- Monocular Cone SLAM \& Track Reconstruction}
+\ohead{\scriptsize\sffamily\color{SlateGray} Mathematical Formulations \& Algorithms}
+\cfoot{\scriptsize\sffamily\color{SlateGray} \thepage}
+\setkomafont{pageheadfoot}{\normalfont}
+\KOMAoptions{headsepline=0.4pt:\textwidth}
+\addtokomafont{headsepline}{\color{RuleGray}}
+
+% --- Mathematical Macros ---
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Spp}{\mathbb{S}_{++}}
+\newcommand{\SEtwo}{\mathrm{SE}(2)}
+\newcommand{\SEthree}{\mathrm{SE}(3)}
+\newcommand{\SOtwo}{\mathrm{SO}(2)}
+\newcommand{\SOthree}{\mathrm{SO}(3)}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\mat}[1]{\bm{#1}}
+\newcommand{\T}{^\top}
+\newcommand{\wrap}{\operatorname{wrap}}
+\newcommand{\clamp}{\operatorname{clamp}}
+\newcommand{\cond}{\operatorname{cond}}
+\newcommand{\diag}{\operatorname{diag}}
+\newcommand{\blkdiag}{\operatorname{blkdiag}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\sgn}{\operatorname{sgn}}
+\newcommand{\logit}{\operatorname{logit}}
+\newcommand{\boxpluschart}{\boxplus_{\text{c}}}
+\newcommand{\Frame}[1]{\mathcal{F}_{#1}}
+\newcommand{\code}[1]{\texttt{\footnotesize #1}}
+\newcommand{\Ind}[1]{\mathbb{I}\!\left[#1\right]}
+\newcommand{\tSEtwo}{\texorpdfstring{$\SEtwo$}{SE(2)}}
+\newcommand{\tSEthree}{\texorpdfstring{$\SEthree$}{SE(3)}}
+\newcommand{\tab}{\texorpdfstring{$\alpha$--$\beta$}{alpha-beta}}
+
+% Compact list environment
+\newenvironment{tightlist}{%
+  \begin{itemize}
+  \setlength{\itemsep}{1.2pt}
+  \setlength{\parskip}{0pt}
+  \setlength{\parsep}{0pt}
+  \setlength{\topsep}{2pt}
+  \setlength{\leftmargin}{1.3em}
+}{\end{itemize}}
+
+\begin{document}
+
+% ============================================================================
+% TITLE BLOCK & ABSTRACT
+% ============================================================================
+\thispagestyle{plain}
+{\noindent\color{NavyBlue}\rule{\linewidth}{1.6pt}}\vspace{4pt}
+\begin{center}
+  {\Large\sffamily\bfseries\color{NavyBlue}
+    Monocular Vision-Only Cone SLAM and Track Reconstruction\\
+    for Formula Student Driverless: Mathematical Formulations and Algorithms}\\[5pt]
+  {\small\sffamily Millan Kumar \quad$\cdot$\quad \code{VSlamTesting} Repository Technical Reference \quad$\cdot$\quad C++26 / Eigen3 / ONNX Runtime / \code{mp-units}}
+\end{center}
+{\noindent\color{RuleGray}\rule{\linewidth}{0.6pt}}\vspace{2pt}
+
+\noindent\textbf{\sffamily\small Abstract.}
+This document provides a condensed, implementation-faithful mathematical reference for \code{VSlamTesting}: a purely monocular, vision-only cone Simultaneous Localization and Mapping (SLAM) and track reconstruction system for Formula Student Driverless (FSD) tracks. Operating strictly from prerecorded onboard video and calibrated camera geometry---with zero IMU, GNSS, wheel odometry, LiDAR, or vehicle-dynamics model---the pipeline executes seven synchronous per-frame stages across 15 acyclic C++26 static libraries: (i)~ROI-masked YOLOv9t detection and analytical ray-ground covariance propagation, (ii)~4D CWNA Kalman tracking with Jonker--Volgenant gated assignment and 4-pass ambiguity rejection, (iii)~pitch-decoupled non-holonomic $\SEtwo$ odometry with Schur-marginalized observability gating, (iv)~persistent Fisher-information mapping with clamped Binary Bayes 3D projective existence filtering, (v)~sparse factor-graph optimization via \code{SimplicialLDLT} Levenberg--Marquardt and in-place Takahashi marginal covariances, (vi)~2-cone baseline constellation loop closure, post-lap global relocalization, and 6-condition lap certification without pose-pose information double-counting, and (vii)~Bowyer--Watson Delaunay centerline search, Thomas/Sherman--Morrison $C^2$ cubic splines, and curvature-safe Lipschitz Frenet boundary corridors. Every formula, analytical Jacobian, loss kernel, and acceptance predicate below reflects the exact implementation verified by 14 CTest suites (99 tests) across 15 onboard FSD datasets.
+
+% --- Full-Width TikZ Pipeline & Architecture Figure ---
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\scriptsize,
+  node distance=5mm and 5mm,
+  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=10.5mm, inner sep=3.5pt},
+  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=10.5mm, inner sep=3.5pt},
+  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9mm, inner sep=3.5pt},
+  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, thick, color=NavyBlue},
+  fb/.style={-{Stealth[length=2.0mm,width=1.4mm]}, thick, dashed, color=TealAccent},
+  lbl/.style={font=\sffamily\tiny, color=SlateGray, inner sep=1pt}
+]
+  % Row 1: Frontend
+  \node[stage, text width=24mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
+  \node[stage, right=of perc, text width=25mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
+  \node[stage, right=of proj, text width=26mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
+  \node[stage, right=of trk, text width=27mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
+
+  % Row 2: Loop Closure, Global Map, SLAM, Planning
+  \node[backend, below=9mm of odo, text width=27mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\TrackLock / GlobalReloc};
+  \node[backend, left=of lc, text width=26mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
+  \node[backend, left=of map, text width=25mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC LDLT LM\\Takahashi Marginals};
+  \node[backend, left=of slam, text width=24mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
+
+  % Row 3: Async UI Handoff
+  \node[ui, below=7mm of $(slam.south)!0.5!(map.south)$, text width=92mm] (snap)
+    {\textbf{Immutable Versioned Snapshots} (\code{shared\_ptr<const VisionFrameData>}, \code{SlamFrameData}) $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Thread GLFW/OpenGL/ImGui} (BEV IPM, 3D Chase/AR, 2D Map, Latency)};
+
+  % Forward edges
+  \draw[arr] (perc) -- node[above,lbl]{$\mathcal{D}_k$} (proj);
+  \draw[arr] (proj) -- node[above,lbl]{$(\vect{z}_v,\Sigma_v)$} (trk);
+  \draw[arr] (trk) -- node[above,lbl]{tracks} (odo);
+  \draw[arr] (odo) -- node[right,lbl]{$\hat{T}_k$ (SLAM-pred)} (lc);
+  \draw[arr] (lc) -- node[above,lbl]{align / lock} (map);
+  \draw[arr] (map) -- node[above,lbl]{landmarks} (slam);
+  \draw[arr] (slam) -- node[above,lbl]{$T^*,\mathcal{L}^*$} (plan);
+
+  % Feedback loops
+  \draw[fb] (lc.north west) -- ++(0,3.2mm) -| node[pos=0.25,above,lbl]{reloc pose / \code{Lost} latch} ([xshift=-5mm]odo.south);
+  \draw[fb] (slam.north east) -- ++(0,3.2mm) -| node[pos=0.25,above,lbl]{sync $(m^*,\Sigma^*,\Lambda_{\text{loc}}')$} ([xshift=4mm]map.south);
+  \draw[fb] (map.south east) |- ++(3mm,-2.8mm) -| node[pos=0.25,below,lbl]{post-assoc.\ matches $\to$ LapTracker} ([xshift=-4mm]lc.south);
+
+  % Snapshot publication
+  \draw[arr,color=SlateGray] (plan.south) |- (snap.west);
+  \draw[arr,color=SlateGray] (slam.south) -- (slam.south |- snap.north);
+  \draw[arr,color=SlateGray] (map.south) -- (map.south |- snap.north);
+  \draw[arr,color=SlateGray] (lc.south) |- (snap.east);
+
+  % Thread enclosure
+  \begin{scope}[on background layer]
+    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner sep=4.5pt,
+          label={[font=\sffamily\tiny\bfseries,color=SlateGray,anchor=north east]north east:Worker \code{std::jthread} (Synchronous \code{VslamPipeline::step})}] {};
+  \end{scope}
+\end{tikzpicture}%
+}
+\vspace{-4pt}
+\caption{\small Synchronous 7-stage \code{VslamPipeline} dataflow, acyclic loop-closure/mapping coordination, SLAM landmark synchronization feedback, and lock-minimized immutable snapshot handoff to the OpenGL/ImGui render thread.}
+\label{fig:architecture}
+\end{figure}
+
+% --- Master Algorithm Index Table ---
+\begin{table}[H]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{@{} >{\bfseries}l l X l @{}}
+\toprule
+Sec. & Library Target & Primary Named Algorithms, Models \& Solvers & State / Domain \\
+\midrule
+\ref{sec:geom} & \code{vslam\_geometry/camera/perception} & Intrinsic $Z$-$Y$-$X$ $\SEthree$, $\SEtwo$ chart, weighted 2D Kabsch SVD, YOLOv9t ONNX + greedy NMS, ray--plane intersection, $2\times 4$ chassis Jacobian, Schur ray decoupling & $\Frame{p},\Frame{c},\Frame{v},\Frame{w}$ \\
+\ref{sec:tracking} & \code{vslam\_tracking} & 4D CWNA rotating-frame KF (Joseph form), slack-augmented $O(R^2(C\!+\!R))$ Jonker--Volgenant SAP, 4-pass ambiguity rejection, FOV-aware track FSM & $\vect{x}\!\in\!\R^4$, \code{TrackId} \\
+\ref{sec:odometry} & \code{vslam\_odometry} & Non-holonomic circular-arc solver, deterministic $\binom{P}{2}$ 2-pt MSAC, Huber-IRLS LM + depth-quadratic pitch-ridge IRLS ($\beta_\theta$), $\beta_\theta$ Schur marginalization, balanced $\kappa(\tilde{H})$, FPS-invariant Huber $\alpha$--$\beta$ filter + yaw EMA & $\Delta T\!\in\!\SEtwo$, $(v,a,\omega)$ \\
+\ref{sec:mapping} & \code{vslam\_mapping} & Bounded per-step covariance rotation, symmetric track ownership \& 2-tier inter-pass handoff, correlation-discounted Huber Fisher fusion, clamped Binary Bayes 3D projective existence filter & $\vect{m}_i\!\in\!\R^2$, $L_i$, \code{LandmarkId} \\
+\ref{sec:slam} & \code{vslam\_slam}, \code{vslam\_estimator} & 62-bit variable layout, 6 whitened ($\Sigma_s^{-1/2}$) factors, Huber/Cauchy IRLS, direct block-CSC assembly, \code{SimplicialLDLT} + Nielsen LM, in-place chordal Takahashi selected inverse, 3-regime windowing, equicorrelated depth inflation, \code{DifferentialBackbone}, $\SEtwo$ span interpolation & $T_i\!\in\!\SEtwo$, $\vect{l}_j\!\in\!\R^2$, \code{VariableId} \\
+\ref{sec:loop} & \code{vslam\_loop\_closure} & 2-cone Euclidean baseline voting, binary-indexed global search, circular-mean $\SEtwo$ clustering, Kabsch refinement + distinctiveness ratio test, Phase-2 \code{TrackLockAligner}, multi-frame \code{GlobalRelocalizer}, 6-gate \code{LapTracker} & Inter-pass $\SEtwo$, laps \\
+\ref{sec:planning} & \code{vslam\_planning} & 3-channel log-odds boundary classifier, Bowyer--Watson Delaunay (shifted $3\times 3$ incircle + PCA fallback), beam + trajectory-corridor gate search, corridor-bounded Laplacian, Thomas/Sherman--Morrison $C^2$ cubic splines, GL-5 quadrature, Frenet Huber-IRLS corridor + curvature clamp + Lipschitz envelope & Centerline $\vect{S}(s)$, $w_{L,R}(s)$ \\
+\ref{sec:tooling} & \code{camera\_calibrator}, \code{vslam\_ui} & Two-pass Householder-QR height regression + 2nd-order foreshortening, cached LUT BEV IPM, Sutherland--Hodgman 3D AR/chase viewport, ring-buffer $p_{50}/p_{95}$ latency monitor & Intrinsics, UI, 99 tests \\
+\bottomrule
+\end{tabularx}
+\vspace{-4pt}
+\caption{\small Master index of implemented subsystems, named mathematical methods, and layered CMake library targets.}
+\label{tab:master_index}
+\end{table}
+
+\paragraph{Coordinate Frames \& Strong Domain Typing.}
+Four right-handed frames are enforced via compile-time tags and \code{mp-units} SI quantities (\code{src/utils/quantities.hpp}, \code{eigen\_quantities.hpp}):
+(i)~\textbf{Pixel frame} $\Frame{p}$ $(u,v)$ with origin top-left, $+u$ right, $+v$ down;
+(ii)~\textbf{OpenCV optical camera frame} $\Frame{c}$ $(X_c,Y_c,Z_c)$ with $+X_c$ right, $+Y_c$ down, $+Z_c$ forward;
+(iii)~\textbf{ISO 8855 vehicle frame} $\Frame{v}$ $(X_v,Y_v,Z_v)$ with origin on the ground plane ($Z_v=0$) below the rear axle, $+X_v$ forward, $+Y_v$ left, $+Z_v$ up (positive pitch pitches $+X_v$ downward toward the track);
+(iv)~\textbf{Planar world frame} $\Frame{w}$ $(x_w,y_w)$ with vehicle pose $T_{w\leftarrow v}=(R(\psi),\vect{t})\in\SEtwo$.
+Six disjoint phantom-tagged 64-bit identifiers prevent cross-domain ID aliasing (\code{src/utils/ids.hpp}): \code{FrameIndex}, \code{DetectionId}, \code{TrackId}, \code{LandmarkId}, \code{PoseId}, and \code{VariableId} (sentinel $0$ denotes invalid). Standard FSG/FSS cone dimensions are $H=0.325\,\text{m}$, $r_{\text{base}}=0.114\,\text{m}$ for small cones (\code{Blue}, \code{Yellow}, \code{Orange}, \code{Unknown}) and $H=0.505\,\text{m}$, $r_{\text{base}}=0.1425\,\text{m}$ for \code{BigOrange} gates.
+
+% ============================================================================
+% SECTION 1: RIGID GEOMETRY, PERCEPTION & GROUND PROJECTION
+% ============================================================================
+\section{Rigid Geometry, Perception, and Monocular Ground Projection}\label{sec:geom}
+
+\subsection{Camera-to-Vehicle \tSEthree{} Extrinsics and Planar \tSEtwo{} Chart}
+\paragraph{Camera-to-Vehicle Transform (\code{src/geometry/camera\_transform.cpp}).}
+Given mount position $\vect{t}_{\text{mount}}=(X_{\text{cam}},Y_{\text{cam}},Z_{\text{cam}})\T\in\R^3$ in $\Frame{v}$ and intrinsic $Z$--$Y$--$X$ Euler angles $(\phi,\theta,\psi)$ (roll about $+X_v$, downward pitch about $+Y_v$, yaw about $+Z_v$), the rotation from $\Frame{c}$ to $\Frame{v}$ composes the optical-to-vehicle axis permutation $R_{\text{base}}$ ($\det=+1$) with $R_{\text{mount}}$:
+\begin{equation}
+  R_{\text{base}} = \begin{bmatrix} 0 & 0 & 1 \\ -1 & 0 & 0 \\ 0 & -1 & 0 \end{bmatrix}, \quad
+  R_{v\leftarrow c} = R_z(\psi)R_y(\theta)R_x(\phi)R_{\text{base}}, \quad
+  \vect{p}_v = R_{v\leftarrow c}\vect{p}_c + \vect{t}_{\text{mount}}, \quad
+  \vect{r}_v = R_{v\leftarrow c}\vect{r}_c.
+  \label{eq:cam_to_veh}
+\end{equation}
+
+\paragraph{Planar $\SEtwo$ Chart, Retraction, and Exact Jacobians (\code{src/geometry/se2.cpp}).}
+Poses are parameterized directly in the world chart $T=(\vect{t},\psi)=((x,y)\T,\psi)\in\R^2\times(-\pi,\pi]$ with IEEE-remainder angle wrapping $\wrap(\psi)\in(-\pi,\pi]$ and rotation $R(\psi)=\begin{bsmallmatrix}\cos\psi & -\sin\psi \\ \sin\psi & \cos\psi\end{bsmallmatrix}\in\SOtwo$. Group composition $T_a\oplus T_b=(R(\psi_a)\vect{t}_b+\vect{t}_a,\;\wrap(\psi_a+\psi_b))$, inverse $T^{-1}=(-R(\psi)\T\vect{t},\;\wrap(-\psi))$, and relative displacement $\mathrm{between}(T_a,T_b)=T_a^{-1}\oplus T_b$ follow standard $\SEtwo$ algebra. Crucially, manifold increments throughout both odometry and SLAM use the \emph{direct world-chart retraction} (rather than Lie-algebra $\exp(\vect{\xi}^\wedge)$ with left Jacobian $V(\theta)$):
+\begin{equation}
+  T \boxpluschart \vect{\delta} = \bigl(\vect{t} + (\delta_x,\delta_y)\T,\;\wrap(\psi+\delta_\psi)\bigr), \qquad \vect{\delta}=(\delta_x,\delta_y,\delta_\psi)\T\in\R^3.
+  \label{eq:se2_boxplus}
+\end{equation}
+The exact analytical Jacobians for composition $T_c=T_a\oplus T_b$ and point projection $\vect{p}_w=R(\psi)\vect{p}_v+\vect{t}$, together with first-order covariance propagation, are:
+\begin{align}
+  J_a &= \frac{\partial T_c}{\partial T_a} = \begin{bmatrix} 1 & 0 & -t_{b,x}\sin\psi_a - t_{b,y}\cos\psi_a \\ 0 & 1 & t_{b,x}\cos\psi_a - t_{b,y}\sin\psi_a \\ 0 & 0 & 1 \end{bmatrix}, \quad
+  J_b = \frac{\partial T_c}{\partial T_b} = \begin{bmatrix} R(\psi_a) & \vect{0} \\ \vect{0}\T & 1 \end{bmatrix}, \quad
+  \Sigma_c = J_a\Sigma_a J_a\T + J_b\Sigma_b J_b\T, \label{eq:se2_comp_jac} \\
+  J_{\text{pose}} &= \frac{\partial \vect{p}_w}{\partial(x,y,\psi)} = \begin{bmatrix} 1 & 0 & -p_{v,x}\sin\psi - p_{v,y}\cos\psi \\ 0 & 1 & p_{v,x}\cos\psi - p_{v,y}\sin\psi \end{bmatrix}, \quad
+  J_{\text{pt}} = R(\psi), \quad
+  \Sigma_{\vect{p}_w} = J_{\text{pose}}\Sigma_{\text{pose}}J_{\text{pose}}\T + R(\psi)\Sigma_{\vect{p}_v}R(\psi)\T. \label{eq:se2_pt_jac}
+\end{align}
+For planar non-holonomic motion, a circular-arc step enforces $\Delta y=\frac{1}{2}\Delta x\,\wrap(\Delta\psi)$ with lateral defect and Jacobian:
+\begin{equation}
+  r_{\text{arc}}(\Delta x,\Delta y,\Delta\psi) = \Delta y - \tfrac{1}{2}\Delta x\,\Delta\psi, \qquad
+  \nabla_{(\Delta x,\Delta y,\Delta\psi)} r_{\text{arc}} = \begin{bmatrix} -\tfrac{1}{2}\Delta\psi & 1 & -\tfrac{1}{2}\Delta x \end{bmatrix}.
+  \label{eq:arc_defect}
+\end{equation}
+
+\paragraph{Weighted 2D Kabsch SVD Solver (\code{src/geometry/kabsch.cpp}).}
+Given $n\ge 2$ point pairs $\{(\vect{p}_i,\vect{q}_i)\}$ with weights $w_i>0$ ($W=\sum_i w_i > 10^{-12}$) and weighted centroids $\bar{\vect{p}}=\frac{1}{W}\sum w_i\vect{p}_i$, $\bar{\vect{q}}=\frac{1}{W}\sum w_i\vect{q}_i$, \code{solve\_weighted\_kabsch\_se2} minimizes $\sum w_i\|R\vect{p}_i+\vect{t}-\vect{q}_i\|_2^2$ via full Jacobi SVD of $H=\sum_{i=1}^n w_i(\vect{p}_i-\bar{\vect{p}})(\vect{q}_i-\bar{\vect{q}})\T = U\Sigma V\T$ (rejecting $\|H\|_F^2\le 10^{-15}$):
+\begin{equation}
+  R^* = V\,\diag\!\bigl(1,\;\sgn(\det(VU\T))\bigr)\,U\T \in \SOtwo, \qquad
+  \psi^* = \wrap\bigl(\operatorname{atan2}(R^*_{1,0},R^*_{0,0})\bigr), \qquad
+  \vect{t}^* = \bar{\vect{q}} - R^*\bar{\vect{p}}.
+  \label{eq:kabsch}
+\end{equation}
+Spatial spread is quantified via unweighted RMS radius $s_{\text{RMS}} = \sqrt{\frac{1}{N}\sum_{i=1}^N \|\vect{p}_i-\bar{\vect{p}}\|_2^2}$.
+
+\subsection{Perception Frontend: ROI Masking and YOLOv9t ONNX Detection}
+\paragraph{ROI Binary Mask (\code{src/perception/roi\_mask.cpp}).}
+A \code{CV\_8UC1} mask zeroes sky rows $[0,\clamp(v_{\text{horizon}},0,H))$ and fills the ego-vehicle polygon via \code{cv::fillPoly}. Visibility queries (\code{is\_pixel\_unmasked}) verify that the scaled pixel $(u',v')$ and its four cardinal border points $(u'\!\pm\!m_u,v')$, $(u',v'\!\pm\!m_v)$ lie strictly inside non-zero mask pixels.
+
+\paragraph{YOLOv9t ONNX Pipeline (\code{src/perception/yolo\_cone\_detector.cpp}).}
+Frames of size $W\times H$ are resized into a centered $S\times S$ ($S=640$) canvas filled with gray $114$ using scale $s=\min(S/W,S/H)$ and offsets $p_x=\lfloor(S-W')/2\rfloor$, $p_y=\lfloor(S-H')/2\rfloor$, then packed into planar NCHW float32 RGB normalized by $1/255$. Inference runs via ONNX Runtime CPU arena execution (\code{ORT\_ENABLE\_ALL}, 4 intra-op threads) on \code{models/yolov9t\_fsoco.onnx}, producing tensor $O\in\R^{1\times(4+C)\times N_a}$. Each anchor selects its hard argmax class $c^*=\arg\max_c O[4+c,i]$ and confidence $s^*=O[4+c^*,i]$ (no softmax or full class distribution is retained), filtering $s^*\ge 0.35$. Unscaling $(\hat{c}_x,\hat{c}_y,\hat{w},\hat{h})$ yields the \emph{unclamped} sub-pixel cone base $\vect{p}_b=(c_x,\;c_y+h/2)$ and integer bounding box, followed by \emph{class-agnostic} greedy NMS ($\mathrm{IoU} > 0.45$). FSOCO class IDs map $\{0,1,2,4\}\mapsto\{\text{Blue},\text{BigOrange},\text{Orange},\text{Yellow}\}$ (others $\to\text{Unknown}$).
+
+\subsection{Monocular Ray--Ground Projection and Analytical Covariance Propagation}
+\paragraph{Pinhole Ray--Plane Intersection (\code{src/camera/ground\_projector.cpp}).}
+Camera intrinsics follow an ideal pinhole model $(f_x,f_y,c_x,c_y)$ without lens distortion; metric scale is deemed observable iff $f_x>1\land f_y>1\land Z_{\text{cam}}\ge 0.05\,\text{m}$. Ground projection computes direct 3D ray--plane intersection with $Z_v=0$ rather than a planar homography or bounding-box-height depth estimate. Unprojecting base pixel $(u,v)$ yields $\vect{r}_c=((u-c_x)/f_x,(v-c_y)/f_y,1)\T$ and $\vect{r}_v=(r_x,r_y,r_z)\T=R_{v\leftarrow c}\vect{r}_c$. Rejecting near-horizon/vertical rays ($r_z\ge -10^{-4}$ or $r_{xy}=\sqrt{r_x^2+r_y^2}\le 10^{-9}$) and behind-camera hits ($X_{\text{front}}\le X_{\text{cam}}$), the front perimeter contact point is shifted inward along the horizontal viewing ray by $r_{\text{cone}}$ to estimate the cone center (range-gated at $\|\vect{p}_g\|_2\le 60\,\text{m}$):
+\begin{equation}
+  \vect{p}_{\text{front}} = \begin{bmatrix} X_{\text{cam}} \\ Y_{\text{cam}} \end{bmatrix} - \frac{Z_{\text{cam}}}{r_z}\begin{bmatrix} r_x \\ r_y \end{bmatrix}, \qquad
+  \vect{p}_g = \vect{p}_{\text{front}} + \frac{r_{\text{cone}}}{\sqrt{r_x^2+r_y^2}}\begin{bmatrix} r_x \\ r_y \end{bmatrix}.
+  \label{eq:ray_ground}
+\end{equation}
+Back-projection (\code{project\_ground\_to\_pixel}) subtracts $r_{\text{cone}}\Delta\vect{p}_{xy}/\|\Delta\vect{p}_{xy}\|_2$ to recover $\vect{p}_{\text{front}}$, transforms into $\Frame{c}$, and projects via $(f_x X_c/Z_c+c_x,\; f_y Y_c/Z_c+c_y)$. 3D frustum projection (\code{project\_cone\_frustum\_to\_pixel\_box}) additionally projects the cone apex $(\vect{p}_g,H)$ to construct a padded pixel box for negative-observability occlusion testing.
+
+\paragraph{Pixel Uncertainty and Exact $2\times 4$ Analytical Jacobian.}
+Bounding-box width/height and detection confidence define pixel standard deviations ($\sigma_{u,\min}=2.0\,\text{px}$, $\sigma_{v,\min}=2.5\,\text{px}$, $\alpha_{\text{bbox}}=0.08$, $c_{\min}=0.25$):
+\begin{equation}
+  s_c = \bigl(\clamp(\text{conf},\, c_{\min},\, 1)\bigr)^{-1/2}, \qquad
+  \sigma_u = \max(\sigma_{u,\min},\,\alpha_{\text{bbox}} W_{\text{bbox}})\,s_c, \qquad
+  \sigma_v = \max(\sigma_{v,\min},\,\alpha_{\text{bbox}} H_{\text{bbox}})\,s_c.
+  \label{eq:pixel_sigma}
+\end{equation}
+The measurement noise vector $\vect{\eta}=(\delta u,\delta v,\delta\theta_{\text{pitch}},\delta\phi_{\text{roll}})\T$ has diagonal covariance $\Sigma_\eta=\diag(\sigma_u^2,\sigma_v^2,\sigma_{\text{pitch}}^2,\sigma_{\text{roll}}^2)$ ($\sigma_{\text{pitch}}=\sigma_{\text{roll}}=0.5^\circ$), where dynamic chassis pitch and roll rotate rigidly about the vehicle origin $\vect{0}\in\Frame{v}$, perturbing both $\vect{r}_v$ and $\vect{p}_{\text{cam}}$. Defining the exact directional ray-derivative operator
+\begin{equation}
+  G(\vect{r}_v, d\vect{r}_v) = -\frac{Z_{\text{cam}}}{r_z^2}\begin{bmatrix} dr_x r_z - r_x dr_z \\ dr_y r_z - r_y dr_z \end{bmatrix}
+  + \Ind{r_{\text{cone}}>0 \land r_{xy}^2>10^{-18}}\frac{r_{\text{cone}}(r_x dr_y - r_y dr_x)}{r_{xy}^3}\begin{bmatrix} -r_y \\ r_x \end{bmatrix},
+  \label{eq:ray_deriv_op}
+\end{equation}
+with $\partial\vect{r}_v/\partial u = f_x^{-1}(R_{v\leftarrow c})_{:,0}$, $\partial\vect{r}_v/\partial v = f_y^{-1}(R_{v\leftarrow c})_{:,1}$, $\partial\vect{r}_v/\partial\theta = \vect{e}_y\times\vect{r}_v = (r_z,0,-r_x)\T$, $\partial\vect{p}_{\text{cam}}/\partial\theta=(Z_{\text{cam}},0,-X_{\text{cam}})\T$, $\partial\vect{r}_v/\partial\phi=\vect{e}_x\times\vect{r}_v=(0,-r_z,r_y)\T$, and $\partial\vect{p}_{\text{cam}}/\partial\phi=(0,-Z_{\text{cam}},Y_{\text{cam}})\T$, the four columns of $J\in\R^{2\times 4}$ and propagated ground covariance ($\epsilon_{\text{reg}}=10^{-4}\,\text{m}^2$) are:
+\begin{align}
+  J_{:,0} &= G\!\left(\vect{r}_v,\frac{\partial\vect{r}_v}{\partial u}\right), \qquad
+  J_{:,1} = G\!\left(\vect{r}_v,\frac{\partial\vect{r}_v}{\partial v}\right), \nonumber\\
+  J_{:,2} &= G\!\left(\vect{r}_v,\frac{\partial\vect{r}_v}{\partial\theta}\right) + \begin{bmatrix} Z_{\text{cam}} \\ 0 \end{bmatrix} + X_{\text{cam}}\frac{\vect{r}_{v,xy}}{r_z}, \qquad
+  J_{:,3} = G\!\left(\vect{r}_v,\frac{\partial\vect{r}_v}{\partial\phi}\right) + \begin{bmatrix} 0 \\ -Z_{\text{cam}} \end{bmatrix} - Y_{\text{cam}}\frac{\vect{r}_{v,xy}}{r_z}, \label{eq:ground_jac} \\
+  \Sigma_g &= J\,\Sigma_\eta\,J\T + \epsilon_{\text{reg}} I_2 \in \Spp^2. \label{eq:ground_cov}
+\end{align}
+
+\subsection{2D Covariance Conditioning and Schur-Complement Pitch-Ray Decoupling}
+Across tracking, odometry, mapping, and SLAM (\code{src/geometry/covariance.cpp}), three primitives regularize $2\times 2$ covariances (first symmetrized to $S=\tfrac{1}{2}(\Sigma+\Sigma\T)=Q\diag(\lambda_0,\lambda_1)Q\T$, $\lambda_0\le\lambda_1$):
+\begin{tightlist}
+  \item \textbf{SPD inversion (\code{invert\_2x2\_spd}):} clamps $\tilde{\lambda}_i=\max(\lambda_i,\epsilon)$ ($\epsilon=\max(10^{-12},\text{min\_diag})$) and returns $Q\diag(\tilde{\lambda}_0^{-1},\tilde{\lambda}_1^{-1})Q\T$.
+  \item \textbf{Rotationally invariant conditioning (\code{condition\_covariance\_2d}):} floors major variance $\tilde{\lambda}_1=\max(\lambda_1,\sigma_{\min}^2)$ and minor variance $\tilde{\lambda}_0=\max(\lambda_0,\eta_{\text{cross}}\tilde{\lambda}_1,\sigma_{\min}^2)$ to bound extreme depth-to-lateral eccentricity.
+  \item \textbf{Schur-complement ray decoupling (\code{decouple\_vehicle\_ray\_covariance}):} strips shared pitch-induced radial-to-lateral correlation by extracting the conditional lateral variance $\sigma_{y|x}^2$ (defaults $\sigma_{x,f}=0.05\,\text{m}$, $\sigma_{y,f}=0.035\,\text{m}$, $w_{\text{rad}}=0.0035$):
+\end{tightlist}
+\begin{equation}
+  \sigma_{y|x}^2 = \max\!\left(10^{-6},\, S_{11}-\frac{S_{01}^2}{\max(10^{-9},S_{00})}\right), \quad
+  \sigma_{y,\text{rad}}^2 = \max(0,\,S_{11}-\sigma_{y|x}^2), \quad
+  \Sigma_{\text{dec}} = \diag\!\Bigl(S_{00}+\sigma_{x,f}^2,\;\; \sigma_{y|x}^2 + w_{\text{rad}}\sigma_{y,\text{rad}}^2 + \sigma_{y,f}^2\Bigr).
+  \label{eq:schur_decouple}
+\end{equation}
+
+% ============================================================================
+% SECTION 2: TEMPORAL CONE TRACKING & GATED DATA ASSOCIATION
+% ============================================================================
+\section{Temporal Cone Tracking and Gated Data Association}\label{sec:tracking}
+
+\subsection{4D Constant-Velocity Kalman Filter with Rotating-Frame CWNA Noise}
+Each \code{ConeTrack} (\code{src/tracking/cone\_tracker.cpp}) maintains a 4D constant-velocity vehicle-frame state $\vect{x}_k=[p_x,p_y,v_x,v_y]\T\in\R^4$ with covariance $P_k\in\Spp^4$, while also retaining the unsmoothed projective observation \code{latest\_observation} (and previous-frame snapshot) so downstream odometry and SLAM consume raw unbiased measurements.
+
+\paragraph{Prediction and Apparent-Acceleration CWNA Model.}
+Given clamped step $\Delta t_s=\clamp(\Delta t,10^{-3},0.5)\,\text{s}$, coasting tracks damp mean velocity by $\gamma=0.92$ (else $1.0$) while keeping a unit velocity diagonal in $F(\Delta t_s)$ so coasting never shrinks velocity covariance:
+\begin{equation}
+  \hat{\vect{p}}_{k|k-1}=\vect{p}_{k-1}+\Delta t_s\vect{v}_{k-1}, \quad
+  \hat{\vect{v}}_{k|k-1}=\gamma\vect{v}_{k-1}, \quad
+  F(\Delta t_s)=\begin{bmatrix} I_2 & \Delta t_s I_2 \\ 0 & I_2 \end{bmatrix}, \quad
+  P_{k|k-1}=F P_{k-1}F\T + Q(\Delta t_s).
+  \label{eq:kf_pred}
+\end{equation}
+Because stationary track cones experience apparent vehicle-frame acceleration $\dot{\vect{v}}_v = -\vect{a}_{\text{ego}}-\dot{\vect{\omega}}\times\vect{p}_v-\vect{\omega}\times\vect{v}_v$, directional acceleration variances couple position and velocity ($\sigma_{a,\text{lon}}=\sigma_{a,\text{lat}}=8.0\,\text{m/s}^2$, $\sigma_{\dot{\omega}}=2.5\,\text{rad/s}^2$, $\sigma_\omega=0.30\,\text{rad/s}$):
+\begin{equation}
+  \sigma_{a_x}^2 = \sigma_{a,\text{lon}}^2 + (\sigma_{\dot{\omega}} p_y)^2 + (\sigma_\omega v_y)^2, \qquad
+  \sigma_{a_y}^2 = \sigma_{a,\text{lat}}^2 + (\sigma_{\dot{\omega}} p_x)^2 + (\sigma_\omega v_x)^2.
+  \label{eq:apparent_acc}
+\end{equation}
+Using maneuver correlation timescale $\tau_a=0.20\,\text{s}$, spectral densities $S_{a_\alpha}=\tau_a\sigma_{a_\alpha}^2$ ($\alpha\in\{x,y\}$), and floor $q_{\text{floor}}=10^{-3}\,\text{m}^2$, the FPS-invariant Continuous-time White-Noise Acceleration (CWNA) process covariance is:
+\begin{equation}
+  Q(\Delta t_s) = \begin{bmatrix}
+    \frac{1}{3}\Delta t_s^3 S_{a_x}+q_{\text{floor}} & 0 & \frac{1}{2}\Delta t_s^2 S_{a_x} & 0 \\
+    0 & \frac{1}{3}\Delta t_s^3 S_{a_y}+q_{\text{floor}} & 0 & \frac{1}{2}\Delta t_s^2 S_{a_y} \\
+    \frac{1}{2}\Delta t_s^2 S_{a_x} & 0 & \Delta t_s S_{a_x} & 0 \\
+    0 & \frac{1}{2}\Delta t_s^2 S_{a_y} & 0 & \Delta t_s S_{a_y}
+  \end{bmatrix}.
+  \label{eq:cwna_Q}
+\end{equation}
+
+\paragraph{Joseph-Form Update and Additive Color Evidence.}
+With $H=[I_2\;\;0_{2\times 2}]$, innovation $\vect{y}_k=\vect{z}_k-\hat{\vect{p}}_{k|k-1}$, and regularized SPD inverse $S_k^{-1}=\operatorname{invert\_2x2\_spd}(P_{k|k-1,0:2,0:2}+R_k)$ ($\lambda_{\min}=10^{-6}$), matched tracks update via the numerically symmetric Joseph form:
+\begin{equation}
+  K_k = P_{k|k-1}H\T S_k^{-1}, \qquad
+  \vect{x}_k = \hat{\vect{x}}_{k|k-1} + K_k\vect{y}_k, \qquad
+  P_k = (I_4 - K_k H)P_{k|k-1}(I_4 - K_k H)\T + K_k R_k K_k\T.
+  \label{eq:joseph_kf}
+\end{equation}
+Color belief is an unnormalized 4-bin evidence histogram $\vect{e}\in\R_{\ge 0}^4$ updated by $e[c]\mathrel{+}=\max(0.10,\text{conf})$ for known colors, resolving the dominant label via $\arg\max_{c\in\{0..3\}} e[c]$.
+
+\subsection{Gated Cost Matrix, Slack-Augmented Jonker--Volgenant SAP, and 4-Pass Ambiguity}
+\paragraph{Sequential Gating and Cost Matrix.}
+Pair $(i,j)$ between predicted track $i$ and observation $j$ is finite iff it passes: (1)~color compatibility penalty $p_{\text{color}}$ ($0$ exact match, $0.20$ \code{Orange}/\code{BigOrange}, $0.35$ either \code{Unknown}, hard-rejected if distinct known colors and track \code{Confirmed} or $\text{conf}\ge 0.50$, else $2.0$); (2)~Euclidean gate $\|\vect{r}_{ij}\|_2\le 3.2\,\text{m}$; and (3)~unsquared Mahalanobis gate $d_M(i,j)=\sqrt{\vect{r}_{ij}\T S_{ij}^{-1}\vect{r}_{ij}}\le g_M=3.5$ (requiring $\det(S_{\text{sym}})>10^{-12}$ and positive diagonal). Valid entries store $D_{ij}=d_M(i,j)$ and $M_{ij}=d_M(i,j)+p_{\text{color}}(i,j)+b_{\text{state}}(i)$ with $b_{\text{state}}\in\{0,0.12,0.25\}$ for \{\code{Confirmed}, \code{Tentative}, \code{Lost}\}.
+
+\paragraph{Jonker--Volgenant Shortest Augmenting Path Solver (\code{src/tracking/hungarian.cpp}).}
+Exposed as \code{solve\_hungarian} and reused across tracking, global mapping, and loop closure, global 1-to-1 assignment augments $M\in\R^{R\times C}$ to $\tilde{M}\in\R^{R\times(C+R)}$ with dedicated per-row slack columns ($c_0=\min(0,c_{\min})$, $c_{\text{slack}}=(c_{\text{hi}}-c_0)+1$, $c_{\text{forb}}=(R+2)c_{\text{slack}}+1$):
+\begin{equation}
+  \tilde{M}_{r,c} = \begin{cases}
+    M_{r,c}-c_0 & 0\le c<C \;\land\; M_{r,c}\le c_{\max}, \\
+    c_{\text{slack}} & c = C + r, \\
+    c_{\text{forb}} & \text{otherwise.}
+  \end{cases}
+  \label{eq:jv_augment}
+\end{equation}
+Because $c_{\text{slack}}$ exceeds every valid shifted cost by $\ge 1$ while $c_{\text{forb}}>(R+2)c_{\text{slack}}$, running $R$ iterations of dual-potential Dijkstra/Jonker--Volgenant shortest augmenting path ($O(R^2(C+R))$) provably maximizes cardinality first and minimizes total cost without ever selecting a forbidden edge.
+
+\paragraph{4-Pass Ambiguity Rejection (\code{src/tracking/gated\_association.cpp}) and Track Lifecycle.}
+Given assigned pairs $\{(r,c)\}$ with $d_{\text{best}}=D_{rc}$, margin $\Delta_M=0.60$, duplicate separation $d_{\text{sep}}=0.15\,\text{m}$, and row priority $1$ (\code{Confirmed}/\code{Tentative}) vs.\ $0$ (\code{Lost}):
+\begin{tightlist}
+  \item \textbf{Pass 1 (Competitor scan):} With ceiling $d_{\text{comp}}^{\max}=\min(g_M,d_{\text{best}}+\Delta_M)$, column $j\neq c$ competes iff $D_{rj}\le d_{\text{comp}}^{\max}$, $d_{\text{col}}[j]+\Delta_M\ge D_{rj}$, and $\|\vect{z}_j-\vect{z}_c\|_2>d_{\text{sep}}$; row $i\neq r$ competes iff $\text{prio}[i]\ge\text{prio}[r]$, $D_{ic}\le d_{\text{comp}}^{\max}$, and $d_{\text{row}}[i]+\Delta_M\ge D_{ic}$. Any non-empty competitor set flags $(r,c)$ ambiguous.
+  \item \textbf{Pass 2--3 (Commit \& diagnostics):} Unambiguous pairs commit first; ambiguous pairs and unmatched competitors are logged as \code{AmbiguousRejected}.
+  \item \textbf{Pass 4 (Gate duplicate suppression):} Any remaining unmatched column $c$ satisfying $\min_r D_{rc}\le g_M$ is flagged ambiguous to prevent spawning duplicate tracks inside an active gate.
+\end{tightlist}
+\textbf{Track FSM:} Unmatched non-ambiguous detections spawn \code{Tentative} tracks with $\vect{v}_0$ equal to the mean velocity of surviving \code{Confirmed} tracks ($\ge 2$ hits; fallback $(-5,0)\T\,\text{m/s}$) and $P_0=\blkdiag(R_j,6^2 I_2)$. \code{Tentative} promotes to \code{Confirmed} at 3 consecutive hits and prunes on FOV exit or $>1$ miss. \code{Confirmed} transitions to \code{Lost} on FOV exit or $\ge 2$ misses, returns to \code{Confirmed} on any single match, and prunes after $>6$ misses in FOV or $>2$ out of FOV (FOV gate: $\Delta x>0.25\,\text{m}$ and $|\wrap(\operatorname{atan2}(\Delta y,\Delta x)-\psi_{\text{cam}})|\le \tfrac{1}{2}\mathrm{HFOV}+6^\circ$).
+
+% ============================================================================
+% SECTION 3: MONOCULAR SE(2) ODOMETRY & KINEMATIC FILTERING
+% ============================================================================
+\section{Monocular \tSEtwo{} Odometry and Kinematic Filtering}\label{sec:odometry}
+
+Relative frame-to-frame motion $\Delta T=T_{v_{k-1}\leftarrow v_k}=(\Delta x,\Delta y,\Delta\psi)\in\SEtwo$ maps current observation $\vect{p}_i$ to previous observation $\vect{q}_i\approx R(\Delta\psi)\vect{p}_i+\Delta\vect{t}$. Unsmoothed projective observations are extracted from active non-\code{Lost} tracks with $\ge 2$ consecutive hits, rejecting near-horizon pairs with $\|\vect{p}\|_2>28\,\text{m}$ or $\lambda_{\max}(\Sigma)>6.25\,\text{m}^2$. Applying Schur ray decoupling~\eqref{eq:schur_decouple} with $\alpha_{\text{rad}}=0.0035$ and noise floors $(\sigma_{x,f},\sigma_{y,f})=(0.05,0.035)\,\text{m}$ yields diagonal pair variances $\sigma_{x,i}^2=\Sigma_{\text{dec},p,00}+\Sigma_{\text{dec},q,00}+\sigma_{x,f}^2$, $\sigma_{y,i}^2=\Sigma_{\text{dec},p,11}+\Sigma_{\text{dec},q,11}+\sigma_{y,f}^2$, mean depth $\bar{x}_i=\max(1,\tfrac{1}{2}(p_{i,x}+q_{i,x}))$, and consensus priority $w_{\text{state},i}/(\sigma_{x,i}^2+\sigma_{y,i}^2)$ ($w_{\text{state}}=1.0$ \code{Confirmed}, $0.65$ \code{Tentative}).
+
+\subsection{Non-Holonomic Closed-Form Solver and Deterministic 2-Point MSAC Consensus}
+Rather than Kabsch SVD or stochastic RANSAC, pose initialization (\code{se2\_solvers.cpp}) uses a decoupled non-holonomic circular-arc solver with weights $w_{x,i}=w_{\text{state},i}/\sigma_{x,i}^2$ and $w_{y,i}=w_{\text{state},i}/\sigma_{y,i}^2$:
+\begin{align}
+  \Delta\psi^{(0)} &= \frac{\sum w_{y,i}\bar{x}_i(q_{i,y}-p_{i,y})}{\sum w_{y,i}\bar{x}_i^2}, \qquad
+  \Delta x^{(0)} = \frac{\sum w_{x,i}\bigl(q_{i,x}-(p_{i,x}\cos\Delta\psi^{(0)}-p_{i,y}\sin\Delta\psi^{(0)})\bigr)}{\sum w_{x,i}}, \label{eq:nh_init} \\
+  \Delta\psi &= \Delta\psi^{(0)} + \frac{\sum w_{y,i}\ell_i(q_{i,y}-\hat{q}_{i,y})}{\sum w_{y,i}\ell_i^2}, \qquad
+  \ell_i = p_{i,x}\cos\Delta\psi^{(0)}-p_{i,y}\sin\Delta\psi^{(0)}+\tfrac{1}{2}\Delta x^{(0)}, \label{eq:nh_gn}
+\end{align}
+where $\hat{q}_{i,y}=p_{i,x}\sin\Delta\psi^{(0)}+p_{i,y}\cos\Delta\psi^{(0)}+\tfrac{1}{2}\Delta x^{(0)}\Delta\psi^{(0)}$, followed by recomputing $\Delta x$ at $\Delta\psi$ and setting $\Delta y=\tfrac{1}{2}\Delta x\,\wrap(\Delta\psi)$.
+\textbf{Deterministic 2-point consensus} selects the top $P=\min(N,14)$ correspondences by priority, enumerates all $\binom{P}{2}$ pairs passing baseline $d_{\text{curr}}\ge 0.50\,\text{m}$ and rigidity $|d_{\text{curr}}-d_{\text{prev}}|\le 1.20\,\text{m}$, solves~\eqref{eq:nh_init}--\eqref{eq:nh_gn} on each pair, and scores all $N$ correspondences by inlier count $|\{k:d_{M,k}\le 3.2\}|$ tie-broken by MSAC truncated cost $C_{\text{trunc}}=\sum_k\min(d_{M,k}^2,3.2^2)$. A full-set pitch-decoupled candidate competes identically before refinement.
+
+\subsection{Anisotropic Huber-IRLS LM Refinement and Dynamic Pitch Decoupling}
+Braking dive and pitch oscillation induce a range-quadratic apparent longitudinal shift $\Delta x_{\text{app}}(\bar{x})\approx -\frac{\Delta\theta}{Z_{\text{cam}}}\bar{x}^2 = \beta_\theta\bar{x}^2$. Modeling $\vect{\xi}=(\Delta x,\Delta y,\Delta\psi)\T$ and pitch coupling $\beta_\theta$ (\code{src/odometry/se2\_refinement.cpp}), the residual, diagonal information $\Omega_i=\diag(\sigma_{x,i}^{-2},\sigma_{y,i}^{-2})$, and Jacobians are:
+\begin{equation}
+  \vect{r}_i(\Delta T,\beta_\theta) = R(\Delta\psi)\vect{p}_i + \Delta\vect{t} - \vect{q}_i + \begin{bmatrix}\beta_\theta\bar{x}_{\text{p},i}^2 \\ 0\end{bmatrix}, \quad
+  J_i = \begin{bmatrix} 1 & 0 & -p_{i,x}\sin\Delta\psi-p_{i,y}\cos\Delta\psi \\ 0 & 1 & p_{i,x}\cos\Delta\psi-p_{i,y}\sin\Delta\psi \end{bmatrix}, \quad
+  J_{\beta,i} = \begin{bmatrix} \bar{x}_{\text{p},i}^2 \\ 0 \end{bmatrix},
+  \label{eq:odom_res}
+\end{equation}
+where $\bar{x}_{\text{p},i}=\max(1.5,\tfrac{1}{2}(p_{i,x}+q_{i,x}))$ and $d_{M,i}=\sqrt{\vect{r}_i\T\Omega_i\vect{r}_i}$. Minimizing the Huber-regularized non-holonomic cost ($\delta=1.8$, $\sigma_{\text{nh}}=0.003\,\text{m}$, $\Omega_{\text{nh}}=\sigma_{\text{nh}}^{-2}$):
+\begin{equation}
+  E(\Delta T;\beta_\theta) = \sum_{i\in\mathcal{I}} w_{\text{state},i}\,\rho_\delta(d_{M,i}) + \tfrac{1}{2}\Omega_{\text{nh}}\,r_{\text{arc}}(\Delta T)^2, \qquad
+  w_\delta(r)=\begin{cases}1 & |r|\le\delta, \\ \delta/|r| & |r|>\delta,\end{cases}
+  \label{eq:odom_obj}
+\end{equation}
+runs up to 12 Marquardt-damped Levenberg--Marquardt steps ($\beta_\theta=0$, $\lambda_0=10^{-3}$, accept $\lambda\leftarrow\max(10^{-7},0.5\lambda)$, reject $\lambda\leftarrow\min(10^4,4\lambda)$, stop $\|\vect{\delta}\|_2<10^{-6}$) solving $\bigl(H+\lambda\diag(\max(1,H_{kk}))\bigr)\vect{\delta}=-\vect{g}$ via \code{FullPivLU}.
+
+\paragraph{Depth-Quadratic Pitch-Ridge IRLS and Anchored Polish.}
+When $|\mathcal{I}|\ge 3$ and depth span $\max\bar{x}_i-\min\bar{x}_i\ge 2.0\,\text{m}$, $(\Delta x,\beta_\theta)$ is separated at fixed $\Delta\psi_{\text{LM}}$ using $\Delta X_i=q_{i,x}-(p_{i,x}\cos\Delta\psi-p_{i,y}\sin\Delta\psi)$, depth-quadratic range noise $\sigma_{\text{range}}(\bar{x}_i)=0.60\,\sigma_{x,f}(1+\bar{x}_i^2/5^2)$, and Gaussian prior $\beta_\theta\sim\mathcal{N}(0,\sigma_\beta^2)$ ($\sigma_\beta=0.0012\,\text{m}^{-1}$) over 4 Huber IRLS iterations ($\delta_{\text{pitch}}=0.08\,\text{m}$):
+\begin{equation}
+  \begin{bmatrix} \sum w_i & \sum w_i\bar{x}_i^2 \\ \sum w_i\bar{x}_i^2 & \sigma_\beta^{-2} + \sum w_i\bar{x}_i^4 \end{bmatrix}
+  \begin{bmatrix} \widehat{\Delta x} \\ \hat{\beta}_\theta \end{bmatrix} =
+  \begin{bmatrix} \sum w_i\Delta X_i \\ \sum w_i\bar{x}_i^2\Delta X_i \end{bmatrix}, \qquad
+  w_i = \frac{w_{\text{state},i}}{\sigma_{\text{range}}(\bar{x}_i)^2}\,w_{\delta_{\text{pitch}}}\!\bigl(\Delta X_i - \widehat{\Delta x} - \hat{\beta}_\theta\bar{x}_i^2\bigr).
+  \label{eq:pitch_irls}
+\end{equation}
+A single Gauss--Newton polish step then refines $(\Delta y,\Delta\psi)$ with $\Delta x$ anchored via $H_{00}\mathrel{+}=10^6$ and accepted iff $E$ decreases.
+
+\subsection{Schur Observability Gating, Estimator FSM, and \tab{} Velocity Filter}
+\paragraph{Schur Marginalization and Balanced Condition Number (\code{src/odometry/se2\_registration.cpp}).}
+After reclassifying inliers at $d_{M,i}\le 3.0$ (requiring $|\mathcal{I}_{\text{fin}}|\ge 2$, ratio $\ge 0.35$ for $N\ge 4$, $s_{\text{RMS}}\ge 0.40\,\text{m}$, and $H_{\text{cone}}(k,k)>10^{-6}$), dynamic pitch uncertainty is marginalized out of the pure cone FIM $H_{\text{cone}}=\sum\gamma_i J_i\T\Omega_i J_i$ before adding the non-holonomic prior:
+\begin{equation}
+  H_{\text{marg}} = H_{\text{cone}} - \frac{\vect{h}_{\xi\beta}\vect{h}_{\xi\beta}\T}{\sigma_\beta^{-2}+h_{\beta\beta}}, \qquad
+  \mathcal{I}_{\text{full}} = H_{\text{marg}} + \Omega_{\text{nh}}J_{\text{nh}}\T J_{\text{nh}}, \qquad
+  \Sigma_{\Delta T} = \tfrac{1}{2}(\mathcal{I}_{\text{full}}^{-1}+\mathcal{I}_{\text{full}}^{-\top}) + \Sigma_{\text{shared}},
+  \label{eq:odom_schur}
+\end{equation}
+where $\mathcal{I}_{\text{full}}$ is inverted via \code{Eigen::LDLT} (requiring all pivots $D_k>10^{-9}$) and $\Sigma_{\text{shared}}=\diag(\sigma_{x,\text{sh}}^2,\sigma_{y,\text{sh}}^2,\sigma_{\psi,\text{sh}}^2)$ adds single-frame calibration floors ($\sigma_{t,\text{fl}}=0.012\,\text{m}$, $\sigma_{\psi,\text{fl}}=0.18^\circ$, scale fraction $f_t=0.035$, $f_{\text{lat}}=0.25$). To prevent stiff $\Omega_{\text{nh}}$ from masking geometric degeneracy, conditioning is evaluated on the balanced dimensionless matrix with $L_c=\max(1,s_{\text{RMS}})$, $D_s=\diag(1,1,L_c^{-1})$, and $\omega_{\text{bal}}=\min(\Omega_{\text{nh}},\max(1,H_{\text{cone},11}))$:
+\begin{equation}
+  \tilde{H}_{\text{cond}} = D_s\bigl(H_{\text{cone}}+\omega_{\text{bal}}J_{\text{nh}}\T J_{\text{nh}}\bigr)D_s, \qquad
+  \kappa(\tilde{H}_{\text{cond}})=\frac{\lambda_{\max}}{\lambda_{\min}}.
+  \label{eq:odom_cond}
+\end{equation}
+Steps are rejected if $\lambda_{\min}\le 10^{-6}$, $\kappa>10^5$, speed $>35\,\text{m/s}$, or $|\Delta\psi|/\Delta t>4.5\,\text{rad/s}$; accepted steps are marked \code{WeakGeometry} (\code{Degraded}) if $|\mathcal{I}_{\text{fin}}|<3$ or $\kappa>2.5\times 10^3$, else \code{Success} (\code{Tracking}).
+
+\paragraph{Estimator State Machine (\code{src/odometry/monocular\_odometry.cpp}).}
+States are \code{Initializing}, \code{Tracking}, \code{Degraded}, and \code{Lost}; scale observability reports \code{Unavailable} when uncalibrated or in \{\code{Initializing}, \code{Lost}\}, else \code{Calibrated} or \code{Approximate}. Accepted steps compose $T_{w\leftarrow v_k}=T_{w\leftarrow v_{k-1}}\oplus\Delta T_k$ and propagate $\Sigma_{w,k}$ via~\eqref{eq:se2_comp_jac}. Rejected steps after initialization coast via the velocity filter for up to $3$ consecutive frames (\code{Degraded}) using scaled covariance $\Sigma_{\text{coast}}=\diag((s_{\text{fail}}\cdot 0.25)^2,(s_{\text{fail}}\cdot 0.25)^2,(s_{\text{fail}}\cdot 3.5^\circ)^2)$; on the 4th failure the estimator enters \code{Lost}, freezes world pose, resets velocity, and accumulates rotated covariance $\Sigma_{w,k}=\Sigma_{w,k-1}+J_{\text{rot}}(\psi_{k-1})\Sigma_{\text{coast}}J_{\text{rot}}(\psi_{k-1})\T$. Post-lap relocalization hooks mark \code{odometry\_chain\_broken = true} so the factor graph never links raw odometry edges across tracking dropouts.
+
+\paragraph{FPS-Invariant Huber-Gated \tab{} Speed Filter and Yaw-Rate EMA (\code{src/odometry/velocity\_filter.cpp}).}
+From $v_{\text{inst}}=\sgn(\Delta x)\|\Delta\vect{t}\|_2/\Delta t$ (or $\Delta x/\Delta t$ for $|\Delta x|<10^{-3}\,\text{m}$) and $\omega_{\text{inst}}=\Delta\psi/\Delta t$, gains scale to $\rho=\Delta t/\Delta t_{\text{nom}}$ ($f_{\text{nom}}=30\,\text{Hz}$, $\alpha_0=0.28$, $\beta_0=0.045$, $\gamma_{a,0}=0.90$, quality $q_g=1.0$ or $0.45$ when weak):
+\begin{align}
+  \gamma_a &= \gamma_{a,0}^\rho, \quad \alpha_{\text{base}} = 1-(1-\alpha_0)^\rho, \quad \beta_{\text{base}} = \clamp(\beta_0\rho^2,0,0.999), \quad \hat{a}_k=\gamma_a a_{k-1}, \quad \hat{v}_k = v_{k-1}+\hat{a}_k\Delta t, \nonumber\\
+  e_v &= v_{\text{inst}}-\hat{v}_k, \quad w_H = w_{\delta_v}(e_v)\;(\delta_v=1.8\,\text{m/s}), \quad
+  v_k = \hat{v}_k + q_g w_H\alpha_{\text{base}} e_v, \quad
+  a_k = \clamp\!\left(\hat{a}_k + \frac{q_g w_H^2\beta_{\text{base}}}{\Delta t}e_v,\,\pm 12\right), \label{eq:ab_filter} \\
+  \alpha_\omega &= \clamp\!\left(q_g\frac{\Delta t}{0.15+\Delta t},10^{-3},1\right), \qquad
+  \omega_k = (1-\alpha_\omega)\omega_{k-1}+\alpha_\omega\omega_{\text{inst}}, \qquad
+  g_{\alpha\beta} = \sqrt{\frac{2\alpha_{\text{base}}^2+\beta_{\text{base}}(2-3\alpha_{\text{base}})}{\alpha_{\text{base}}(4-2\alpha_{\text{base}}-\beta_{\text{base}})}}. \label{eq:yaw_ema}
+\end{align}
+Speed and yaw-rate uncertainties scale as $\sigma_v=(g_{\alpha\beta}/\sqrt{q_g w_H})\,\sigma_{v,\text{step}}$ and $\sigma_\omega=\sqrt{\alpha_\omega/(2-\alpha_\omega)}\,\sigma_{\omega,\text{step}}$. Coasting decays $(v,a,\omega)$ by $0.85$ per frame and emits a circular-arc step.
+
+\end{document}
