@@ -24,6 +24,15 @@
 \usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
 \usepackage[hidelinks]{hyperref}
 
+% --- Diagram Palette (used strictly in Figure 1) ---
+\definecolor{NavyBlue}{HTML}{14365D}
+\definecolor{TealAccent}{HTML}{1B6B78}
+\definecolor{SlateGray}{HTML}{334155}
+\definecolor{LightTint}{HTML}{F1F5F9}
+\definecolor{WarmTint}{HTML}{FEF3C7}
+\definecolor{GreenTint}{HTML}{E6F4EA}
+\definecolor{RuleGray}{HTML}{CBD5E1}
+
 % --- KOMA-Script Heading & Spacing Compaction (Plain Classic Serif) ---
 \setkomafont{disposition}{\rmfamily\bfseries}
 \setkomafont{section}{\normalsize\rmfamily\bfseries}
@@ -113,12 +122,12 @@ This document provides a condensed, implementation-faithful mathematical referen
 \begin{tikzpicture}[
   font=\scriptsize,
   node distance=12mm and 11mm,
-  stage/.style={rectangle, rounded corners=1.5pt, draw=black!80, fill=black!3, semithick, align=center, minimum height=11mm, inner sep=4pt},
-  backend/.style={rectangle, rounded corners=1.5pt, draw=black!80, fill=black!7, semithick, align=center, minimum height=11mm, inner sep=4pt},
-  ui/.style={rectangle, rounded corners=1.5pt, draw=black!70, fill=white, semithick, align=center, minimum height=9.5mm, inner sep=4.5pt},
-  arr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, semithick, color=black!85},
-  fb/.style={-{Stealth[length=1.9mm,width=1.35mm]}, semithick, dashed, color=black!65},
-  lbl/.style={font=\tiny, color=black!80, fill=white, inner sep=1.2pt}
+  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=11mm, inner sep=4pt},
+  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=11mm, inner sep=4pt},
+  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9.5mm, inner sep=4.5pt},
+  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, thick, color=NavyBlue},
+  fb/.style={-{Stealth[length=2.0mm,width=1.4mm]}, thick, dashed, color=TealAccent},
+  lbl/.style={font=\tiny, color=SlateGray, fill=white, inner sep=1.2pt}
 ]
   % Row 1: Frontend
   \node[stage, text width=27.5mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
@@ -152,15 +161,15 @@ This document provides a condensed, implementation-faithful mathematical referen
   \draw[fb] ([xshift=6mm]map.south) -- ++(0,-4.2mm) -| node[pos=0.25,below=1pt,lbl]{post-assoc.\ matches $\to$ \code{LapTracker}} ([xshift=-5mm]lc.south);
 
   % Snapshot publication
-  \draw[arr,color=black!65] (plan.south) |- (snap.west);
-  \draw[arr,color=black!65] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
-  \draw[arr,color=black!65] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
-  \draw[arr,color=black!65] ([xshift=6mm]lc.south) |- (snap.east);
+  \draw[arr,color=SlateGray] (plan.south) |- (snap.west);
+  \draw[arr,color=SlateGray] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
+  \draw[arr,color=SlateGray] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
+  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) |- (snap.east);
 
   % Thread enclosure (label positioned strictly outside above top-right border)
   \begin{scope}[on background layer]
-    \node[draw=black!40, dashed, rounded corners=2pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
-    \node[font=\tiny\bfseries, color=black!70, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
+    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
+    \node[font=\tiny\bfseries, color=SlateGray, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
       {Worker \code{std::jthread} (Synchronous \code{VslamPipeline::step})};
   \end{scope}
 \end{tikzpicture}%
