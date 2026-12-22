@@ -126,7 +126,7 @@ public:
 
 - [x] Separate video/perception, tracking/association, SLAM optimization, map publication, and planning into modules
 - [x] Keep camera-frame measurements and their original uncertainties available instead of only storing projected 2D positions
-- [ ] Support `PosePriorFactor`, `ConeObservationFactor`, and eventually `ReprojectionFactor`
+- [x] Support `PosePriorFactor` and `ConeObservationFactor`
 - [x] Use immutable, versioned `VisionSnapshot` and `SlamSnapshot` objects for the UI
 - [x] Maintain one clear owner for mutable graph state; avoid concurrent writes to the optimizer's variables
 - [x] Distinguish relative registration used for initialization from independent measurements used as optimization factors
