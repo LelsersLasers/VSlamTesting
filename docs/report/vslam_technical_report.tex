@@ -123,54 +123,56 @@ This document provides a condensed, implementation-faithful mathematical referen
 \resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
   font=\sffamily\scriptsize,
-  node distance=5mm and 5mm,
-  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=10.5mm, inner sep=3.5pt},
-  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=10.5mm, inner sep=3.5pt},
-  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9mm, inner sep=3.5pt},
+  node distance=12mm and 11mm,
+  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=11mm, inner sep=4pt},
+  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=11mm, inner sep=4pt},
+  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9.5mm, inner sep=4.5pt},
   arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, thick, color=NavyBlue},
   fb/.style={-{Stealth[length=2.0mm,width=1.4mm]}, thick, dashed, color=TealAccent},
-  lbl/.style={font=\sffamily\tiny, color=SlateGray, inner sep=1pt}
+  lbl/.style={font=\sffamily\tiny, color=SlateGray, fill=white, inner sep=1.2pt}
 ]
   % Row 1: Frontend
-  \node[stage, text width=24mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
-  \node[stage, right=of perc, text width=25mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
-  \node[stage, right=of proj, text width=26mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
-  \node[stage, right=of trk, text width=27mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
+  \node[stage, text width=26mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
+  \node[stage, right=of perc, text width=27mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
+  \node[stage, right=of proj, text width=28mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
+  \node[stage, right=of trk, text width=29mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
 
   % Row 2: Loop Closure, Global Map, SLAM, Planning
-  \node[backend, below=9mm of odo, text width=27mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\TrackLock / GlobalReloc};
-  \node[backend, left=of lc, text width=26mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
-  \node[backend, left=of map, text width=25mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC LDLT LM\\Takahashi Marginals};
-  \node[backend, left=of slam, text width=24mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
+  \node[backend, below=12mm of odo, text width=29mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\TrackLock / GlobalReloc};
+  \node[backend, left=of lc, text width=28mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
+  \node[backend, left=of map, text width=27mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC LDLT LM\\Takahashi Marginals};
+  \node[backend, left=of slam, text width=26mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
 
   % Row 3: Async UI Handoff
-  \node[ui, below=7mm of $(slam.south)!0.5!(map.south)$, text width=92mm] (snap)
-    {\textbf{Immutable Versioned Snapshots} (\code{shared\_ptr<const VisionFrameData>}, \code{SlamFrameData}) $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Thread GLFW/OpenGL/ImGui} (BEV IPM, 3D Chase/AR, 2D Map, Latency)};
+  \node[ui, below=11mm of $(slam.south)!0.5!(map.south)$, text width=116mm] (snap)
+    {\textbf{Immutable Versioned Snapshots} (\code{shared\_ptr<const VisionFrameData>}, \code{SlamFrameData})\\[1.5pt]
+     $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Thread GLFW/OpenGL/ImGui} (BEV IPM, 3D Chase/AR, 2D Map, Latency)};
 
   % Forward edges
-  \draw[arr] (perc) -- node[above,lbl]{$\mathcal{D}_k$} (proj);
-  \draw[arr] (proj) -- node[above,lbl]{$(\vect{z}_v,\Sigma_v)$} (trk);
-  \draw[arr] (trk) -- node[above,lbl]{tracks} (odo);
-  \draw[arr] (odo) -- node[right,lbl]{$\hat{T}_k$ (SLAM-pred)} (lc);
-  \draw[arr] (lc) -- node[above,lbl]{align / lock} (map);
-  \draw[arr] (map) -- node[above,lbl]{landmarks} (slam);
-  \draw[arr] (slam) -- node[above,lbl]{$T^*,\mathcal{L}^*$} (plan);
+  \draw[arr] (perc) -- node[above=1pt,lbl]{$\mathcal{D}_k$} (proj);
+  \draw[arr] (proj) -- node[above=1pt,lbl]{$(\vect{z}_v,\Sigma_v)$} (trk);
+  \draw[arr] (trk) -- node[above=1pt,lbl]{tracks} (odo);
+  \draw[arr] ([xshift=4mm]odo.south) -- node[right=2pt,lbl]{$\hat{T}_k$ (SLAM-pred)} ([xshift=4mm]lc.north);
+  \draw[arr] (lc) -- node[above=1pt,lbl]{align / lock} (map);
+  \draw[arr] (map) -- node[above=1pt,lbl]{landmarks} (slam);
+  \draw[arr] (slam) -- node[above=1pt,lbl]{$T^*,\mathcal{L}^*$} (plan);
 
-  % Feedback loops
-  \draw[fb] (lc.north west) -- ++(0,3.2mm) -| node[pos=0.25,above,lbl]{reloc pose / \code{Lost} latch} ([xshift=-5mm]odo.south);
-  \draw[fb] (slam.north east) -- ++(0,3.2mm) -| node[pos=0.25,above,lbl]{sync $(m^*,\Sigma^*,\Lambda_{\text{loc}}')$} ([xshift=4mm]map.south);
-  \draw[fb] (map.south east) |- ++(3mm,-2.8mm) -| node[pos=0.25,below,lbl]{post-assoc.\ matches $\to$ LapTracker} ([xshift=-4mm]lc.south);
+  % Feedback loops (routed strictly in inter-row / below-row channels)
+  \draw[fb] ([xshift=-6mm]lc.north) -- node[left=2pt,lbl,align=center]{reloc pose /\\\code{Lost} latch} ([xshift=-6mm]odo.south);
+  \draw[fb] ([xshift=6mm]slam.north) -- ++(0,4.5mm) -| node[pos=0.25,above=1pt,lbl]{sync $(\vect{m}^*,\Sigma^*,\Lambda_{\text{loc}}')$} ([xshift=-5mm]map.north);
+  \draw[fb] ([xshift=6mm]map.south) -- ++(0,-4.2mm) -| node[pos=0.25,below=1pt,lbl]{post-assoc.\ matches $\to$ \code{LapTracker}} ([xshift=-5mm]lc.south);
 
   % Snapshot publication
   \draw[arr,color=SlateGray] (plan.south) |- (snap.west);
-  \draw[arr,color=SlateGray] (slam.south) -- (slam.south |- snap.north);
-  \draw[arr,color=SlateGray] (map.south) -- (map.south |- snap.north);
-  \draw[arr,color=SlateGray] (lc.south) |- (snap.east);
+  \draw[arr,color=SlateGray] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
+  \draw[arr,color=SlateGray] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
+  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) |- (snap.east);
 
-  % Thread enclosure
+  % Thread enclosure (label positioned strictly outside above top-right border)
   \begin{scope}[on background layer]
-    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner sep=4.5pt,
-          label={[font=\sffamily\tiny\bfseries,color=SlateGray,anchor=north east]north east:Worker \code{std::jthread} (Synchronous \code{VslamPipeline::step})}] {};
+    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
+    \node[font=\sffamily\tiny\bfseries, color=SlateGray, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
+      {Worker \code{std::jthread} (Synchronous \code{VslamPipeline::step})};
   \end{scope}
 \end{tikzpicture}%
 }
@@ -490,9 +492,9 @@ Pairs must pass: (i)~active-track anti-hijack lock (5 frames); (ii)~reobservatio
 \paragraph{Correlation-Discounted Huber Fisher Update (\code{landmark\_fusion.cpp}).}
 Inter-pass observations with $\tr(\Sigma_{\text{local}})>1.5\,\text{m}^2$ skip geometric fusion to protect converged Pass-1 landmarks. Otherwise, letting $w_{\text{eff}} = g_{\text{rep}}\,w_{\text{Huber}}(d_M;1.5)$ ($g_{\text{rep}}=0.65$) and $\Sigma_{\text{meas}}'=\cond(\Sigma_{\text{meas},w}+(\Delta k_{\text{span}}\sigma_{\text{drift}}^2)I_2; 0.04, 0.045)$, the incremental information-form update around current position $\vect{m}^-$ (preserving SLAM-synced positions without storing an $\vect{\eta}$ vector) is:
 \begin{equation}
-  \tilde{\Lambda}_{\text{meas}} = w_{\text{eff}}\,(\Sigma_{\text{meas}}')^{-1}, \qquad
-  \Lambda_{\text{local}}^+ = \Lambda_{\text{local}}^- + \tilde{\Lambda}_{\text{meas}}, \qquad
-  \vect{m}^+ = \vect{m}^- + (\Lambda_{\text{local}}^+)^{-1}\tilde{\Lambda}_{\text{meas}}(\vect{z}_w-\vect{m}^-), \qquad
+  \tilde{\Lambda}_{\text{meas}} = w_{\text{eff}}\,(\Sigma_{\text{meas}}')^{-1}, \quad
+  \Lambda_{\text{local}}^+ = \Lambda_{\text{local}}^- + \tilde{\Lambda}_{\text{meas}}, \quad
+  \vect{m}^+ = \vect{m}^- + (\Lambda_{\text{local}}^+)^{-1}\tilde{\Lambda}_{\text{meas}}(\vect{z}_w-\vect{m}^-), \quad
   \Sigma_{\vect{m}}^+ = \cond\!\bigl((\Lambda_{\text{local}}^+)^{-1};\,0.04,\,0\bigr).
   \label{eq:fisher_fusion}
 \end{equation}
@@ -520,7 +522,7 @@ Promotion \code{Tentative} $\to$ \code{Confirmed} requires $\text{observation\_c
 \section{Generic Factor-Graph SLAM Backend and Online Estimator}\label{sec:slam}
 
 \subsection{State Manifold, Bit-Tagged Variable Layout, and Whitening}
-The generic solver library (\code{vslam\_slam}) depends solely on \code{vslam\_geometry} and has zero knowledge of perception, colors, or UI. Variable IDs partition the 64-bit space using bit 62 (\code{LANDMARK\_VARIABLE\_TAG = 1ULL << 62}, \code{variable\_ids.hpp}): pose IDs occupy $[1,2^{62}-1]$ and landmark IDs occupy $[2^{62}+1,2^{63}-1]$. Storing \code{State} as a sorted flat vector of \code{std::variant<Pose2dBlock, Landmark2dBlock>} ensures all $3$-DOF $\SEtwo$ poses strictly precede all $2$-DOF $\R^2$ landmarks with zero virtual dispatch. Increments apply the world-chart retraction~\eqref{eq:se2_boxplus} for poses and Euclidean addition for landmarks. All measurement covariances $\Sigma\in\Spp^d$ are whitened via \emph{symmetric eigendecomposition} (not Cholesky $L^{-1}$, \code{factors.cpp}):
+The generic solver library (\code{vslam\_slam}) depends solely on \code{vslam\_geometry} and has zero knowledge of perception, colors, or UI. Variable IDs partition the 64-bit space using bit 62 (\code{LANDMARK\_VARIABLE\_TAG = 1ULL}\,$<$$<$\,\code{62}, \code{variable\_ids.hpp}): pose IDs occupy $[1,2^{62}-1]$ and landmark IDs occupy $[2^{62}+1,2^{63}-1]$. Storing \code{State} as a sorted flat vector of \code{std::variant<Pose2dBlock, Landmark2dBlock>} ensures all $3$-DOF $\SEtwo$ poses strictly precede all $2$-DOF $\R^2$ landmarks with zero virtual dispatch. Increments apply the world-chart retraction~\eqref{eq:se2_boxplus} for poses and Euclidean addition for landmarks. All measurement covariances $\Sigma\in\Spp^d$ are whitened via \emph{symmetric eigendecomposition} (not Cholesky $L^{-1}$, \code{factors.cpp}):
 \begin{equation}
   \Sigma_s = \tfrac{1}{2}(\Sigma+\Sigma\T) = Q\diag(\lambda_1,\dots,\lambda_d)Q\T, \qquad
   L = \Sigma_s^{-1/2} = Q\diag\!\bigl(\max(\epsilon,\lambda_i)^{-1/2}\bigr)Q\T, \qquad L\T L = L^2 = \tilde{\Sigma}_s^{-1}.
@@ -548,7 +550,7 @@ Table~\ref{tab:factors} enumerates all six concrete factors in \code{factors.cpp
 \begin{table}[H]
 \centering
 \scriptsize
-\renewcommand{\arraystretch}{1.28}
+\renewcommand{\arraystretch}{1.45}
 \begin{tabularx}{\textwidth}{@{} >{\ttfamily\footnotesize}l c l X @{}}
 \toprule
 \textrm{\textbf{Factor Class}} & Dim & Variables & Whitened Residual $\vect{e}(\vect{x})$ and Exact Analytical Jacobians \\
@@ -705,7 +707,7 @@ Every candidate of length $m\ge 2$ is scored by:
   S_{\text{total}} &= \bigl(0.32 S_{\text{geom}} + 0.26 S_{\text{cont}} + 0.22 S_{\text{width}} + 0.20 S_{\text{color}}\bigr)(1-e^{-m/5})\,\beta_{\text{cl}},
   \label{eq:centerline_score}
 \end{align}
-where $p_{\text{rail},k}=0.25$ on intersecting rails (else $1.0$), $\beta_{\text{cl}}=1.06$ if closed (else $1.0$), and scores scale by relative coverage $\clamp(L/L_{\max},0.15,1.0)$. Closed-loop certification requires $m\ge 6$, SLAM lap confirmation when a trajectory exists, total loop arc $\ge 18\,\text{m}$, excursion $\ge 5.5\,\text{m}$, and seam gap/normal/direction consistency ($\le 18\,\text{m}$ / $68^\circ$ SLAM-verified; $\le 7.5\,\text{m}$ / $50^\circ$ map-only).
+where $p_{\text{rail},k}=0.25$ on intersecting rails (else $1.0$), $\beta_{\text{cl}}=1.06$ if closed (else $1.0$), weighted by relative coverage $\clamp(L/L_{\max},0.15,1.0)$. Closed-loop certification requires $m\ge 6$, SLAM lap confirmation when a trajectory exists, total loop arc $\ge 18\,\text{m}$, excursion $\ge 5.5\,\text{m}$, and seam gap/normal/direction consistency ($\le 18\,\text{m}$ / $68^\circ$ SLAM-verified; $\le 7.5\,\text{m}$ / $50^\circ$ map-only).
 
 \paragraph{Virtual Bridging and Corridor-Bounded Laplacian Relaxation (\code{waypoint\_refiner.cpp}).}
 Unmatched known-side cones projecting onto long segments ($L_{\text{seg}}\ge\max(4.0,1.15 w_{\text{nom}})$, $t\in[0.12,0.88]$, $\Delta f\le 140$) synthesize interior virtual waypoints $\vect{p}_{\text{virt}}=0.65(\vect{p}_c-\sigma\frac{w_{\text{loc}}}{2}\vect{n}_L)+0.35(\vect{a}+\tilde{t}(\vect{b}-\vect{a}))$ ($\sigma=\pm 1$), and open tracks perform up to 6 forward paired/single-rail extensions. After downsampling knots closer than $0.85\,\text{m}$, two passes of corridor-bounded Laplacian smoothing ($\alpha=0.38$, endpoints pinned if open, cyclic if closed) clamp each relaxed knot to ball radius $r_{\max,i}=0.38\max(2.0,w_i)$ around $\vect{p}_i^{(0)}$:
@@ -765,7 +767,7 @@ re-solving $h_i=k_{\text{ref}}v_{\text{corr},i}+c_{\text{ref}}$ via Householder 
 \end{tightlist}
 
 \subsection{Automated Verification Suite and Onboard Dataset Coverage}
-The system is strictly configured from a single validated YAML source (\code{vslam\_config.yaml}) and verified by \textbf{14 CTest suites totaling 99 tests} across 8 fast unit suites (36 tests) and 6 video end-to-end suites (63 tests), exercising \textbf{15 real-world FSD onboard datasets} from 6 Formula Student teams (BCN eMotorsport, UPC ecoRacing, Chalmers, EPFL, ISAM, KA-RaceIng, Revolve NTNU): 6 Trackdrive sequences (including four full 10-lap runs up to $298.3\,\text{s}$), 4 Autocross (up to $60\,\text{fps}$ and $+15.2^\circ$ roll), 4 Skidpad (up to $24.1^\circ$ downward pitch), and 1 Acceleration run.
+The system is strictly configured from a single validated YAML source (\code{vslam\_config.yaml}) and verified by \textbf{14 CTest suites totaling 99 tests} across 8 fast unit suites (36 tests) and 6 video end-to-end suites (63 tests), exercising \textbf{15 real-world FSD onboard datasets} from 7 Formula Student teams (BCN eMotorsport, UPC ecoRacing, Chalmers, EPFL, ISAM, KA-RaceIng, Revolve NTNU): 6 Trackdrive sequences (including four full 10-lap runs up to $298.3\,\text{s}$), 4 Autocross (up to $60\,\text{fps}$ and $+15.2^\circ$ roll), 4 Skidpad (up to $24.1^\circ$ downward pitch), and 1 Acceleration run.
 
 \begin{table}[H]
 \centering
@@ -789,7 +791,7 @@ monocular\_odometry\_test & 9 & \code{video\_e2e} & Kabsch SVD, analytical Jacob
 global\_cone\_map\_test & 7 & \code{video\_e2e} & Point covariance Jacobians, Fisher fusion, anti-merge/deduplication, $\Lambda_{\text{local}}$ sync preservation, video \\
 factor\_graph\_slam\_test & 16 & \code{video\_e2e} & Manifold Jacobians, Huber/Cauchy, GN/LM stall guard, Takahashi vs.\ dense inverse, variable-$\Delta t$ CV, video \\
 loop\_closure\_test & 9 & \code{video\_e2e} & Constellation voting, distinctiveness rejection, Phase-2 yaw gate, global reloc, 6-gate lap tracker, video \\
-track\_reconstruction\_test & 13 & \code{video\_e2e} & Boundary classifier, Delaunay, periodic splines, hairpin Huber--IRLS corridor, curvature/Lipschitz bounds, video \\
+track\_reconstruction\_test & 13 & \code{video\_e2e} & Boundary classifier, Delaunay, periodic splines, hairpin Huber--IRLS corridor, curvature/Lipschitz, video \\
 \bottomrule
 \end{tabularx}
 \vspace{-4pt}
