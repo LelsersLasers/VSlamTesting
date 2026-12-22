@@ -664,5 +664,139 @@ Active only after Lap-1 completion (for both tracking-loss blackouts, which latc
 \paragraph{6-Condition Verified \code{LapTracker} (\code{lap\_tracker.cpp}).}
 Integrating Euclidean step length $\Delta s\le 5.0\,\text{m}$ while excluding relocalization pose snaps ($\|\Delta\vect{t}_{\text{corr}}\|_2>0.5\,\text{m}$), the tracker latches \code{departed\_start\_zone} once excursion $\|t_f-t_0\|_2\ge 8.0\,\text{m}$ and $s_{\text{lap}}\ge 10.0\,\text{m}$. A lap is certified complete iff all six conditions hold simultaneously: (1)~\code{departed\_start\_zone}, (2)~$\ge 90$ elapsed frames, (3)~$s_{\text{lap}}\ge 20.0\,\text{m}$, (4)~$\ge 2$ \code{Confirmed} start-zone landmark re-observations (created within first $60$ frames or within $18.0\,\text{m}$ of $t_0$), (5)~$\|t_f-t_0\|_2\le 12.0\,\text{m}$, and (6)~$|\wrap(\psi_f-\psi_0)|\le 35^\circ$.
 
+% ============================================================================
+% SECTION 7: TRACK RECONSTRUCTION, SPLINES & FRENET CORRIDORS
+% ============================================================================
+\section{Track Reconstruction, \texorpdfstring{$C^2$}{C2} Cubic Splines, and Frenet Corridors}\label{sec:planning}
+
+The stateless planning library \code{vslam\_planning} links exclusively \code{vslam\_geometry} and executes seven stages (\code{track\_reconstructor.cpp}), decoupled from mapping/tracking via \code{planning\_adapter.cpp} (which supplies pre-abeam lateral offsets $\bar{y}_{\text{pre}}=\sum w(x_v)y_v/\sum w(x_v)$ with $w(x_v)=(1+0.35 x_v^2)^{-1}$ over $x_v\in[0.2,4.5]\,\text{m}$, $|y_v|\le 4.5\,\text{m}$, plus partial-track ephemeral local-cone lookahead up to $26\,\text{m}$ deduplicated at $1.15\,\text{m}$).
+
+\subsection{Three-Channel Log-Odds Boundary Classification and Bowyer--Watson Delaunay}
+\paragraph{Log-Odds Boundary Cone Classifier (\code{boundary\_classifier.cpp}).}
+Filtering to confirmed cones (falling back to all cones if $<4$ confirmed), each cone fuses three left-boundary probability channels via $\logit(p)=\ln(\frac{p}{1-p})$ (clamped to $[10^{-4},1-10^{-4}]$) and $\sigma(z)=(1+e^{-\clamp(z,-20,20)})^{-1}$:
+\begin{tightlist}
+  \item \textbf{Dirichlet-smoothed color:} $P_{\text{color}}(\text{Left})=(w_B+0.25)/(w_B+w_Y+0.50)$ when $w_B+w_Y>10^{-3}$ (fallbacks $0.88$ \code{Blue}, $0.12$ \code{Yellow}, $0.50$ \code{Orange}/\code{Unknown}).
+  \item \textbf{Curvature-immune abeam projection:} Over Pass-1 trajectory poses ($f\le f_{\text{created}}+90$) satisfying $|x_v|\le 2.5\,\text{m}$, $|y_v|\le 8.0\,\text{m}$, minimizes $J_{\text{abeam}}=2.0 x_v^2 + 0.5 y_v^2$ to eliminate forward-camera curvature bias ($\Delta y\approx x_v^2/(2R)$), yielding $P_{\text{pos}}(\text{Left})=\sigma(y_v^*/0.85)$ (fallback $\sigma(\bar{y}_{\text{pre}}/0.85)$).
+  \item \textbf{Local 2D rail-and-gate neighborhood:} Over neighbors $d_{ij}\in[0.75,6.80]\,\text{m}$, tests interior/endpoint rail collinearity $c=\hat{\vect{d}}_1\cdot\hat{\vect{d}}_2\ge 0.72$ paired with opposite-rail cones ($d_\perp\in[2.0,5.8]\,\text{m}$, $f_\parallel\le 0.78$, $\Delta p=|\bar{p}_{\text{rail}}-\bar{p}_{\text{opp}}|>0.14$), selecting max $Q=c(0.30+b_\perp)(0.35+\Delta p)$ to yield $P_{\text{neigh}}=\clamp(0.62\bar{p}_{\text{rail}}+0.38(1-\bar{p}_{\text{opp}}),0.08,0.92)$.
+\end{tightlist}
+Nominal fusion computes $L = 1.15\logit P_{\text{color}} + 1.10\logit P_{\text{pos}} + 1.35\logit P_{\text{neigh}}$ (half-weight pre-abeam when color is unconfident); under a strong uncorroborated color--neighborhood conflict, color is overridden via $L=0.25\logit P_{\text{color}} + 1.85(1.35)\logit P_{\text{neigh}} + \Ind{\text{abeam}}1.10\logit P_{\text{pos}}$. Cones assign \code{Left}/\code{Right} at threshold $P\ge 0.55$ (else \code{Unknown}).
+
+\paragraph{Incremental Bowyer--Watson Delaunay Triangulation (\code{delaunay.cpp}).}
+Deduplicating vertices within $10^{-4}\,\text{m}$, Bowyer--Watson encloses the point set in a super-triangle ($\Delta=20\,\text{span}$), enforces strict CCW orientation ($|2A|>10^{-8}\,\text{m}^2$), and evaluates empty-circumcircle violations via the \emph{exact shifted $3\times 3$ determinant incircle predicate} (avoiding super-triangle circumcenter cancellation) for $\vect{a}_d=\vect{a}-\vect{d}$, $\vect{b}_d=\vect{b}-\vect{d}$, $\vect{c}_d=\vect{c}-\vect{d}$:
+\begin{equation}
+  \operatorname{inCircle}(\vect{a},\vect{b},\vect{c};\vect{d}) \iff
+  \det\begin{pmatrix} a_{d,x} & a_{d,y} & \|\vect{a}_d\|_2^2 \\ b_{d,x} & b_{d,y} & \|\vect{b}_d\|_2^2 \\ c_{d,x} & c_{d,y} & \|\vect{c}_d\|_2^2 \end{pmatrix} > 0.
+  \label{eq:incircle}
+\end{equation}
+Cavity boundary half-edges (multiplicity 1) re-triangulate with the inserted vertex, super-triangle incident triangles are removed, and unique edges are extracted in $O(T\log T)$. Degenerate collinear inputs ($N=2$ or zero triangles) fall back to ordering vertices along the $2\times 2$ scatter-matrix principal axis $\theta=\frac{1}{2}\operatorname{atan2}(2s_{xy},s_{xx}-s_{yy})$.
+
+\subsection{Cross-Track Gate Graph, Dual Centerline Search, and Waypoint Refinement}
+\paragraph{Gate Extraction and Top-$K$ Transition Graph (\code{cross\_track\_gates.cpp}).}
+Nominal width $w_{\text{nom}}$ is the median length of Delaunay edges in $[1.80,6.80]\,\text{m}$ with cross-boundary probability $P_L(u)P_R(v)+P_R(u)P_L(v)\ge 0.58$ (clamped to $[2.50,4.80]\,\text{m}$, default $3.50\,\text{m}$). Plausible cross-track edges reject raw same-color boundary pairs and cross-leg temporal gaps $\Delta f>120$ frames, assigning Gaussian width score $s_w=\exp(-(w_e-w_{\text{nom}})^2/(2\cdot 1.1^2))$ and color scores $s_c=\frac{1}{2}(P_L+P_R)$ for both orientations. Oriented gate transitions $a\to b$ require no L/R flip, step $d\in[0.35,9.0]\,\text{m}$, normal/heading alignment $\ge\cos 68^\circ$, and strict rail non-crossing ($d_1 d_2<-10^{-7}\land d_3 d_4<-10^{-7}$), retaining the top $K=5$ successors by Delaunay adjacency, alignment, width/color score, and step length.
+
+\paragraph{Dual Candidate Search and 4-Component Objective (\code{centerline\_search.cpp}, \code{centerline\_scorer.cpp}).}
+Two generators compete over the single-lap trajectory prefix: (1)~\textbf{Multi-seed beam search} ($B=12$, reduced to $4$ for $\ge 25$ poses; depth $\le 256$) expanding top-$K$ transitions without reusing gates or both endpoint cones; and (2)~\textbf{Trajectory-guided corridor ordering} projecting gates onto poses within $4.8\,\text{m}$ ($\Delta f\le 120$), sorting by station $s=s_{\text{pose}}+(\vect{m}-\vect{t}_w)\cdot\hat{\vect{h}}$, deduplicating backward/kinked gates, and extending up to 6 steps forward along Delaunay transitions on open laps (+0.12 trajectory bonus).
+Every candidate of length $m\ge 2$ is scored by:
+\begin{align}
+  S_{\text{geom}} &= \frac{1}{N_{\text{step}}}\sum_k p_{\text{rail},k}\Bigl[0.42\operatorname{clip}_{[0,1]}(\hat{\vect{d}}_k\!\cdot\!\vect{n}_k) + 0.42\operatorname{clip}_{[0,1]}(\hat{\vect{d}}_k\!\cdot\!\vect{n}_{k+1}) + 0.16\exp\!\Bigl(-\frac{(d_k-2.8)^2}{2\cdot 3.92^2}\Bigr)\Bigr], \nonumber\\
+  S_{\text{cont}} &= \frac{1}{N_{\text{turn}}}\sum_k \exp\!\Bigl(-0.85\Bigl(\frac{\Delta\psi_k}{68^\circ}\Bigr)^2\Bigr), \qquad
+  S_{\text{width}} = 0.65\,\bar{s}_w + \frac{0.35}{N_{\text{step}}}\sum_k \exp\!\Bigl(-\frac{(w_{k+1}-w_k)^2}{2.4}\Bigr), \qquad
+  S_{\text{color}} = \bar{s}_c, \nonumber\\
+  S_{\text{total}} &= \bigl(0.32 S_{\text{geom}} + 0.26 S_{\text{cont}} + 0.22 S_{\text{width}} + 0.20 S_{\text{color}}\bigr)(1-e^{-m/5})\,\beta_{\text{cl}},
+  \label{eq:centerline_score}
+\end{align}
+where $p_{\text{rail},k}=0.25$ on intersecting rails (else $1.0$), $\beta_{\text{cl}}=1.06$ if closed (else $1.0$), and scores scale by relative coverage $\clamp(L/L_{\max},0.15,1.0)$. Closed-loop certification requires $m\ge 6$, SLAM lap confirmation when a trajectory exists, total loop arc $\ge 18\,\text{m}$, excursion $\ge 5.5\,\text{m}$, and seam gap/normal/direction consistency ($\le 18\,\text{m}$ / $68^\circ$ SLAM-verified; $\le 7.5\,\text{m}$ / $50^\circ$ map-only).
+
+\paragraph{Virtual Bridging and Corridor-Bounded Laplacian Relaxation (\code{waypoint\_refiner.cpp}).}
+Unmatched known-side cones projecting onto long segments ($L_{\text{seg}}\ge\max(4.0,1.15 w_{\text{nom}})$, $t\in[0.12,0.88]$, $\Delta f\le 140$) synthesize interior virtual waypoints $\vect{p}_{\text{virt}}=0.65(\vect{p}_c-\sigma\frac{w_{\text{loc}}}{2}\vect{n}_L)+0.35(\vect{a}+\tilde{t}(\vect{b}-\vect{a}))$ ($\sigma=\pm 1$), and open tracks perform up to 6 forward paired/single-rail extensions. After downsampling knots closer than $0.85\,\text{m}$, two passes of corridor-bounded Laplacian smoothing ($\alpha=0.38$, endpoints pinned if open, cyclic if closed) clamp each relaxed knot to ball radius $r_{\max,i}=0.38\max(2.0,w_i)$ around $\vect{p}_i^{(0)}$:
+\begin{equation}
+  \tilde{\vect{p}}_i^{(p+1)} = (1-\alpha)\vect{p}_i^{(p)} + \tfrac{\alpha}{2}\bigl(\vect{p}_{i-1}^{(p)}+\vect{p}_{i+1}^{(p)}\bigr), \qquad
+  \vect{p}_i^{(p+1)} = \vect{p}_i^{(0)} + \min\!\left(1,\;\frac{r_{\max,i}}{\|\tilde{\vect{p}}_i^{(p+1)}-\vect{p}_i^{(0)}\|_2}\right)\bigl(\tilde{\vect{p}}_i^{(p+1)}-\vect{p}_i^{(0)}\bigr).
+  \label{eq:laplacian}
+\end{equation}
+
+\subsection{Chord-Length \texorpdfstring{$C^2$}{C2} Cubic Splines and Frenet Geometry}
+With chord increments $h_k=\|\vect{p}_{k+1}-\vect{p}_k\|_2$ and half-second-derivatives $\vect{M}_k=\frac{1}{2}\vect{S}''(u_k)$ (\code{cubic\_spline.cpp}), each segment $\vect{S}_k(\tau)=\vect{a}_k+\vect{b}_k\tau+\vect{c}_k\tau^2+\vect{d}_k\tau^3$ ($\tau\in[0,h_k]$) has $\vect{a}_k=\vect{p}_k$, $\vect{b}_k=\frac{\vect{p}_{k+1}-\vect{p}_k}{h_k}-\frac{h_k}{3}(2\vect{M}_k+\vect{M}_{k+1})$, $\vect{c}_k=\vect{M}_k$, and $\vect{d}_k=\frac{\vect{M}_{k+1}-\vect{M}_k}{3h_k}$, solving:
+\begin{equation}
+  h_{k-1}\vect{M}_{k-1} + 2(h_{k-1}+h_k)\vect{M}_k + h_k\vect{M}_{k+1} = 3\!\left(\frac{\vect{p}_{k+1}-\vect{p}_k}{h_k}-\frac{\vect{p}_k-\vect{p}_{k-1}}{h_{k-1}}\right).
+  \label{eq:cubic_moments}
+\end{equation}
+\begin{tightlist}
+  \item \textbf{Nonperiodic natural spline ($\vect{M}_0=\vect{M}_{n-1}=\vect{0}$):} Solved in $O(m)$ via the \textbf{Thomas algorithm} on the symmetric strictly diagonally dominant tridiagonal matrix.
+  \item \textbf{Periodic $C^2$ spline ($m\ge 3$ knots):} Cyclic system $A=T+\vect{u}_{\text{sm}}\vect{v}_{\text{sm}}\T$ ($\alpha=h_{m-1}$, $\gamma=-d_0$, $\vect{u}_{\text{sm}}=(\gamma,0,\dots,0,\alpha)\T$, $\vect{v}_{\text{sm}}=(1,0,\dots,0,\alpha/\gamma)\T$) solved in $O(m)$ via \textbf{Sherman--Morrison}: solving $T\vect{z}=\vect{u}_{\text{sm}}$ and $T\vect{y}=\vect{r}$ yields $\vect{M}=\vect{y}-\frac{\vect{v}_{\text{sm}}\T\vect{y}}{1+\vect{v}_{\text{sm}}\T\vect{z}}\vect{z}$.
+  \item \textbf{Arc length, heading, curvature, and Frenet projection:} Segment arc length $s_k(\tau)=\int_0^\tau\|\dot{\vect{S}}_k(\xi)\|_2\,d\xi$ integrates via \textbf{5-point Gauss--Legendre quadrature} and inverts via up to 5 damped Newton--Raphson steps ($|s_k(\tau)-s_{\text{loc}}|\le 10^{-9}$) to sample uniformly at $\Delta s=0.25\,\text{m}$. Analytical heading and signed curvature are $\psi(\tau)=\operatorname{atan2}(\dot{y},\dot{x})$ and $\kappa(\tau)=(\dot{x}\ddot{y}-\ddot{x}\dot{y})/(\dot{x}^2+\dot{y}^2)^{3/2}$. Closest-point Frenet projection refines the coarse nearest sample with up to 4 damped Newton steps minimizing $\frac{1}{2}\|\vect{S}(s)-\vect{p}\|_2^2$ using $f'(s)=(\vect{S}(s)-\vect{p})\cdot\vect{t}(s)$, $f''(s)\approx\max(0.25,1-\kappa(s)d_\perp(s))$, and $|\Delta s|\le 0.50\,\text{m}$.
+\end{tightlist}
+
+\subsection{Frenet-Coupled \texorpdfstring{$C^2$}{C2} Boundary Corridor Fitting, Curvature Clamp, and Lipschitz Envelope}
+Left/right track half-widths $w_L(s), w_R(s)$ are fitted on a uniform knot grid ($\Delta_{\text{knot}}=3.0\,\text{m}$, $N_k\in[4,64]$, $h=L/N_{\text{segs}}$) via a \textbf{1D penalized smoothing cubic spline} solved by Cholesky (\code{Eigen::LLT}, clamped to $[0.85,3.80]\,\text{m}$, followed by exact $C^2$ uniform moment interpolation via Thomas/Sherman--Morrison, \code{cubic\_spline.cpp}, \code{boundary\_corridor\_fitter.cpp}):
+\begin{equation}
+  J(\vect{w}) = \sum_i \omega_i\bigl((1-t_i)w_{k_i}+t_i w_{(k_i+1)\bmod N_k}-y_i\bigr)^2 + \frac{\lambda_{\text{sm}}}{h^3}\sum_k (w_{k-1}-2w_k+w_{k+1})^2 + \lambda_{\text{pr}} h\sum_k e_k(w_k-w_{\text{nom}})^2,
+  \label{eq:smooth_1d}
+\end{equation}
+with $\lambda_{\text{sm}}=4.5$, $\lambda_{\text{pr}}=0.05$, wrapped in 3-pass \textbf{Huber--IRLS} ($\delta=0.35\,\text{m}$, base weight scaled by $0.55$ if reclassified and $0.65$ if local extension; rejecting interior cones $|d_\perp|<0.55\,\text{m}$, wrong-side cones, and residuals $|r_i|>0.75\,\text{m}$ before a clean inlier refit).
+For parallel offset rails $\vect{B}_L(s)=\vect{S}(s)+w_L(s)\vect{n}_L(s)$ and $\vect{B}_R(s)=\vect{S}(s)-w_R(s)\vect{n}_L(s)$, inner-hairpin self-intersection (cusping) is prevented by enforcing $1-\sigma\kappa(s)w(s)\ge\epsilon$ ($\sigma=+1$ Left, $-1$ Right, $\epsilon=0.25$), followed by a forward/backward min-propagation \textbf{Lipschitz slope envelope} ($m_{\max}=0.35$) that strictly preserves the curvature bound while eliminating V-notches:
+\begin{equation}
+  w_{\text{safe}}(s) = \min\!\left(\max(0.20,w(s)),\;\max\!\left(0.20,\frac{1-\epsilon}{\sigma\kappa(s)}\right)\right)\;(\sigma\kappa>10^{-5}), \qquad
+  w_{i\pm 1} \leftarrow \min(w_{i\pm 1},\; w_i + m_{\max}\Delta s_i).
+  \label{eq:corridor_bounds}
+\end{equation}
+Signed corridor margin at any query point evaluates $m(\vect{p})=\min(w_L(s)-d_\perp,\,w_R(s)+d_\perp)$ (\code{boundary\_corridor.cpp}), while circular nearest-inlier arc distance flags gap-bridged rail spans ($d_{\text{sup}}(s)>5.5\,\text{m}$).
+
+% ============================================================================
+% SECTION 8: AUXILIARY TOOLING, UI PROJECTION MATH & VERIFICATION MATRIX
+% ============================================================================
+\section{Auxiliary Tooling, UI Projection Mathematics, and Verification Matrix}\label{sec:tooling}
+
+\subsection{Projective Apparent-Height Camera Calibrator (\texorpdfstring{\code{camera\_calibrator}}{camera\_calibrator})}
+Rather than checkerboard PnP, \code{camera\_calibrator} estimates pitch $\theta$ and mount height $Z_{\text{cam}}$ directly from track video by regressing YOLO small-cone bounding-box heights ($H_{\text{cone}}=0.325\,\text{m}$, $r_{\text{cone}}=0.114\,\text{m}$, $\text{conf}\ge 0.70$, $h\ge 20\,\text{px}$, unclipped bottom) against base row $v_b$. Stage~1 runs a \textbf{two-pass trimmed Householder-QR OLS fit} (\code{colPivHouseholderQr}) of the flat-ground first-order relation $h(v_b)=k(v_b-v_{\text{horizon}})=kv_b+c$ (pruning $|h_i-\hat{h}_i|/\hat{h}_i>0.25$, requiring $\ge 6$ inliers), giving $v_{\text{horizon}}=-c/k$ and $Z_{\text{cam}}^{(1)}=H_{\text{cone}}/k$. Stage~2 sets $(c_x,c_y)=(W/2,H/2)$, $f_x=f_y=c_x/\tan(\mathrm{HFOV}/2)$, $\theta^{(1)}=\arctan((c_y-v_{\text{horizon}})/f_y)$, and applies an exact \textbf{second-order foreshortening refinement} accounting for the optical-depth offset $\Delta Z_c$ between cone front base and apex:
+\begin{equation}
+  \Delta Z_c = r_{\text{cone}}\cos\theta^{(1)} - H_{\text{cone}}\sin\theta^{(1)}, \qquad
+  \kappa = \left(\frac{Z_{\text{cam}}^{(1)}-H_{\text{cone}}}{H_{\text{cone}}}\right)\left(\frac{\cos\theta^{(1)}\Delta Z_c}{Z_{\text{cam}}^{(1)} f_y}\right), \qquad
+  v_{\text{corr},i} = v_i + \kappa(v_i - v_{\text{horizon}})^2,
+  \label{eq:calib_foreshort}
+\end{equation}
+re-solving $h_i=k_{\text{ref}}v_{\text{corr},i}+c_{\text{ref}}$ via Householder QR to update $v_{\text{horizon,ref}}=-c_{\text{ref}}/k_{\text{ref}}$, $\theta=\arctan((c_y-v_{\text{horizon,ref}})/f_y)$, and $Z_{\text{cam}}=H_{\text{cone}}/k_{\text{ref}}$.
+
+\subsection{UI Projection Mathematics, Concurrency, and Latency Instrumentation}
+\begin{tightlist}
+  \item \textbf{Ground-Plane BEV Inverse Perspective Mapping (\code{src/ui/ground\_bev\_projector.cpp}):} Maps a $512\times 512$ metric grid $[-2,30]\times[-16,16]\,\text{m}$ at $Z_v=0$ into $\Frame{c}$ via~\eqref{eq:cam_to_veh}, rejects $Z_c\le 0.15\,\text{m}$, projects to $(u,v)$, validates in-frame and non-zero binary ROI mask for alpha, caches fixed-point \code{CV\_16SC2} LUTs via \code{cv::convertMaps}, and warps per frame via \code{cv::remap} (\code{INTER\_LINEAR}).
+  \item \textbf{3D Perspective Viewport (\code{src/ui/perspective\_viewport.cpp}):} Supports both a 3rd-person chase pinhole camera (mount $(-4.2,0,2.1)\,\text{m}$, pitch $18^\circ$, HFOV $70^\circ$) and a 1st-person calibrated AR overlay. Projects world points via $\vect{p}_v=(T_{w\leftarrow v}^{-1}\vect{p}_{w,xy},z)\T$, clips 3D line segments parametrically against $[z_{\text{near}},z_{\text{far}}]$, clips 3D polygons and 32-vertex covariance ellipses against $Z_c\ge z_{\text{near}}$ via stack-allocated \textbf{Sutherland--Hodgman clipping}, and applies linear depth fade.
+  \item \textbf{Producer--Consumer Concurrency \& Latency Monitor (\code{main.cpp}, \code{snapshot\_builder.cpp}, \code{latency\_monitor.cpp}):} \code{VslamPipeline} runs synchronously on a frame-paced \code{std::jthread} worker and publishes immutable \code{std::shared\_ptr<const VisionFrameData>} and \code{SlamFrameData} snapshots (with pointer-memoized closure snapshots) via a lock-minimized pointer swap to the main GLFW/OpenGL/ImGui thread. Nine fixed-capacity ($n=120$) ring buffers track detection, tracking, map/LC, total association, odometry, amortized/solve-only optimization, planning, and end-to-end latencies via linearly interpolated quantiles $Q(q)=x_{\lfloor u\rfloor}+(u-\lfloor u\rfloor)(x_{\lceil u\rceil}-x_{\lfloor u\rfloor})$ ($u=q(n-1)$) for $p_{50}$ and $p_{95}$.
+\end{tightlist}
+
+\subsection{Automated Verification Suite and Onboard Dataset Coverage}
+The system is strictly configured from a single validated YAML source (\code{vslam\_config.yaml}) and verified by \textbf{14 CTest suites totaling 99 tests} across 8 fast unit suites (36 tests) and 6 video end-to-end suites (63 tests), exercising \textbf{15 real-world FSD onboard datasets} from 6 Formula Student teams (BCN eMotorsport, UPC ecoRacing, Chalmers, EPFL, ISAM, KA-RaceIng, Revolve NTNU): 6 Trackdrive sequences (including four full 10-lap runs up to $298.3\,\text{s}$), 4 Autocross (up to $60\,\text{fps}$ and $+15.2^\circ$ roll), 4 Skidpad (up to $24.1^\circ$ downward pitch), and 1 Acceleration run.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{@{} >{\ttfamily\footnotesize}l c l X @{}}
+\toprule
+\textrm{\textbf{CTest Target}} & Tests & Label & Verified Mathematical \& Algorithmic Invariants \\
+\midrule
+geometry\_frames\_test & 4 & \code{unit} & Frame-tagged \code{mp-units} types, $2\times 2$ SPD inversion, Mahalanobis invariants, $\SEthree$ camera transform \\
+perception\_local\_mapper\_test & 2 & \code{unit} & ROI horizon/polygon mask invariants, analytical vs.\ numerical $2\times 4$ ground-projection Jacobians \\
+planning\_unit\_test & 3 & \code{unit} & Bowyer--Watson empty-circumcircle invariants, periodic spline circle accuracy, stateless track reconstruction \\
+perspective\_3d\_test & 5 & \code{unit} & Calibrated AR round-trip, near/far 3D clipping, BEV LUT ROI alpha masking, 2D map transforms \\
+landmark\_existence\_test & 9 & \code{unit} & Clamped Bayes log-odds, cross-lap stray pruning, blackout/heading/occlusion/ROI/unexplained-det immunity \\
+system\_config\_test & 4 & \code{unit} & Strict \code{vslam\_config.yaml} parity with C++ defaults, shared-param propagation, all 15 dataset configs \\
+latency\_monitor\_test & 4 & \code{unit} & Rolling ring-buffer $p_{50}/p_{95}$ quantiles, monotonic \code{StageClock}, solve-only vs.\ amortized tracking \\
+tracking\_recovery\_test & 5 & \code{unit} & Post-lap blackout \& large-displacement global relocalization, ambiguous hold, pre-lap/cold-start recovery \\
+\midrule
+cone\_tracker\_test & 9 & \code{video\_e2e} & Jonker--Volgenant solver, 4-pass ambiguity, CWNA FPS-invariance/cornering, occlusion, real video tracking \\
+monocular\_odometry\_test & 9 & \code{video\_e2e} & Kabsch SVD, analytical Jacobians, pitch-decoupled dive immunity, observability gates, $\alpha$--$\beta$ filter, video \\
+global\_cone\_map\_test & 7 & \code{video\_e2e} & Point covariance Jacobians, Fisher fusion, anti-merge/deduplication, $\Lambda_{\text{local}}$ sync preservation, video \\
+factor\_graph\_slam\_test & 16 & \code{video\_e2e} & Manifold Jacobians, Huber/Cauchy, GN/LM stall guard, Takahashi vs.\ dense inverse, variable-$\Delta t$ CV, video \\
+loop\_closure\_test & 9 & \code{video\_e2e} & Constellation voting, distinctiveness rejection, Phase-2 yaw gate, global reloc, 6-gate lap tracker, video \\
+track\_reconstruction\_test & 13 & \code{video\_e2e} & Boundary classifier, Delaunay, periodic splines, hairpin Huber--IRLS corridor, curvature/Lipschitz bounds, video \\
+\bottomrule
+\end{tabularx}
+\vspace{-4pt}
+\caption{\small Summary of all 14 CTest suites (99 tests total) validating mathematical correctness, observability policies, and real-video end-to-end execution.}
+\label{tab:tests}
+\end{table}
+
 \end{document}
+
 
