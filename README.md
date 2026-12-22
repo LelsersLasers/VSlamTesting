@@ -24,11 +24,6 @@ Also targets:
 - Track closing
 - Path planning
 
-### Sample UI ideas
-
-![Sample UI](./docs/plans/sample_ui.png)
-![Track Edges](./docs/plans/track_edges.JPEG)
-
 ## Core Tech
 
 ### Local Frame Cone Detection
