@@ -1,8 +1,10 @@
 # VSlamTesting
 
+https://github.com/user-attachments/assets/04405164-b393-4faf-b85b-2bdedb02d39b
+
 Monocular, vision-only cone SLAM and track reconstruction for Formula Student Driverless (FSD), with no IMU, GNSS, wheel odometry, LiDAR, depth model, or vehicle-dynamics model.
 
-For the full mathematical formulations, analytical Jacobians, and algorithm specifications, see the [Technical Report](report/vslam_technical_report.pdf).
+For the full mathematical/algorithm formulations/specifications, see the [Technical Report](report/vslam_technical_report.pdf).
 
 ![VSlamTesting Pipeline Architecture](report/architecture.png)
 
