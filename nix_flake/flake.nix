@@ -42,9 +42,7 @@
           xcolor
           hyperref
           pgf
-          algorithms
-          algorithmicx
-          siunitx
+          standalone
           lm
           ec
           etoolbox

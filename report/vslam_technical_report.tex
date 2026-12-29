@@ -114,60 +114,7 @@ This document provides a condensed, implementation-faithful mathematical referen
 \begin{figure}[H]
 \centering
 \resizebox{\textwidth}{!}{%
-\begin{tikzpicture}[
-  font=\scriptsize,
-  node distance=12mm and 11mm,
-  stage/.style={rectangle, rounded corners=2pt, draw=NavyBlue, fill=LightTint, thick, align=center, minimum height=11mm, inner sep=4pt},
-  backend/.style={rectangle, rounded corners=2pt, draw=TealAccent, fill=GreenTint!70!white, thick, align=center, minimum height=11mm, inner sep=4pt},
-  ui/.style={rectangle, rounded corners=2pt, draw=SlateGray, fill=WarmTint!70!white, thick, align=center, minimum height=9.5mm, inner sep=4.5pt},
-  arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, thick, color=NavyBlue},
-  fb/.style={-{Stealth[length=2.0mm,width=1.4mm]}, thick, dashed, color=TealAccent},
-  lbl/.style={font=\tiny, color=SlateGray, fill=white, inner sep=1.2pt}
-]
-  % Row 1: Frontend
-  \node[stage, text width=27.5mm] (perc) {\textbf{1. Perception}\\ROI Mask + YOLOv9t\\ONNX + NMS};
-  \node[stage, right=of perc, text width=27.5mm] (proj) {\textbf{2. Ground Proj.}\\Ray--Plane ($Z_v\!=\!0$)\\$2\times 4$ Jac.\ $\Sigma_g$};
-  \node[stage, right=of proj, text width=28.5mm] (trk) {\textbf{3. Cone Tracker}\\4D CWNA KF + J--V\\4-Pass Ambiguity};
-  \node[stage, right=of trk, text width=29.5mm] (odo) {\textbf{4. $\SEtwo$ Odometry}\\2-Pt MSAC + Pitch LM\\$\alpha$--$\beta$ Speed Filter};
-
-  % Row 2: Loop Closure, Global Map, SLAM, Planning
-  \node[backend, below=12mm of odo, text width=29.5mm] (lc) {\textbf{5a. Loop Closure}\\2-Cone Constellations\\Track-Lock / Reloc.};
-  \node[backend, left=of lc, text width=28.5mm] (map) {\textbf{5b. Global Map}\\Fisher Fusion + Handoff\\Bayes 3D Existence};
-  \node[backend, left=of map, text width=27.5mm] (slam) {\textbf{6. SLAM Backend}\\Block-CSC $LDL\T$ LM\\Takahashi Marginals};
-  \node[backend, left=of slam, text width=27.5mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
-
-  % Row 3: Async UI Handoff
-  \node[ui, below=11mm of $(plan.south)!0.5!(lc.south)$, text width=148mm] (snap)
-    {\textbf{Immutable Versioned Snapshots} (Vision \& SLAM State DTOs)\\[1.5pt]
-     $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Render Thread} (BEV IPM, 3D Chase/AR, 2D Map, Latency Telemetry)};
-
-  % Forward edges
-  \draw[arr] (perc) -- node[above=1pt,lbl]{$\mathcal{D}_k$} (proj);
-  \draw[arr] (proj) -- node[above=1pt,lbl]{$(\vect{z}_v,\Sigma_v)$} (trk);
-  \draw[arr] (trk) -- node[above=1pt,lbl]{tracks} (odo);
-  \draw[arr] ([xshift=4mm]odo.south) -- node[right=2pt,lbl,align=center]{$\hat{T}_k$\\(SLAM-pred)} ([xshift=4mm]lc.north);
-  \draw[arr] (lc) -- node[above=1pt,lbl]{align / lock} (map);
-  \draw[arr] (map) -- node[above=1pt,lbl]{landmarks} (slam);
-  \draw[arr] (slam) -- node[above=1pt,lbl]{$T^*,\mathcal{L}^*$} (plan);
-
-  % Feedback loops
-  \draw[fb] ([xshift=-6mm]lc.north) -- node[left=2pt,lbl,align=center]{reloc.\ pose /\\loss latch} ([xshift=-6mm]odo.south);
-  \draw[fb] ([xshift=6mm]slam.north) -- ++(0,4.5mm) -| node[pos=0.25,above=1pt,lbl]{sync $(\vect{m}^*,\Sigma^*,\Lambda_{\text{loc}}')$} ([xshift=-5mm]map.north);
-  \draw[fb] ([xshift=6mm]map.south) -- ++(0,-4.2mm) -| node[pos=0.25,below=1pt,lbl]{post-assoc.\ matches $\to$ lap tracker} ([xshift=-5mm]lc.south);
-
-  % Snapshot publication
-  \draw[arr,color=SlateGray] (plan.south) -- (plan.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=-3mm]slam.south) -- ([xshift=-3mm]slam.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=-3mm]map.south) -- ([xshift=-3mm]map.south |- snap.north);
-  \draw[arr,color=SlateGray] ([xshift=6mm]lc.south) -- ([xshift=6mm]lc.south |- snap.north);
-
-  % Thread enclosure
-  \begin{scope}[on background layer]
-    \node[draw=RuleGray, dashed, rounded corners=3pt, fit=(perc)(odo)(plan)(lc), inner xsep=6pt, inner ysep=6pt] (workerbox) {};
-    \node[font=\tiny\bfseries, color=SlateGray, anchor=south east, inner sep=1.5pt] at (workerbox.north east)
-      {Worker Thread (Synchronous Per-Frame Pipeline)};
-  \end{scope}
-\end{tikzpicture}%
+\input{architecture_diagram}%
 }
 \vspace{-4pt}
 \caption{\small Synchronous 7-stage pipeline dataflow, acyclic loop-closure/mapping coordination, SLAM landmark synchronization feedback, and lock-minimized immutable snapshot handoff to the visualization render thread.}
