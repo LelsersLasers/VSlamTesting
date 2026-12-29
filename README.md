@@ -4,6 +4,8 @@ Purely monocular, vision-only cone SLAM and track reconstruction for Formula Stu
 
 For the full mathematical formulations, analytical Jacobians, and algorithm specifications, see the [Technical Report](report/vslam_technical_report.pdf) ([LaTeX source](report/vslam_technical_report.tex)).
 
+![VSlamTesting Pipeline Architecture](report/architecture.png)
+
 ## Pipeline Overview
 
 1. **Perception & Ground Projection** — ROI masking (horizon + ego-vehicle polygon), ONNX Runtime YOLOv9t cone detection, and pinhole ray–ground intersection with analytical covariance propagation.
