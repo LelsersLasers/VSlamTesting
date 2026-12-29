@@ -137,7 +137,7 @@ This document provides a condensed, implementation-faithful mathematical referen
   \node[backend, left=of slam, text width=27.5mm] (plan) {\textbf{7. Track Planning}\\Delaunay + Beam/Corr.\\$C^2$ Spline + Frenet};
 
   % Row 3: Async UI Handoff
-  \node[ui, below=11mm of $(slam.south)!0.5!(map.south)$, text width=128mm] (snap)
+  \node[ui, below=11mm of $(plan.south)!0.5!(lc.south)$, text width=148mm] (snap)
     {\textbf{Immutable Versioned Snapshots} (Vision \& SLAM State DTOs)\\[1.5pt]
      $\xrightarrow{\text{mutex pointer swap}}$ \textbf{Main Render Thread} (BEV IPM, 3D Chase/AR, 2D Map, Latency Telemetry)};
 
@@ -145,7 +145,7 @@ This document provides a condensed, implementation-faithful mathematical referen
   \draw[arr] (perc) -- node[above=1pt,lbl]{$\mathcal{D}_k$} (proj);
   \draw[arr] (proj) -- node[above=1pt,lbl]{$(\vect{z}_v,\Sigma_v)$} (trk);
   \draw[arr] (trk) -- node[above=1pt,lbl]{tracks} (odo);
-  \draw[arr] ([xshift=4mm]odo.south) -- node[right=2pt,lbl]{$\hat{T}_k$ (SLAM-pred)} ([xshift=4mm]lc.north);
+  \draw[arr] ([xshift=4mm]odo.south) -- node[right=2pt,lbl,align=center]{$\hat{T}_k$\\(SLAM-pred)} ([xshift=4mm]lc.north);
   \draw[arr] (lc) -- node[above=1pt,lbl]{align / lock} (map);
   \draw[arr] (map) -- node[above=1pt,lbl]{landmarks} (slam);
   \draw[arr] (slam) -- node[above=1pt,lbl]{$T^*,\mathcal{L}^*$} (plan);
